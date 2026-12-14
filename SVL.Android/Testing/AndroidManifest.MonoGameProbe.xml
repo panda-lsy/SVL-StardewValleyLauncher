@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 仅 Android x86_64 隔离环境：GameRunner PC CueDefinition/虚方法 ABI 重定向 v6。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          xmlns:tools="http://schemas.android.com/tools"
+          package="io.qzz.svl.mgprobe">
+  <uses-permission android:name="android.permission.INTERNET" />
+  <queries>
+    <package android:name="com.chucklefish.stardewvalley" />
+    <package android:name="com.chucklefish.stardewvalleysamsung" />
+  </queries>
+  <!-- 仅隔离调试包允许 adb 启动探针 Activity。正式 Manifest 始终为 exported=false。 -->
+  <application android:label="SVL MonoGame Probe" android:icon="@drawable/icon" android:allowBackup="false">
+    <activity android:name="crc641ed6231b1f82b343.PcGameHostProbeActivity"
+              android:exported="true" android:screenOrientation="sensorLandscape"
+              android:configChanges="keyboardHidden|orientation|screenSize"
+              tools:replace="android:exported" />
+  </application>
+</manifest>

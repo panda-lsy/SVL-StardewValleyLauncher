@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 独立预览，保留旧版安装与数据。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          package="io.qzz.svl.steaminstallpreview">
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+  <queries>
+    <package android:name="com.chucklefish.stardewvalley" />
+    <package android:name="com.chucklefish.stardewvalleysamsung" />
+    <package android:name="com.valvesoftware.android.steam.community" />
+  </queries>
+  <application android:label="SVL Steam 安装预览" android:icon="@drawable/icon" android:allowBackup="false" />
+</manifest>

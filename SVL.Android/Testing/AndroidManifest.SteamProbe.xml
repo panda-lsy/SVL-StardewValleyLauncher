@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Steam QR Android 冒烟用独立包名：绝不覆盖已有 io.qzz.svl.launcher 数据。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          package="io.qzz.svl.steamprobe">
+  <uses-permission android:name="android.permission.INTERNET" />
+  <application android:label="SVL Steam QA" android:allowBackup="false" />
+</manifest>

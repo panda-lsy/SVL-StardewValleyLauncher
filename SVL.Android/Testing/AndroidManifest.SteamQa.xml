@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Steam 登录/二维码界面隔离冒烟包；绝不覆盖正式 SVL / 其他 QA 数据。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          package="io.qzz.svl.steamqa">
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+  <queries>
+    <package android:name="com.chucklefish.stardewvalley" />
+    <package android:name="com.chucklefish.stardewvalleysamsung" />
+    <package android:name="com.valvesoftware.android.steam.community" />
+  </queries>
+  <application android:label="SVL Steam QA" android:allowBackup="false" />
+</manifest>
