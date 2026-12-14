@@ -4274,6 +4274,7 @@ public static class ModTagConfigService
 
 public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelBase
 {
+    public AndroidSmapiPreparationViewModel AndroidSmapi { get; } = new();
     private const string NexusGameDomain = "stardewvalley";
     private static readonly HttpClient s_modNetworkHttp = CreateModNetworkHttpClient();
     private static readonly JsonSerializerOptions s_sourceJsonOptions = new()
@@ -4299,6 +4300,9 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     private readonly Services.SmapiInstallService _smapiInstallService;
     private readonly Services.SmapiDownloadService _smapiDownloadService;
     private readonly Services.CommunityLocalizationService _communityLocalizationService;
+
+    [ObservableProperty]
+    private bool _isAndroidModStaging;
 
     [ObservableProperty]
     private bool _isCheckingModUpdates;
@@ -4735,13 +4739,71 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
     public bool ShowNoSmapiHint => !IsSmapiInstance;
 
-    public bool ShowBaseModeModWarning => !IsSmapiInstance && !HasInstalledSmapi;
+    public string NoSmapiHintText => OperatingSystem.IsAndroid()
+        ? "当前为原版；Android 的 SMAPI 运行宿主仍在开发。"
+        : "当前为原版，自动安装页可执行 SMAPI 安装/切换流程";
+
+    public bool ShowBaseModeModWarning => !IsAndroidModStaging && !IsSmapiInstance && !HasInstalledSmapi;
 
     public bool ShowSwitchToSmapiHint => HasInstalledSmapi && !IsSmapiInstance;
 
-    public bool CanManageMods => IsSmapiInstance;
+    public bool CanManageMods => IsSmapiInstance || IsAndroidModStaging;
 
-    public bool CanChangeSmapiVersion => !ShowSwitchToSmapiHint && !IsInstallingSmapi;
+    public bool CanShowPcVersionSections => !IsAndroidModStaging;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowDesktopInstaller))]
+    [NotifyPropertyChangedFor(nameof(CanChangeSmapiVersion))]
+    private bool _isMobilePc;
+
+    public bool ShowDesktopInstaller => !IsAndroidModStaging && !IsMobilePc;
+    public bool CanChangeSmapiVersion => ShowDesktopInstaller && !ShowSwitchToSmapiHint && !IsInstallingSmapi;
+
+    [RelayCommand]
+    private async Task InstallMobilePcSmapiAsync()
+    {
+        if (!IsMobilePc || IsInstallingSmapi || Services.PlatformInstalledGames.Current is not { } platform) return;
+        var path = _settingsStore.Load().PreferredInstancePath;
+        var gameRoot = SVL.Core.Platform.Services.PcSmapiInstance.BaseOf(path);
+        if (!platform.SupportsPcGame(gameRoot)) return;
+        if (!await _dialogService.ShowConfirmAsync("新建 SMAPI 4.5.2 实例",
+            "新实例共用 Steam Base 的游戏资源，Mods 和运行文件单独保存。实验性兼容，不支持所有桌面 Mod。" +
+            "Mod 会以 SVL 的应用权限运行，请只使用可信来源。是否选择官方安装 ZIP？")) return;
+        var zip = await _dialogService.BrowseFilePathAsync("选择 SMAPI 4.5.2 安装 ZIP",
+            [new global::Avalonia.Platform.Storage.FilePickerFileType("ZIP 压缩包")
+            {
+                Patterns = ["*.zip"], MimeTypes = ["application/zip", "application/x-zip-compressed"]
+            }]);
+        if (string.IsNullOrEmpty(zip)) return;
+        bool Current(AppUserSettings current) => current.PreferredInstancePath == path &&
+            string.IsNullOrEmpty(current.AndroidSelectedPackageName);
+        if (!Current(_settingsStore.Load()) || !FlushPendingInstanceSettings()) return;
+        try
+        {
+            IsInstallingSmapi = true;
+            Status = "正在校验并准备独立运行文件…";
+            var instance = await platform.InstallPcSmapiAsync(gameRoot, zip);
+            var settings = _settingsStore.Load();
+            if (Current(settings))
+            {
+                settings.InstanceName = Path.GetFileName(instance);
+                settings.PreferredInstancePath = instance;
+                settings.PreferredLaunchMode = "SMAPI";
+                settings.AndroidRuntimeMode = "PcSmapi";
+                _settingsStore.Save(settings);
+                ReloadFromSettings(reloadModsWhenActive: true);
+            }
+            NotifyInstanceContextChanged();
+            Status = $"已创建 {Path.GetFileName(instance)}，可在版本选择中切换。";
+            await _dialogService.ShowMessageAsync("安装完成", Status);
+        }
+        catch (Exception ex)
+        {
+            Status = ex.GetBaseException().Message;
+            await _dialogService.ShowMessageAsync("创建实例失败", Status);
+        }
+        finally { IsInstallingSmapi = false; }
+    }
 
     public bool HasSelectedMod => SelectedMod != null;
 
@@ -4749,7 +4811,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
     public bool HasFilteredMods => FilteredMods.Count > 0;
 
-    public bool HasUpdatableMods => IsModsTab && Mods.Any(item =>
+    public bool HasUpdatableMods => !IsAndroidModStaging && IsModsTab && Mods.Any(item =>
         !item.IsBackupItem && item.HasUpdate);
 
     public bool CanUpdateSelectedMod => IsModsTab &&
@@ -4826,13 +4888,17 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         "StardewValley",
         "Saves");
 
-    public string ModsFolderPath => Path.Combine(CurrentInstanceFolderPath, "Mods");
+    public string ModsFolderPath => IsAndroidModStaging
+        ? (TryGetCurrentModsPath(out var path) ? path : string.Empty)
+        : Path.Combine(CurrentInstanceFolderPath, "Mods");
 
-    public bool HasSaveFolder => Directory.Exists(SaveFolderPath);
+    public bool HasSaveFolder => !IsAndroidModStaging && Directory.Exists(SaveFolderPath);
 
     public bool HasModsFolder => Directory.Exists(ModsFolderPath);
 
-    public bool CanDeleteCurrentVersion => TryGetVersionRootDirectory(CurrentInstanceFolderPath, out _);
+    public bool HasPcModsFolder => !IsAndroidModStaging && HasModsFolder;
+
+    public bool CanDeleteCurrentVersion => !IsAndroidModStaging && TryGetVersionRootDirectory(CurrentInstanceFolderPath, out _);
 
     public bool CanUninstallBaseSmapi => !CanDeleteCurrentVersion && HasInstalledSmapi;
 
@@ -5019,6 +5085,12 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         try
         {
             var settings = _settingsStore.Load();
+            if (TryLoadAndroidModStaging(settings))
+            {
+                _loadedInstanceSettingsPath = string.Empty;
+                if (reloadModsWhenActive && IsModManageSection) _ = ReloadModsAsync();
+                return;
+            }
             SelectedLaunchMode = string.IsNullOrWhiteSpace(settings.PreferredLaunchMode)
                 ? "自动"
                 : settings.PreferredLaunchMode;
@@ -5183,7 +5255,9 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     {
         SelectedSection = "AutoInstall";
         IsModManageSection = false;
-        Status = "自动安装 SMAPI：选择版本并下载安装";
+        Status = IsAndroidModStaging ? "Android SMAPI · 准备运行文件" : "自动安装 SMAPI：选择版本并下载安装";
+        if (IsAndroidModStaging && PlatformAndroidSmapi.Current is not null && !AndroidSmapi.AndroidSmapiBusy)
+            _ = AndroidSmapi.InspectAndroidSmapiGameCommand.ExecuteAsync(null);
     }
 
     partial void OnSelectedSectionChanged(string value)
@@ -5285,6 +5359,17 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         OnPropertyChanged(nameof(CanChangeSmapiVersion));
     }
 
+    partial void OnIsAndroidModStagingChanged(bool value)
+    {
+        OnPropertyChanged(nameof(ShowDesktopInstaller));
+        OnPropertyChanged(nameof(CanManageMods));
+        OnPropertyChanged(nameof(CanShowPcVersionSections));
+        OnPropertyChanged(nameof(ShowBaseModeModWarning));
+        OnPropertyChanged(nameof(HasUpdatableMods));
+        OnPropertyChanged(nameof(CanChangeSmapiVersion));
+        NotifyOverviewActionStateChanged();
+    }
+
     partial void OnHasInstalledSmapiChanged(bool value)
     {
         OnPropertyChanged(nameof(ShowBaseModeModWarning));
@@ -5305,6 +5390,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         OnPropertyChanged(nameof(ModsFolderPath));
         OnPropertyChanged(nameof(HasSaveFolder));
         OnPropertyChanged(nameof(HasModsFolder));
+        OnPropertyChanged(nameof(HasPcModsFolder));
         OnPropertyChanged(nameof(CanDeleteCurrentVersion));
         OnPropertyChanged(nameof(CanUninstallBaseSmapi));
     }
@@ -5969,6 +6055,11 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     [RelayCommand]
     private async Task BatchUpdateMods()
     {
+        if (IsAndroidModStaging)
+        {
+            Status = "安卓版 Mod 在线更新尚未支持。";
+            return;
+        }
         if (IsBackupTab)
         {
             Status = "备份标签页不支持批量更新";
@@ -6010,6 +6101,11 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     [RelayCommand]
     private void UpdateItem(ModManageItem? item)
     {
+        if (IsAndroidModStaging)
+        {
+            Status = "安卓版 Mod 在线更新尚未支持。";
+            return;
+        }
         if (item == null || item.IsBackupItem)
         {
             return;
@@ -6259,6 +6355,43 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         if (!TryGetCurrentModsPath(out var modsPath))
         {
             Status = "当前实例目录不可用，无法从本地安装";
+            return;
+        }
+
+        if (Services.PlatformInstalledGames.Current is not null)
+        {
+            var androidStaging = IsAndroidModStaging;
+            if (androidStaging && !await _dialogService.ShowConfirmAsync("暂存 Android Mod",
+                    "Android SMAPI 运行宿主尚未完成。导入的 Mod 只会暂存在 SVL 中，系统原版游戏不会加载。是否继续？"))
+                return;
+            var zipPath = await _dialogService.BrowseFilePathAsync("选择 SMAPI Mod ZIP",
+                [new global::Avalonia.Platform.Storage.FilePickerFileType("ZIP 压缩包")
+                {
+                    Patterns = ["*.zip"],
+                    MimeTypes = ["application/zip", "application/x-zip-compressed"]
+                }]);
+            if (string.IsNullOrWhiteSpace(zipPath)) return;
+            if (IsAndroidModStaging != androidStaging || !TryGetCurrentModsPath(out var currentModsPath) ||
+                !string.Equals(modsPath, currentModsPath, StringComparison.Ordinal))
+            {
+                Status = "所选游戏已改变，请重新选择导入目标。";
+                return;
+            }
+            try
+            {
+                await using var source = File.OpenRead(zipPath);
+                await SVL.Core.Platform.IO.ModArchiveImporter.ImportZipToModsAsync(source, modsPath);
+                await ReloadModsAsync();
+                Status = androidStaging
+                    ? "Mod 已暂存到 SVL；系统原版游戏不会加载。"
+                    : "Mod 已导入当前电脑版本的 Mods 目录。兼容性以 SMAPI 实际加载结果为准。";
+                await _dialogService.ShowMessageAsync("导入完成", Status);
+            }
+            catch (Exception ex)
+            {
+                Status = "Mod 导入失败：" + ex.Message;
+                await _dialogService.ShowMessageAsync("导入失败", Status);
+            }
             return;
         }
 
@@ -6541,6 +6674,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     [RelayCommand]
     private async Task DeleteSelectedBackups()
     {
+        if (await RejectAndroidStagingDeleteAsync()) return;
         var selectedBackups = GetEffectiveSelectedMods()
             .Where(mod => mod.IsBackupItem)
             .ToList();
@@ -6669,6 +6803,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     [RelayCommand]
     private async Task DeleteItem(ModManageItem? item)
     {
+        if (await RejectAndroidStagingDeleteAsync()) return;
         if (item == null)
         {
             return;
@@ -6948,6 +7083,13 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
                 // 也不应为了显示成功而删除并重建目录。
                 Status = $"备份与当前 Mod 内容一致，无需替换：{targetName}";
                 return true;
+            }
+
+            if (IsAndroidModStaging)
+            {
+                Status = "安卓版暂存 Mod 的覆盖恢复尚未支持，现有 Mod 和备份均已保留。";
+                await _dialogService.ShowMessageAsync("暂不能覆盖恢复", Status);
+                return false;
             }
 
             var resolution = await _dialogService.ShowConflictResolutionDialogAsync(
@@ -7310,6 +7452,13 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     private bool TryGetCurrentModsPath(out string modsPath)
     {
         var settings = _settingsStore.Load();
+        if (Services.PlatformInstalledGames.Current is { } platform &&
+            !string.IsNullOrWhiteSpace(settings.AndroidSelectedPackageName))
+        {
+            var stagingRoot = platform.GetModStagingRoot(settings.AndroidSelectedPackageName);
+            modsPath = string.IsNullOrWhiteSpace(stagingRoot) ? string.Empty : Path.Combine(stagingRoot, "Mods");
+            return !string.IsNullOrWhiteSpace(modsPath);
+        }
         if (string.IsNullOrWhiteSpace(settings.PreferredInstancePath) || !Directory.Exists(settings.PreferredInstancePath))
         {
             modsPath = string.Empty;
@@ -7404,17 +7553,13 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         TotalPages = 1;
         TotalFilteredCount = 0;
 
-        var settings = _settingsStore.Load();
-        if (string.IsNullOrWhiteSpace(settings.PreferredInstancePath) || !Directory.Exists(settings.PreferredInstancePath))
+        if (!TryGetCurrentModsPath(out var modsPath))
         {
             Status = "当前未选择可用实例，请先在版本选择中选中实例";
             RefreshModManageHint("未找到可用实例，无法加载 Mod 列表");
             return;
         }
 
-        var modsPath = Path.Combine(
-            Services.InstanceRuntimePathResolver.Resolve(settings.PreferredInstancePath),
-            "Mods");
         Directory.CreateDirectory(modsPath);
         Status = "正在扫描 Mods 目录…";
         RefreshModManageHint("正在读取 Mod 清单与来源信息");
@@ -12220,6 +12365,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     [RelayCommand]
     private async Task DeleteSelectedMods()
     {
+        if (await RejectAndroidStagingDeleteAsync()) return;
         if (IsBackupTab)
         {
             return;
@@ -12710,6 +12856,11 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     [RelayCommand]
     private void UninstallSelectedMod()
     {
+        if (IsAndroidModStaging)
+        {
+            Status = "安卓版暂存 Mod 的回收恢复功能尚未完成，暂不能删除。";
+            return;
+        }
         if (!TryGetSelectedModForAction("卸载", out var target))
         {
             return;
@@ -12860,6 +13011,28 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     private void SaveInstanceSettings()
     {
         if (!FlushPendingInstanceSettings()) return;
+        if (IsAndroidModStaging)
+        {
+            var androidSettings = _settingsStore.Load();
+            var packageName = androidSettings.AndroidSelectedPackageName;
+            if (string.IsNullOrWhiteSpace(packageName) ||
+                Services.PlatformInstalledGames.Current?.GetInstalledGames().Any(game => game.PackageName == packageName) != true)
+            {
+                Status = "所选 Android 游戏已不可用，请刷新版本列表。";
+                return;
+            }
+            androidSettings.AndroidInstancePreferences ??= new(StringComparer.Ordinal);
+            if (!androidSettings.AndroidInstancePreferences.TryGetValue(packageName, out var preferences))
+                androidSettings.AndroidInstancePreferences[packageName] = preferences = new AndroidInstancePreferences();
+            preferences.Name = InstanceName?.Trim() ?? string.Empty;
+            preferences.Description = InstanceDescription?.Trim() ?? string.Empty;
+            preferences.IsFavorite = IsFavoriteInstance;
+            _settingsStore.Save(androidSettings);
+            RefreshInstanceRuntimeInfo();
+            Status = "安卓版个性化设置已保存";
+            NotifyInstanceContextChanged();
+            return;
+        }
         // 保存概览中的个性化信息时，不应为原本继承全局值的实例创建启动设置。
         if (IsSettingsSection && !PersistInstanceLaunchSettings()) return;
         var settings = _settingsStore.Load();
@@ -13200,9 +13373,44 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     [RelayCommand]
     private async Task ChangeIcon()
     {
+        var selectedAndroidPackage = IsAndroidModStaging ? _settingsStore.Load().AndroidSelectedPackageName : string.Empty;
         var selected = await _dialogService.ShowIconPickerDialogAsync();
         if (string.IsNullOrWhiteSpace(selected))
         {
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(selectedAndroidPackage))
+        {
+            var settings = _settingsStore.Load();
+            if (!IsAndroidModStaging || settings.AndroidSelectedPackageName != selectedAndroidPackage ||
+                Services.PlatformInstalledGames.Current?.GetInstalledGames().Any(game => game.PackageName == selectedAndroidPackage) != true)
+            {
+                Status = "所选 Android 游戏已改变，请重新选择图标。";
+                return;
+            }
+            try
+            {
+                var iconSource = selected;
+                if (!selected.StartsWith("avares://", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!File.Exists(selected)) throw new FileNotFoundException("所选图标文件不存在。");
+                    var directory = Path.Combine(Path.GetDirectoryName(_settingsStore.GetSettingsPath())!, "android-instance-icons");
+                    Directory.CreateDirectory(directory);
+                    var target = Path.Combine(directory, Services.InstanceRuntimePathResolver.SanitizeFileNameComponent(selectedAndroidPackage) + ".png");
+                    File.Copy(selected, target, overwrite: true);
+                    iconSource = target;
+                }
+                settings.AndroidInstancePreferences ??= new(StringComparer.Ordinal);
+                if (!settings.AndroidInstancePreferences.TryGetValue(selectedAndroidPackage, out var preferences))
+                    settings.AndroidInstancePreferences[selectedAndroidPackage] = preferences = new AndroidInstancePreferences();
+                preferences.IconSource = iconSource;
+                _settingsStore.Save(settings);
+                RefreshInstanceRuntimeInfo();
+                Status = "安卓版图标已更新";
+                NotifyInstanceContextChanged();
+            }
+            catch (Exception ex) { Status = "图标保存失败：" + ex.Message; }
             return;
         }
 
@@ -13917,9 +14125,10 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
             ExportProgress = 12;
             await Task.Run(() => BuildVersionSettingsExportPackage(outputPath, instancePath, selectedSnapshots));
+            var savedPath = await _dialogService.CompleteSaveFilePathAsync(outputPath);
 
             ExportProgress = 100;
-            LastExportPath = outputPath;
+            LastExportPath = savedPath;
             ExportStatusMessage = unresolvedSourceFileIds > 0
                 ? $"导出完成：{Path.GetFileName(outputPath)}（{unresolvedSourceFileIds} 个 Nexus/CurseForge Mod 缺少 FileID）"
                 : $"导出完成：{Path.GetFileName(outputPath)}";
@@ -14531,9 +14740,45 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         NotifyInstanceContextChanged();
     }
 
+    private async Task<bool> RejectAndroidStagingDeleteAsync()
+    {
+        if (!IsAndroidModStaging) return false;
+        Status = "安卓版暂存 Mod 的回收恢复功能尚未完成，暂不能删除。";
+        await _dialogService.ShowMessageAsync("暂不能删除", Status);
+        return true;
+    }
+
+    private bool TryLoadAndroidModStaging(AppUserSettings settings)
+    {
+        var platform = Services.PlatformInstalledGames.Current;
+        IsAndroidModStaging = platform is not null && !string.IsNullOrWhiteSpace(settings.AndroidSelectedPackageName);
+        IsMobilePc = !IsAndroidModStaging && platform?.SupportsPcGame(settings.PreferredInstancePath) == true;
+        if (!IsAndroidModStaging) return false;
+
+        var game = platform!.GetInstalledGames().FirstOrDefault(item =>
+            string.Equals(item.PackageName, settings.AndroidSelectedPackageName, StringComparison.Ordinal));
+        AndroidInstancePreferences? preferences = null;
+        settings.AndroidInstancePreferences?.TryGetValue(settings.AndroidSelectedPackageName, out preferences);
+        InstanceName = string.IsNullOrWhiteSpace(preferences?.Name) ? game?.DisplayName ?? "未检测到所选 Android 游戏" : preferences.Name;
+        InstanceDisplayName = InstanceName;
+        InstanceVersionText = game?.Version ?? "未知版本";
+        InstanceDescription = preferences?.Description ?? string.Empty;
+        IsFavoriteInstance = preferences?.IsFavorite ?? false;
+        HasInstalledSmapi = false;
+        IsSmapiInstance = false;
+        SmapiVersionText = "未安装";
+        var customIcon = preferences?.IconSource;
+        SetInstanceIconSource(!string.IsNullOrWhiteSpace(customIcon) &&
+                              (customIcon.StartsWith("avares://", StringComparison.OrdinalIgnoreCase) || File.Exists(customIcon))
+            ? customIcon
+            : GetImageResource("launch.instance.vanilla", Services.InstanceIconResolver.ResolveDefaultPresetIcon(false, isAnomaly: false)));
+        return true;
+    }
+
     private void RefreshInstanceRuntimeInfo()
     {
         var settings = _settingsStore.Load();
+        if (TryLoadAndroidModStaging(settings)) return;
         var preferredPath = settings.PreferredInstancePath;
         var path = !string.IsNullOrWhiteSpace(preferredPath) && Directory.Exists(preferredPath)
             ? preferredPath
@@ -14547,8 +14792,10 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         InstanceDescription = settings.InstanceDescription ?? string.Empty;
         IsFavoriteInstance = settings.IsFavoriteInstance;
 
-        InstanceVersionText = DetectGameVersion(path);
+        InstanceVersionText = DetectGameVersion(IsMobilePc ? SVL.Core.Platform.Services.PcSmapiInstance.BaseOf(path) : path);
         var (hasSmapi, smapiVersion) = DetectSmapi(path);
+        if (IsMobilePc && SVL.Core.Platform.Services.PcSmapiInstance.IsInstance(path))
+            (hasSmapi, smapiVersion) = (true, SVL.Core.Platform.Services.PcSmapiInstance.Version);
         HasInstalledSmapi = hasSmapi;
         SmapiVersionText = hasSmapi ? smapiVersion : "未安装";
 
@@ -15194,6 +15441,8 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     private string ResolveCurrentInstancePath()
     {
         var settings = _settingsStore.Load();
+        if (Services.PlatformInstalledGames.Current is not null && !string.IsNullOrWhiteSpace(settings.AndroidSelectedPackageName))
+            return string.Empty;
         if (!string.IsNullOrWhiteSpace(settings.PreferredInstancePath) && Directory.Exists(settings.PreferredInstancePath))
         {
             return settings.PreferredInstancePath;

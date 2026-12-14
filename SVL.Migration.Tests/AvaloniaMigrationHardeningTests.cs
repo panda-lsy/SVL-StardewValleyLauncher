@@ -5125,6 +5125,7 @@ public sealed class AvaloniaMigrationHardeningTests
         Assert.IsNotNull(workspace, "无法定位工作区根目录");
         var root = workspace!.FullName;
         var mainWindowText = File.ReadAllText(Path.Combine(root, "SVL.Avalonia", "MainWindow.axaml"));
+        var mainShellText = File.ReadAllText(Path.Combine(root, "SVL.Avalonia", "Views", "MainWindowContentView.axaml"));
         var mainWindowCodeText = File.ReadAllText(Path.Combine(root, "SVL.Avalonia", "MainWindow.axaml.cs"));
         var appText = File.ReadAllText(Path.Combine(root, "SVL.Avalonia", "App.axaml"));
         var themeText = File.ReadAllText(Path.Combine(root, "SVL.Avalonia", "Resources", "Theme.axaml"));
@@ -5132,14 +5133,15 @@ public sealed class AvaloniaMigrationHardeningTests
         var instancesCodeText = File.ReadAllText(Path.Combine(root, "SVL.Avalonia", "Views", "InstancesPageView.axaml.cs"));
 
         StringAssert.Contains(mainWindowText, "UseLayoutRounding=\"True\"");
-        StringAssert.Contains(mainWindowText, "Width=\"120\" Height=\"48\" RowDefinitions=\"48\" ColumnDefinitions=\"40,40,40\"");
-        Assert.AreEqual(3, CountOccurrences(mainWindowText, "Classes=\"winCtrl"));
-        Assert.AreEqual(3, CountOccurrences(mainWindowText, "<Grid Width=\"24\" Height=\"24\""));
-        Assert.AreEqual(3, CountOccurrences(mainWindowText, "Grid.Row=\"0\" Grid.Column="));
-        Assert.AreEqual(4, CountOccurrences(mainWindowText, "<Path"),
+        StringAssert.Contains(mainWindowText, "<views:MainWindowContentView");
+        StringAssert.Contains(mainShellText, "Width=\"120\" Height=\"48\" RowDefinitions=\"48\" ColumnDefinitions=\"40,40,40\"");
+        Assert.AreEqual(3, CountOccurrences(mainShellText, "Classes=\"winCtrl"));
+        Assert.AreEqual(3, CountOccurrences(mainShellText, "<Grid Width=\"24\" Height=\"24\""));
+        Assert.AreEqual(3, CountOccurrences(mainShellText, "Grid.Row=\"0\" Grid.Column="));
+        Assert.AreEqual(4, CountOccurrences(mainShellText, "<Path"),
             "返回、最大化、还原、关闭标题栏图形保留专门绘制的 Path");
-        StringAssert.Contains(mainWindowText, "<Rectangle Width=\"12\" Height=\"2\" Fill=\"White\"");
-        Assert.IsFalse(mainWindowText.Contains("ThemeIcon", StringComparison.Ordinal),
+        StringAssert.Contains(mainShellText, "<Rectangle Width=\"12\" Height=\"2\" Fill=\"White\"");
+        Assert.IsFalse(mainShellText.Contains("ThemeIcon", StringComparison.Ordinal),
             "标题栏控制图形不使用通用 PNG 图标");
         Assert.IsFalse(appText.Contains("Resources/Icons.axaml", StringComparison.Ordinal),
             "旧矢量图标字典不再加载到新版主 UI");
@@ -5171,7 +5173,8 @@ public sealed class AvaloniaMigrationHardeningTests
             .EnumerateFiles(avaloniaViewsRoot, "*.axaml", SearchOption.AllDirectories)
             .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
                            !path.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.OrdinalIgnoreCase) &&
-                           !string.Equals(Path.GetFullPath(path), Path.GetFullPath(Path.Combine(avaloniaViewsRoot, "MainWindow.axaml")), StringComparison.OrdinalIgnoreCase))
+                           !string.Equals(Path.GetFullPath(path), Path.GetFullPath(Path.Combine(avaloniaViewsRoot, "MainWindow.axaml")), StringComparison.OrdinalIgnoreCase) &&
+                           !string.Equals(Path.GetFullPath(path), Path.GetFullPath(Path.Combine(avaloniaViewsRoot, "Views", "MainWindowContentView.axaml")), StringComparison.OrdinalIgnoreCase))
             .SelectMany(path => File.ReadLines(path).Select(line => (Path: path, Line: line)))
             .Where(item => item.Line.TrimStart().StartsWith("<Path", StringComparison.Ordinal));
         Assert.IsFalse(strayVectorIcons.Any(), "除主窗口的五个标题栏图形外，其余 UI 图标必须使用 PNG");

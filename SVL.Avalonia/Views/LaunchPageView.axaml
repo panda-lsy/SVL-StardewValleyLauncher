@@ -3,16 +3,17 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:vm="using:SVL.Avalonia.ViewModels"
+             xmlns:controls="using:SVL.Avalonia.Controls"
              xmlns:angif="using:AnimatedImage.Avalonia"
              mc:Ignorable="d"
              x:Class="SVL.Avalonia.Views.LaunchPageView"
              x:DataType="vm:LaunchPageViewModel">
-  <Grid ColumnDefinitions="300,*">
-    <Border Grid.Column="0" Classes="panel">
+  <controls:MobileAdaptiveGrid ColumnDefinitions="300,*">
+    <Border Grid.Column="0" Classes="panel mobileScrollableSidebar">
       <Grid RowDefinitions="Auto,*,Auto">
-        <StackPanel Grid.Row="0" Margin="20,20,20,10" Spacing="8">
-          <Border Width="110" Height="110" CornerRadius="10" Background="{DynamicResource CardBrush}" HorizontalAlignment="Center">
-            <Image Source="{Binding InstanceIconSource, Converter={StaticResource AssetImageConverter}}"
+        <StackPanel x:Name="InstanceSummary" Grid.Row="0" Margin="20,20,20,10" Spacing="8">
+          <Border x:Name="InstanceIconBox" Width="110" Height="110" CornerRadius="10" Background="{DynamicResource CardBrush}" HorizontalAlignment="Center">
+            <Image x:Name="InstanceIcon" Source="{Binding InstanceIconSource, Converter={StaticResource AssetImageConverter}}"
                    angif:ImageBehavior.AnimatedSource="{Binding InstanceIconSource, Converter={StaticResource AssetImageConverter}, ConverterParameter=animate}"
                    Width="78"
                    Height="78"
@@ -20,25 +21,25 @@
                    VerticalAlignment="Center"
                    Stretch="Uniform" />
           </Border>
-          <TextBlock Text="{Binding InstanceName}" Classes="sectionValue" HorizontalAlignment="Center" TextAlignment="Center" />
-          <TextBlock Text="{Binding GameVersion}" HorizontalAlignment="Center" Opacity="0.82" />
-          <TextBlock Text="{Binding VersionStatus}" Classes="pill" HorizontalAlignment="Center" />
+          <TextBlock x:Name="InstanceNameText" Text="{Binding InstanceName}" Classes="sectionValue" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
+          <TextBlock x:Name="InstanceVersionText" Text="{Binding GameVersion}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Opacity="0.82" />
+          <TextBlock x:Name="InstanceStatusText" Text="{Binding VersionStatus}" Classes="pill" HorizontalAlignment="Center" />
         </StackPanel>
 
         <Border Grid.Row="1" />
 
-        <StackPanel Grid.Row="2" Spacing="12" HorizontalAlignment="Stretch" Margin="20,0,20,20">
-          <Button Classes="launchPrimary" Content="{Binding LaunchButtonText}" Command="{Binding LaunchGameCommand}" Height="48" FontSize="15" IsEnabled="{Binding HasInstances}" HorizontalAlignment="Stretch" />
-          <Button Classes="launchSecondary" Content="{Binding VersionSelectButtonText}" Command="{Binding NavigateToVersionSelectCommand}" Height="42" FontSize="14" HorizontalAlignment="Stretch" />
-          <Button Classes="launchSecondary" Content="{Binding ModManageButtonText}" Command="{Binding OpenModManageCommand}" IsVisible="{Binding ShowModManageButton}" Height="42" FontSize="14" HorizontalAlignment="Stretch" />
-          <Button Classes="launchSecondary" Content="{Binding VersionSettingsButtonText}" Command="{Binding OpenVersionSettingsCommand}" IsEnabled="{Binding CanOpenVersionSettings}" Height="42" FontSize="14" HorizontalAlignment="Stretch" />
+        <StackPanel x:Name="InstanceActions" Grid.Row="2" Spacing="12" HorizontalAlignment="Stretch" Margin="20,0,20,20">
+          <Button x:Name="LaunchAction" Classes="launchPrimary" Content="{Binding LaunchButtonText}" Command="{Binding LaunchGameCommand}" Height="48" FontSize="15" IsEnabled="{Binding CanLaunchGame}" HorizontalAlignment="Stretch" />
+          <Button x:Name="VersionSelectAction" Classes="launchSecondary" Content="{Binding VersionSelectButtonText}" Command="{Binding NavigateToVersionSelectCommand}" Height="42" FontSize="14" HorizontalAlignment="Stretch" />
+          <Button x:Name="ModManageAction" Classes="launchSecondary" Content="{Binding ModManageButtonText}" Command="{Binding OpenModManageCommand}" IsVisible="{Binding ShowModManageButton}" Height="42" FontSize="14" HorizontalAlignment="Stretch" />
+          <Button x:Name="VersionSettingsAction" Classes="launchSecondary" Content="{Binding VersionSettingsButtonText}" Command="{Binding OpenVersionSettingsCommand}" IsEnabled="{Binding CanOpenVersionSettings}" Height="42" FontSize="14" HorizontalAlignment="Stretch" />
         </StackPanel>
       </Grid>
     </Border>
 
     <Border Grid.Column="1" Classes="panel" Margin="12,0,0,0">
-      <ScrollViewer>
-        <StackPanel Spacing="12">
+      <ScrollViewer x:Name="LaunchDetailsScroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+        <StackPanel x:Name="LaunchContentStack" Spacing="12">
           <StackPanel Spacing="2">
             <TextBlock Text="{Binding WelcomeTitle}" Classes="heroTitle" />
             <TextBlock Text="{Binding BrandText}" Opacity="0.8" />
@@ -48,7 +49,7 @@
             <StackPanel Spacing="8">
               <TextBlock Text="{Binding StatusHeadline}" Classes="hintTitle" />
               <TextBlock Text="{Binding StatusSubline}" Opacity="0.82" TextWrapping="Wrap" />
-              <Grid ColumnDefinitions="96,*" RowDefinitions="Auto,Auto,Auto,Auto">
+              <Grid ColumnDefinitions="96,*" RowDefinitions="Auto,Auto,Auto,Auto" IsVisible="{Binding ShowDesktopDetails}">
                 <TextBlock Grid.Row="0" Grid.Column="0" Text="{Binding InstanceInfoLabel}" Opacity="0.7" Margin="0,0,8,6" />
                 <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding InstanceName}" FontWeight="Medium" TextWrapping="Wrap" Margin="0,0,0,6" />
 
@@ -61,10 +62,14 @@
                 <TextBlock Grid.Row="3" Grid.Column="0" Text="{Binding StatusLabel}" Opacity="0.7" />
                 <TextBlock Grid.Row="3" Grid.Column="1" Text="{Binding ActionStatus}" TextWrapping="Wrap" />
               </Grid>
+              <Grid ColumnDefinitions="84,*" IsVisible="{Binding ShowMobileDetails}">
+                <TextBlock Grid.Column="0" Text="{Binding LaunchModeLabel}" Opacity="0.7" />
+                <TextBlock Grid.Column="1" Text="{Binding PreferredLaunchMode}" TextWrapping="Wrap" />
+              </Grid>
             </StackPanel>
           </Border>
 
-          <Border Classes="hintCard" IsVisible="{Binding ShowOnboardingCard}">
+          <Border Classes="hintCard" IsVisible="{Binding ShowDesktopOnboarding}">
             <StackPanel Spacing="8">
               <TextBlock Text="{Binding GetStartedTitle}" Classes="hintTitle" />
               <TextBlock Text="{Binding GuideNoInstanceLead}" TextWrapping="Wrap" />
@@ -72,6 +77,13 @@
               <TextBlock Text="{Binding GuideStep2}" TextWrapping="Wrap" />
               <TextBlock Text="{Binding GuideStep3}" TextWrapping="Wrap" />
               <TextBlock Text="{Binding GuideStep4}" TextWrapping="Wrap" />
+              <Button Classes="launchPrimary" Content="{Binding VersionSelectButtonText}" Command="{Binding NavigateToVersionSelectCommand}" HorizontalAlignment="Left" />
+            </StackPanel>
+          </Border>
+
+          <Border Classes="hintCard" IsVisible="{Binding ShowMobileOnboarding}">
+            <StackPanel Spacing="6">
+              <TextBlock Text="{Binding GuideNoInstanceLead}" TextWrapping="Wrap" />
               <Button Classes="launchPrimary" Content="{Binding VersionSelectButtonText}" Command="{Binding NavigateToVersionSelectCommand}" HorizontalAlignment="Left" />
             </StackPanel>
           </Border>
@@ -88,5 +100,5 @@
         </StackPanel>
       </ScrollViewer>
     </Border>
-  </Grid>
+  </controls:MobileAdaptiveGrid>
 </UserControl>

@@ -25,6 +25,9 @@ public partial class MainWindowViewModel : ObservableObject
     public DownloadPageViewModel DownloadPage { get; }
 
     public SettingsPageViewModel SettingsPage { get; }
+    public KeymapPageViewModel? KeymapPage { get; }
+    public bool HasKeymapPage => KeymapPage is not null;
+    public bool IsKeymapPage => CurrentPage == "键位";
 
     public InstancesPageViewModel InstancesPage { get; }
 
@@ -147,13 +150,17 @@ public partial class MainWindowViewModel : ObservableObject
 
     private bool IsResourceDetailsPage => string.Equals(CurrentPage, "资源详情", StringComparison.Ordinal);
 
-    public MainWindowViewModel()
+    public MainWindowViewModel(
+        AppUserSettingsStore? settingsStore = null,
+        InstanceRegistryStore? instanceRegistryStore = null,
+        KeymapPageViewModel? keymapPage = null)
     {
+        KeymapPage = keymapPage;
         _platformInfoService = new PlatformInfoService();
         _gameInstallPathLocator = new GameInstallPathLocator();
         var externalProcessService = new ExternalProcessService();
 
-        _settingsStore = new AppUserSettingsStore();
+        _settingsStore = settingsStore ?? new AppUserSettingsStore();
         _localizationService = new LocalizationService(_settingsStore);
         _imageResourceService = new ImageResourceService(_localizationService);
         _localizationService.LanguageChanged += ApplyLocalizedTexts;
@@ -181,7 +188,7 @@ public partial class MainWindowViewModel : ObservableObject
         BrowserDownloadFallbackService = browserDownloadFallbackService;
         var downloadTaskStateStore = new DownloadTaskStateStore();
         var retryDiffReportService = new RetryDiffReportService();
-        var instanceRegistryStore = new InstanceRegistryStore();
+        instanceRegistryStore ??= new InstanceRegistryStore();
         var remoteCatalogService = new RemoteCatalogService(_settingsStore);
         var communityLocalizationService = new SVL.Avalonia.Services.CommunityLocalizationService(_settingsStore);
         remoteCatalogService.SetLocalizationService(communityLocalizationService);
@@ -194,7 +201,8 @@ public partial class MainWindowViewModel : ObservableObject
             modpackInstallService, downloadInstallService);
         var launcherUpdateService = new LauncherUpdateService();
         _launcherUpdateService = launcherUpdateService;
-        LaunchPage = new LaunchPageViewModel(_gameInstallPathLocator, externalProcessService, _settingsStore, _localizationService, _imageResourceService);
+        LaunchPage = new LaunchPageViewModel(_gameInstallPathLocator, externalProcessService, _settingsStore,
+            _localizationService, _imageResourceService);
         DownloadPage = new DownloadPageViewModel(
             _localizationService,
             _imageResourceService,
@@ -306,6 +314,7 @@ public partial class MainWindowViewModel : ObservableObject
         VersionSettingsPage.SmapiInstallTaskCreated += HandleSmapiInstallTaskCreated;
         VersionSettingsPage.RequestReturnToLaunch += () => NavigateToPage("启动", LaunchPage, clearBackStack: true);
         InstancesPage.InstanceActivated += HandleInstanceActivated;
+        InstancesPage.InstanceMetadataChanged += () => LaunchPage.RefreshFromSettingsAndEnvironment();
         InstancesPage.InstanceSettingsRequested += HandleInstanceSettingsRequested;
         InstancesPage.ModpackImportRequested += HandleModpackImportRequested;
         DownloadPage.TaskSelected += HandleTaskSelected;
@@ -438,6 +447,7 @@ public partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(IsDownloadPage));
         OnPropertyChanged(nameof(IsTasksPage));
         OnPropertyChanged(nameof(IsSettingsPage));
+        OnPropertyChanged(nameof(IsKeymapPage));
         OnPropertyChanged(nameof(ShowBackButton));
         OnPropertyChanged(nameof(ShowResourceDetailHeaderTitle));
         OnPropertyChanged(nameof(ShowBrandIdentity));
@@ -447,12 +457,13 @@ public partial class MainWindowViewModel : ObservableObject
 
     private void HandleNavigateToInstances()
     {
+        if (OperatingSystem.IsAndroid()) InstancesPage.RefreshFromSettingsChange();
         NavigateToPage("实例", InstancesPage, pushCurrentToBackStack: true);
     }
 
     private void HandleNavigateToVersionSettings()
     {
-        VersionSettingsPage.ReloadFromSettings();
+        VersionSettingsPage.ReloadFromSettings(reloadModsWhenActive: true);
         VersionSettingsPage.SwitchToGeneral();
         // 预加载版本选择页面的路径列表，确保 SMAPI 安装对话框能获取所有 Base 路径
         if (!InstancesPage.HasPathEntries)
@@ -556,14 +567,21 @@ public partial class MainWindowViewModel : ObservableObject
 
     private void HandleInstanceSettingsRequested(InstanceItem _)
     {
-        VersionSettingsPage.ReloadFromSettings();
+        VersionSettingsPage.ReloadFromSettings(reloadModsWhenActive: true);
+        LaunchPage.RefreshFromSettingsAndEnvironment();
         VersionSettingsPage.SwitchToOverview();
         NavigateToPage("版本设置", VersionSettingsPage, pushCurrentToBackStack: true);
     }
 
-    private void HandleModpackImportRequested()
+    private async void HandleModpackImportRequested()
     {
-        DownloadPage.OpenModpackSearchPageCommand.Execute(null);
+        if (!OperatingSystem.IsAndroid())
+        {
+            DownloadPage.OpenModpackSearchPageCommand.Execute(null);
+            return;
+        }
+        try { await ImportModpackFromFile(); }
+        catch (Exception ex) { await _dialogService.ShowMessageAsync("导入整合包", "无法打开或读取整合包：" + ex.Message); }
     }
 
     private void HandleTaskSelected(Models.DownloadTaskItem task)
@@ -760,6 +778,7 @@ public partial class MainWindowViewModel : ObservableObject
 
     private void HandleNavigateToDownload()
     {
+        DownloadPage.RefreshGamePathState();
         NavigateToPage("下载", DownloadPage, clearBackStack: true);
     }
 
@@ -879,6 +898,7 @@ public partial class MainWindowViewModel : ObservableObject
     [RelayCommand]
     private void NavigateToDownload()
     {
+        DownloadPage.RefreshGamePathState();
         NavigateToPage("下载", DownloadPage, clearBackStack: true);
     }
 
@@ -954,7 +974,7 @@ public partial class MainWindowViewModel : ObservableObject
             InstancesPage.RefreshFromSettingsChange();
         }
         var pathEntries = InstancesPage.PathEntries
-            .Where(p => !string.IsNullOrWhiteSpace(p.GamePath))
+            .Where(p => !p.IsAndroidGame && !string.IsNullOrWhiteSpace(p.GamePath))
             .Select(p => (p.DisplayName, p.GamePath))
             .ToList();
 
@@ -963,7 +983,7 @@ public partial class MainWindowViewModel : ObservableObject
         if (string.IsNullOrWhiteSpace(preferredPath))
         {
             // 回退到版本选择页当前选中的路径
-            preferredPath = InstancesPage.SelectedPathEntry?.GamePath;
+            preferredPath = InstancesPage.SelectedPathEntry is { IsAndroidGame: false } entry ? entry.GamePath : null;
         }
 
         var result = await _dialogService.ShowModpackDropDialogAsync(filePath, pathEntries, "导入 Modpack", preferredPath);
@@ -1125,6 +1145,14 @@ public partial class MainWindowViewModel : ObservableObject
     }
 
     [RelayCommand]
+    private void NavigateToKeymap()
+    {
+        if (KeymapPage is null) return;
+        KeymapPage.RefreshGames(_settingsStore.Load().PreferredInstancePath);
+        NavigateToPage("键位", KeymapPage, clearBackStack: true);
+    }
+
+    [RelayCommand]
     private void NavigateToSettings()
     {
         NavigateToPage("设置", SettingsPage, clearBackStack: true);
@@ -1197,7 +1225,7 @@ public partial class MainWindowViewModel : ObservableObject
         FloatingTaskBadgeCount = badgeCount;
 
         var enabled = SettingsPage.EnableDownloadFloatingTaskButton;
-        ShowDownloadFloatingTaskButton = enabled && badgeCount > 0 && !IsTasksPage;
+        ShowDownloadFloatingTaskButton = enabled && badgeCount > 0 && !IsTasksPage && !IsKeymapPage;
     }
 
     private void HandleSettingsPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)

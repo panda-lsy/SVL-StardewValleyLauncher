@@ -1,0 +1,75 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:SVL.Avalonia.ViewModels"
+             x:Class="SVL.Avalonia.Views.KeymapPageView" x:DataType="vm:KeymapPageViewModel">
+  <UserControl.Styles>
+    <Style Selector="Button">
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="Padding" Value="8,4"/>
+      <Setter Property="MinHeight" Value="34"/>
+      <Setter Property="FontSize" Value="13"/>
+    </Style>
+    <Style Selector="ComboBox">
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="MinHeight" Value="34"/>
+      <Setter Property="FontSize" Value="13"/>
+    </Style>
+  </UserControl.Styles>
+  <Grid ColumnDefinitions="Auto,*">
+    <Border Classes="hintCard" Width="180" Margin="0,0,10,0">
+      <ScrollViewer HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Spacing="6" Margin="0,0,6,0">
+          <TextBlock Classes="hintTitle" Text="键位方案"/>
+          <ComboBox ItemsSource="{Binding Names}" SelectedItem="{Binding Name, Mode=TwoWay}"/>
+          <UniformGrid Columns="2">
+            <Button Content="新建" Command="{Binding ProfileCommand}" CommandParameter="新建" Margin="0,0,3,6"/>
+            <Button Content="复制" Command="{Binding ProfileCommand}" CommandParameter="复制" Margin="3,0,0,6"/>
+            <Button Content="重命名" Command="{Binding ProfileCommand}" CommandParameter="重命名" Margin="0,0,3,6"/>
+            <Button Content="删除" Command="{Binding ProfileCommand}" CommandParameter="删除" Margin="3,0,0,6"/>
+            <Button Content="导入" Click="Import" Margin="0,0,3,0"/>
+            <Button Content="导出" Click="Export" Margin="3,0,0,0"/>
+          </UniformGrid>
+          <Separator/>
+          <TextBlock Text="按键透明度" FontSize="13"/>
+          <UniformGrid Columns="2">
+            <Button Content="− 5%" Command="{Binding FadeCommand}" CommandParameter="-" Margin="0,0,3,0"/>
+            <Button Content="+ 5%" Command="{Binding FadeCommand}" CommandParameter="+" Margin="3,0,0,0"/>
+          </UniformGrid>
+        </StackPanel>
+      </ScrollViewer>
+    </Border>
+    <Grid Grid.Column="1" RowDefinitions="Auto,*,Auto,Auto">
+      <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,6">
+        <TextBlock Text="{Binding GameLabel}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                   IsVisible="{Binding !MultipleGames}" FontSize="13"/>
+        <ComboBox ItemsSource="{Binding Games}" SelectedItem="{Binding Game, Mode=TwoWay}"
+                  IsVisible="{Binding MultipleGames}" Margin="0,0,8,0"/>
+        <Button Grid.Column="1" Content="调试启动 PC 版" IsEnabled="{Binding CanLaunch}"
+                Command="{Binding LaunchCommand}" Background="{DynamicResource AccentBrush}" Foreground="White"/>
+      </Grid>
+      <Grid Grid.Row="1" x:Name="PreviewArea">
+        <Border Background="#17242A" CornerRadius="8" x:Name="Screen" ClipToBounds="True"
+                HorizontalAlignment="Center" VerticalAlignment="Center">
+          <Grid>
+            <TextBlock Text="拖动调整位置" HorizontalAlignment="Center" VerticalAlignment="Center"
+                       Foreground="#90FFFFFF" FontSize="12"/>
+            <Canvas x:Name="KeysCanvas" Background="Transparent"/>
+          </Grid>
+        </Border>
+      </Grid>
+      <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Margin="0,6,0,0">
+        <StackPanel Orientation="Horizontal" Spacing="5">
+          <ComboBox x:Name="KeyChoice" Width="112" ItemsSource="{Binding Choices}" SelectionChanged="ChooseKey"/>
+          <Button Content="缩小" Command="{Binding ResizeCommand}" CommandParameter="-"/>
+          <Button Content="放大" Command="{Binding ResizeCommand}" CommandParameter="+"/>
+          <Button Content="＋ 按键" Command="{Binding AddKeyCommand}"/>
+          <Button Content="移除" Command="{Binding RemoveKeyCommand}"/>
+          <Button Content="新建摇杆方案" Command="{Binding AddJoystickProfileCommand}"/>
+        </StackPanel>
+      </ScrollViewer>
+      <TextBlock Grid.Row="3" Text="{Binding Status}" FontSize="12" TextWrapping="Wrap" MaxLines="2"
+                 Margin="0,4,0,0" Foreground="{DynamicResource TextSecondaryBrush}"/>
+    </Grid>
+  </Grid>
+</UserControl>

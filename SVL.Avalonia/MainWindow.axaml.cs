@@ -75,7 +75,7 @@ public partial class MainWindow : Window
 
         // 初始化浮窗通知服务：绑定 ItemsSource 并注册为静态门面宿主。
         Notifications = new NotificationService();
-        NotificationContainer.ItemsSource = Notifications.ActiveNotifications;
+        MainShell.NotificationContainerControl.ItemsSource = Notifications.ActiveNotifications;
         NotificationService.RegisterHost(Notifications);
 
         // DataContext 由 App 的对象初始化器在构造函数后设置，故用事件订阅置顶请求。
@@ -221,23 +221,33 @@ public partial class MainWindow : Window
 
         foreach (var (key, transparentAlpha) in MainWindowSurfaceBrushes)
         {
-            if (appResources.TryGetValue(key, out var value) && value is ISolidColorBrush source)
+            // Palette 已抽成 MergedDictionaries；从资源提供者（含合并字典）解析，
+            // 而非仅查询直接字典项。
+            if (appResources.TryGetResource(key, null, out var resolved) && resolved is ISolidColorBrush source)
             {
                 var color = source.Color;
-                Resources[key] = new SolidColorBrush(Color.FromArgb(
+                var brush = new SolidColorBrush(Color.FromArgb(
                     ThemeService.GetSurfaceAlphaForTransparency(transparentAlpha, transparencyPercent),
                     color.R,
                     color.G,
                     color.B));
+                Resources[key] = brush;
+                // Android 和桌面共享主页面后，主题资源必须同时进入页面自身作用域：
+                // 避免 UserControl 隔离导致背景铺层的 DynamicResource 无法解析。
+                MainShell.Resources[key] = brush;
+                if (key == "WindowBackgroundBrush")
+                    MainShell.WindowBackdropControl.Background = brush;
             }
         }
 
-        if (appResources.TryGetValue("WindowTransparencyFallbackBrush", out var fallbackValue) &&
+        if (appResources.TryGetResource("WindowTransparencyFallbackBrush", null, out var fallbackValue) &&
             fallbackValue is ISolidColorBrush fallback)
         {
             var color = fallback.Color;
-            Resources["WindowTransparencyFallbackBrush"] = new SolidColorBrush(
+            var fallbackBrush = new SolidColorBrush(
                 Color.FromArgb(0xFF, color.R, color.G, color.B));
+            Resources["WindowTransparencyFallbackBrush"] = fallbackBrush;
+            MainShell.Resources["WindowTransparencyFallbackBrush"] = fallbackBrush;
         }
     }
 
@@ -415,14 +425,13 @@ public partial class MainWindow : Window
 
     private void UpdateMaximizeRestoreIcon()
     {
-        if (MaximizeButtonIcon is null || RestoreButtonIcon is null)
-        {
+        if (MainShell?.MaximizeButtonIconControl is not { } maximize ||
+            MainShell.RestoreButtonIconControl is not { } restore)
             return;
-        }
 
         var isMaximized = WindowState == WindowState.Maximized;
-        MaximizeButtonIcon.IsVisible = !isMaximized;
-        RestoreButtonIcon.IsVisible = isMaximized;
+        maximize.IsVisible = !isMaximized;
+        restore.IsVisible = isMaximized;
     }
 
     private void CloseButton_Click(object? sender, RoutedEventArgs e)

@@ -1,0 +1,296 @@
+#nullable enable
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using System.IO.Compression;
+using Avalonia.Platform.Storage;
+using SVL.Avalonia.Models;
+using SVL.Avalonia.Services;
+using SVL.Avalonia.ViewModels;
+using SVL.Core.Platform.Abstractions;
+using SVL.Core.Platform.Services;
+
+namespace SVL.Migration.Tests;
+
+[TestClass]
+[DoNotParallelize]
+public sealed class AndroidVersionSelectionTests
+{
+    [TestMethod]
+    public async Task SteamBaseAndSmapi_StartFromHomeWithoutDuplicatingContent()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-pc-shared-");
+        var previous = PlatformInstalledGames.Current;
+        try
+        {
+            var pc = root.CreateSubdirectory("game-steam-12").FullName;
+            Directory.CreateDirectory(Path.Combine(pc, "Content"));
+            File.WriteAllText(Path.Combine(pc, "Stardew Valley.dll"), "fixture");
+            var version = Path.Combine(pc, "versions", "Test");
+            Directory.CreateDirectory(Path.Combine(version, "Mods"));
+            Directory.CreateDirectory(Path.Combine(version, "smapi-internal"));
+            File.WriteAllText(Path.Combine(version, ".svl-steam-base"), "4.5.2");
+            File.WriteAllText(Path.Combine(version, PcSmapiInstance.Entry), "fixture");
+            var platform = new FakePlatform { Steam = pc };
+            PlatformInstalledGames.Current = platform;
+            var config = root.CreateSubdirectory("config").FullName;
+            var store = new AppUserSettingsStore(config);
+            store.Save(new AppUserSettings { PreferredInstancePath = pc, PreferredLaunchMode = "Vanilla", DebugMode = true });
+            var registry = new InstanceRegistryStore(config);
+            registry.UpsertManualInstance("Base", pc);
+            var locale = new LocalizationService(store);
+            var images = new ImageResourceService(locale);
+            var locator = new FakeLocator();
+            var instances = new InstancesPageViewModel(locator, new DialogService(), registry, store, images, locale);
+            var process = new FakeProcess();
+            var home = new LaunchPageViewModel(locator, process, store, locale, images);
+            Assert.IsTrue(home.CanLaunchGame);
+            await home.LaunchGameCommand.ExecuteAsync(null);
+            Assert.AreEqual((pc, false, true), platform.Started);
+            var card = instances.PathEntries.Single().Instances.Single(i => i.IsSmapiInstance);
+            Assert.AreEqual(version, card.Path);
+            Assert.IsFalse(card.IsBaseInstance);
+            instances.SelectInstanceCommand.Execute(card);
+            await home.LaunchGameCommand.ExecuteAsync(null);
+            Assert.AreEqual((pc, false, true), platform.Started, "过期的首页不能启动另一个版本");
+            home.RefreshFromSettingsAndEnvironment();
+            await home.LaunchGameCommand.ExecuteAsync(null);
+            Assert.AreEqual((version, true, true), platform.Started);
+            Assert.IsFalse(process.Launched);
+            Assert.IsFalse(Directory.Exists(Path.Combine(version, "Content")));
+            Assert.AreEqual(pc, PcSmapiInstance.BaseOf(version));
+            Assert.ThrowsException<InvalidDataException>(() => PcSmapiInstance.Resolve(pc, "../Test"));
+            File.Delete(Path.Combine(version, PcSmapiInstance.Entry));
+            home.RefreshFromSettingsAndEnvironment();
+            Assert.IsFalse(home.CanLaunchGame, "损坏的 SMAPI 不能回退原版");
+        }
+        finally
+        {
+            PlatformInstalledGames.Current = previous;
+            root.Delete(true);
+        }
+    }
+
+    [TestMethod]
+    public async Task InstalledAndroidGame_ShouldRefreshSelectLaunchAndNotOverwritePcSelection()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "svl-android-versions-" + Guid.NewGuid().ToString("N"));
+        var pc = Path.Combine(root, "pc");
+        Directory.CreateDirectory(pc);
+        File.WriteAllText(Path.Combine(pc, "Stardew Valley.dll"), "fixture");
+        var previous = PlatformInstalledGames.Current;
+        var platform = new FakePlatform();
+        PlatformInstalledGames.Current = platform;
+        try
+        {
+            var store = new AppUserSettingsStore(Path.Combine(root, "config"));
+            store.Save(new AppUserSettings { PreferredInstancePath = pc, InstanceName = "PC test" });
+            var registry = new InstanceRegistryStore(Path.Combine(root, "config"));
+            registry.UpsertManualInstance("PC test", pc);
+            var locale = new LocalizationService(store);
+            var images = new ImageResourceService(locale);
+            var locator = new FakeLocator();
+            var instances = new InstancesPageViewModel(locator, new DialogService(), registry, store, images, locale);
+
+            Assert.IsFalse(instances.PathEntries.Any(entry => entry.IsAndroidGame));
+            platform.Games.Add(new PlatformInstalledGame("com.chucklefish.stardewvalley", "安卓版测试", "1.6.15"));
+            instances.ReloadCommand.Execute(null);
+            var androidEntry = instances.PathEntries.Single(entry => entry.IsAndroidGame);
+            var android = androidEntry.Instances.Single();
+            Assert.AreEqual("安卓版", android.PlatformLabel);
+            Assert.IsTrue(android.CanConfigureInstance);
+            Assert.IsTrue(android.CanFavoriteInstance);
+            var pcEntry = instances.PathEntries.Single(entry => !entry.IsAndroidGame);
+            Assert.AreEqual("电脑版", pcEntry.Instances.First().PlatformLabel);
+            instances.SelectedPathEntry = androidEntry;
+            Assert.AreSame(android, instances.SelectedInstance, "切换路径后平台操作应立即作用于可见版本");
+            instances.SelectInstanceCommand.Execute(android);
+            InstanceItem? requestedSettings = null;
+            instances.InstanceSettingsRequested += item => requestedSettings = item;
+            instances.OpenVersionSettingsCommand.Execute(android);
+            Assert.AreSame(android, requestedSettings, "安卓版卡片的版本设置应进入当前实例");
+
+            var selected = store.Load();
+            Assert.AreEqual(platform.Games[0].PackageName, selected.AndroidSelectedPackageName);
+            Assert.AreEqual(pc, selected.PreferredInstancePath, "选择系统应用不能覆盖 PC 目录");
+            Assert.AreEqual("OfficialVanilla", selected.AndroidRuntimeMode);
+
+            var process = new FakeProcess();
+            var launch = new LaunchPageViewModel(locator, process, store, locale, images);
+            Assert.IsTrue(launch.HasInstances);
+            Assert.IsTrue(launch.CanLaunchGame);
+            Assert.IsTrue(launch.CanOpenVersionSettings);
+            StringAssert.Contains(launch.GameVersion, "1.6.15");
+            await launch.LaunchGameCommand.ExecuteAsync(null);
+            Assert.AreEqual(selected.AndroidSelectedPackageName, platform.LastLaunched);
+            Assert.IsFalse(process.Launched, "Android 版本不能通过桌面进程启动");
+
+            platform.Games.Clear();
+            instances.ReloadCommand.Execute(null);
+            Assert.IsFalse(instances.PathEntries.Any(entry => entry.IsAndroidGame));
+            launch.RefreshFromSettingsAndEnvironment();
+            Assert.IsFalse(launch.HasInstances, "游戏卸载后不能静默切换为 PC 版本");
+
+            pcEntry = instances.PathEntries.Single(entry => !entry.IsAndroidGame);
+            instances.SelectedPathEntry = pcEntry;
+            instances.SelectInstanceCommand.Execute(pcEntry.Instances.First());
+            Assert.AreEqual(string.Empty, store.Load().AndroidSelectedPackageName);
+            Assert.AreEqual("PcVanilla", store.Load().AndroidRuntimeMode);
+            launch.RefreshFromSettingsAndEnvironment();
+            Assert.IsTrue(launch.HasInstances);
+            Assert.IsFalse(launch.CanLaunchGame, "未完成的 PC 宿主不能被当作可运行");
+        }
+        finally
+        {
+            PlatformInstalledGames.Current = previous;
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task AndroidModManagement_ShouldUseStagingAndNeverFallBackToPc()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "svl-android-mods-" + Guid.NewGuid().ToString("N"));
+        var pc = Path.Combine(root, "pc");
+        var pcMod = Path.Combine(pc, "Mods", "PcOnly");
+        Directory.CreateDirectory(pcMod);
+        File.WriteAllText(Path.Combine(pcMod, "manifest.json"), "{\"Name\":\"PC only\",\"UniqueID\":\"test.pc\",\"Version\":\"1.0.0\"}");
+        var zip = Path.Combine(root, "staged.zip");
+        using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
+        using (var writer = new StreamWriter(archive.CreateEntry("Staged/manifest.json").Open()))
+            writer.Write("{\"Name\":\"Android staged\",\"UniqueID\":\"test.android\",\"Version\":\"1.0.0\"}");
+
+        var previousPlatform = PlatformInstalledGames.Current;
+        var previousBridge = DialogService.PlatformDialogBridge;
+        var platform = new FakePlatform { StagingRoot = Path.Combine(root, "staging") };
+        platform.Games.Add(new("com.chucklefish.stardewvalley", "安卓版测试", "1.6.15"));
+        PlatformInstalledGames.Current = platform;
+        var dialogs = new FakeDialogs { FilePath = zip };
+        DialogService.PlatformDialogBridge = dialogs;
+        try
+        {
+            var store = new AppUserSettingsStore(Path.Combine(root, "config"));
+            store.Save(new AppUserSettings { PreferredInstancePath = pc, AndroidSelectedPackageName = platform.Games[0].PackageName });
+            var locale = new LocalizationService(store);
+            var vm = new VersionSettingsPageViewModel(store, new FakeLocator(), locale, new ImageResourceService(locale),
+                new DialogService(), new RemoteCatalogService(store), new SVL.Avalonia.Services.SmapiInstallService(),
+                new SmapiDownloadService(new HttpDownloadService(store), new NxmLinkParser()), new CommunityLocalizationService(store));
+            Assert.IsTrue(vm.IsAndroidModStaging);
+            Assert.IsTrue(vm.CanManageMods);
+            Assert.IsFalse(vm.CanShowPcVersionSections);
+            Assert.IsFalse(vm.CanChangeSmapiVersion);
+            Assert.IsFalse(vm.CanDeleteCurrentVersion);
+            vm.InstanceName = "安卓专用名称";
+            vm.InstanceDescription = "安卓专用描述";
+            vm.IsFavoriteInstance = true;
+            vm.SaveInstanceSettingsCommand.Execute(null);
+            var afterSave = store.Load();
+            Assert.AreEqual("安卓专用名称", afterSave.AndroidInstancePreferences[platform.Games[0].PackageName].Name);
+            Assert.AreEqual("安卓专用描述", afterSave.AndroidInstancePreferences[platform.Games[0].PackageName].Description);
+            Assert.IsTrue(afterSave.AndroidInstancePreferences[platform.Games[0].PackageName].IsFavorite);
+            Assert.AreEqual(pc, afterSave.PreferredInstancePath);
+            Assert.AreNotEqual("安卓专用名称", afterSave.InstanceName, "安卓版个性化不能覆盖电脑实例名称");
+            vm.ReloadFromSettings();
+            Assert.AreEqual("安卓专用名称", vm.InstanceDisplayName);
+            await vm.ChangeIconCommand.ExecuteAsync(null);
+            Assert.AreEqual("avares://SVL.Avalonia/Assets/Icons/Junimo.png",
+                store.Load().AndroidInstancePreferences[platform.Games[0].PackageName].IconSource);
+            var pngPath = Path.Combine(root, "chosen.png");
+            File.WriteAllBytes(pngPath, Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aS0AAAAASUVORK5CYII="));
+            dialogs.IconChoice = "__upload__";
+            dialogs.FilePath = pngPath;
+            await vm.ChangeIconCommand.ExecuteAsync(null);
+            var savedIcon = store.Load().AndroidInstancePreferences[platform.Games[0].PackageName].IconSource;
+            CollectionAssert.AreEqual(File.ReadAllBytes(pngPath), File.ReadAllBytes(savedIcon));
+            dialogs.FilePath = zip;
+            var instances = new InstancesPageViewModel(new FakeLocator(), new DialogService(),
+                new InstanceRegistryStore(Path.Combine(root, "config")), store, new ImageResourceService(locale), locale);
+            var native = instances.PathEntries.Single(entry => entry.IsAndroidGame).Instances.Single();
+            Assert.AreEqual("安卓专用名称", native.Name);
+            Assert.IsTrue(native.IsFavorite);
+            Assert.AreEqual(savedIcon, native.IconSource);
+            var launch = new LaunchPageViewModel(new FakeLocator(), new FakeProcess(), store, locale, new ImageResourceService(locale));
+            Assert.AreEqual("安卓专用名称", launch.InstanceName);
+            await vm.ReloadModsCommand.ExecuteAsync(null);
+            Assert.AreEqual(0, vm.Mods.Count, "不能显示先前选择的电脑 Mod");
+
+            await vm.InstallModFromLocalCommand.ExecuteAsync(null);
+            Assert.IsTrue(Directory.EnumerateFiles(platform.StagingRoot, "manifest.json", SearchOption.AllDirectories).Any());
+            Assert.IsTrue(vm.Mods.Any(item => item.DisplayName == "Android staged"));
+            Assert.IsTrue(File.Exists(Path.Combine(pcMod, "manifest.json")));
+            Assert.AreEqual(1, Directory.GetDirectories(Path.Combine(pc, "Mods")).Length);
+
+            await vm.InstallModFromLocalCommand.ExecuteAsync(null);
+            StringAssert.Contains(vm.Status, "失败");
+            platform.Games.Clear();
+            await vm.ReloadModsCommand.ExecuteAsync(null);
+            Assert.AreEqual(0, vm.Mods.Count, "游戏不可用时不能回退到电脑实例");
+            Assert.IsTrue(File.Exists(Path.Combine(pcMod, "manifest.json")));
+
+            File.WriteAllText(Path.Combine(pc, "StardewModdingAPI.dll"), "fixture");
+            var pcSettings = store.Load();
+            pcSettings.AndroidSelectedPackageName = string.Empty;
+            pcSettings.PreferredLaunchMode = "SMAPI";
+            store.Save(pcSettings);
+            vm.ReloadFromSettings();
+            Assert.IsFalse(vm.IsAndroidModStaging);
+            Assert.IsTrue(vm.CanManageMods);
+            await vm.InstallModFromLocalCommand.ExecuteAsync(null);
+            Assert.IsTrue(Directory.EnumerateFiles(Path.Combine(pc, "Mods"), "manifest.json", SearchOption.AllDirectories)
+                .Any(path => File.ReadAllText(path).Contains("test.android")), "电脑版应继续通过 Mod 管理导入");
+            Assert.IsTrue(File.Exists(Path.Combine(pcMod, "manifest.json")));
+        }
+        finally
+        {
+            PlatformInstalledGames.Current = previousPlatform;
+            DialogService.PlatformDialogBridge = previousBridge;
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    private sealed class FakePlatform : IPlatformInstalledGames
+    {
+        public string? Steam { get; set; }
+        public (string Path, bool Smapi, bool Debug) Started { get; private set; }
+        public bool SupportsPcGame(string path) => Steam != null && PcSmapiInstance.BaseOf(path) == Steam;
+        public void LaunchPcGame(string path, bool smapi, bool debug) => Started = (path, smapi, debug);
+        public List<PlatformInstalledGame> Games { get; } = [];
+        public string? StagingRoot { get; set; }
+        public string? LastLaunched { get; private set; }
+        public IReadOnlyList<PlatformInstalledGame> GetInstalledGames() => Games;
+        public string? GetModStagingRoot(string packageName) =>
+            Games.Any(game => game.PackageName == packageName) ? StagingRoot : null;
+        public bool TryLaunch(string packageName, out string message)
+        {
+            LastLaunched = packageName;
+            message = "已启动测试应用";
+            return true;
+        }
+    }
+
+    private sealed class FakeDialogs : IPlatformDialogBridge
+    {
+        public string? FilePath { get; set; }
+        public string IconChoice { get; set; } = "avares://SVL.Avalonia/Assets/Icons/Junimo.png";
+        public Task<bool> ShowConfirmAsync(string title, string message) => Task.FromResult(true);
+        public Task<string?> ShowInputAsync(string title, string message, string defaultValue) => Task.FromResult<string?>(null);
+        public Task ShowMessageAsync(string title, string message) => Task.CompletedTask;
+        public Task<string?> PickFilePathAsync(string title, IReadOnlyList<FilePickerFileType>? types = null) => Task.FromResult(FilePath);
+        public Task<ModInstallTargetDialogResult> ShowModInstallTargetDialogAsync(
+            IReadOnlyList<(string DisplayName, string TargetPath)> targets, string title, string? selectedPath, string? message) =>
+            Task.FromResult(new ModInstallTargetDialogResult(ModInstallTargetDialogAction.Confirm, IconChoice));
+    }
+
+    private sealed class FakeLocator : IGameInstallPathLocator
+    {
+        public string? TryLocateSteamStardewPath() => null;
+        public string? TryLocateGogStardewPath() => null;
+    }
+
+    private sealed class FakeProcess : IExternalProcessService
+    {
+        public bool Launched { get; private set; }
+        public bool TryOpenUrl(string url) => true;
+        public bool TryOpenPath(string path) => true;
+        public bool TryLaunchProcess(string fileName, string arguments, string? workingDirectory = null) { Launched = true; return true; }
+        public int RunCommand(string fileName, string arguments, string? workingDirectory = null) => 0;
+    }
+}

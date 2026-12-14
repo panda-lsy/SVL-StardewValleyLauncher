@@ -149,59 +149,59 @@
     </Style>
   </UserControl.Styles>
 
-  <Grid ColumnDefinitions="260,1,*">
-    <Border Grid.Column="0" Classes="panel" Margin="12" Padding="12">
+  <controls:MobileAdaptiveGrid ColumnDefinitions="260,1,*">
+    <Border x:Name="VersionSidebar" Grid.Column="0" Classes="panel mobileScrollableSidebar" Margin="12" Padding="12">
       <Grid RowDefinitions="Auto,*,Auto,Auto">
-        <Border Grid.Row="0" Classes="hintCard" Padding="14,10" Margin="0,0,0,10">
-          <TextBlock Text="{Binding Title}" FontSize="18" FontWeight="SemiBold" />
+        <Border x:Name="VersionSidebarHeading" Grid.Row="0" Classes="hintCard" Padding="14,10" Margin="0,0,0,10">
+          <TextBlock x:Name="VersionSidebarTitle" Text="{Binding Title}" FontSize="18" FontWeight="SemiBold" />
         </Border>
 
-        <Border Grid.Row="1" Classes="hintCard" Padding="8" Margin="0,0,0,10">
-          <StackPanel Spacing="4">
-            <Button Classes="navButton"
+        <Border x:Name="VersionNavFrame" Grid.Row="1" Classes="hintCard" Padding="8" Margin="0,0,0,10">
+          <StackPanel x:Name="VersionNavStack" Spacing="4">
+            <Button x:Name="VersionOverviewAction" Classes="navButton"
                     Classes.selected="{Binding IsOverviewSection}"
                     Command="{Binding SwitchToGeneralSectionCommand}">
               <Grid ColumnDefinitions="Auto,*">
-                <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Details.png" Width="24" Height="24" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" VerticalAlignment="Center" Margin="0,0,10,0" />
+                <Image x:Name="VersionOverviewIcon" Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Details.png" Width="24" Height="24" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" VerticalAlignment="Center" Margin="0,0,10,0" />
                 <TextBlock Grid.Column="1" Text="{Binding OverviewNavText}" VerticalAlignment="Center" />
               </Grid>
             </Button>
-            <Button Classes="navButton"
+            <Button x:Name="VersionInstallAction" Classes="navButton"
                     Classes.selected="{Binding IsAutoInstallSection}"
                     Command="{Binding SwitchToAutoInstallSectionCommand}">
               <Grid ColumnDefinitions="Auto,*">
-                <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Download.png" Width="24" Height="24" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" VerticalAlignment="Center" Margin="0,0,10,0" />
+                <Image x:Name="VersionInstallIcon" Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Download.png" Width="24" Height="24" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" VerticalAlignment="Center" Margin="0,0,10,0" />
                 <TextBlock Grid.Column="1" Text="{Binding AutoInstallNavText}" VerticalAlignment="Center" />
               </Grid>
             </Button>
-            <Button Classes="navButton"
+            <Button x:Name="VersionModsAction" Classes="navButton"
                     Classes.selected="{Binding IsModManageSection}"
                     Command="{Binding SwitchToModManageSectionCommand}">
               <Grid ColumnDefinitions="Auto,*">
-                <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Chest.png" Width="24" Height="24" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" VerticalAlignment="Center" Margin="0,0,10,0" />
+                <Image x:Name="VersionModsIcon" Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Chest.png" Width="24" Height="24" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" VerticalAlignment="Center" Margin="0,0,10,0" />
                 <TextBlock Grid.Column="1" Text="{Binding ModManageNavText}" VerticalAlignment="Center" />
               </Grid>
             </Button>
-            <Button Classes="navButton"
+            <Button x:Name="VersionSettingsAction" Classes="navButton"
                     Classes.selected="{Binding IsSettingsSection}"
                     Command="{Binding SwitchToInstanceSettingsSectionCommand}">
               <Grid ColumnDefinitions="Auto,*">
-                <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Settings.png" Width="24" Height="24" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" VerticalAlignment="Center" Margin="0,0,10,0" />
+                <Image x:Name="VersionSettingsIcon" Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Settings.png" Width="24" Height="24" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" VerticalAlignment="Center" Margin="0,0,10,0" />
                 <TextBlock Grid.Column="1" Text="{Binding InstanceSettingsNavText}" VerticalAlignment="Center" />
               </Grid>
             </Button>
-            <Button Classes="navButton"
+            <Button x:Name="VersionExportAction" Classes="navButton"
                     Classes.selected="{Binding IsExportSection}"
                     Command="{Binding SwitchToExportSectionCommand}">
               <Grid ColumnDefinitions="Auto,*">
-                <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Export.png" Width="24" Height="24" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" VerticalAlignment="Center" Margin="0,0,10,0" />
+                <Image x:Name="VersionExportIcon" Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Export.png" Width="24" Height="24" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" VerticalAlignment="Center" Margin="0,0,10,0" />
                 <TextBlock Grid.Column="1" Text="{Binding ExportNavText}" VerticalAlignment="Center" />
               </Grid>
             </Button>
           </StackPanel>
         </Border>
 
-        <Border Grid.Row="2" Classes="hintCard" Padding="12,10" Margin="0,0,0,10">
+        <Border x:Name="VersionSidebarInfo" Grid.Row="2" Classes="hintCard" Padding="12,10" Margin="0,0,0,10">
           <Grid ColumnDefinitions="Auto,*">
             <Border Width="36"
                     Height="36"
@@ -222,15 +222,15 @@
           </Grid>
         </Border>
 
-        <Border Grid.Row="3" Classes="hintCard" Padding="12,10" Margin="0,0,0,0">
-          <TextBlock Text="{Binding Status}" FontSize="12" Opacity="0.75" TextWrapping="Wrap" />
+        <Border x:Name="VersionSidebarStatus" Grid.Row="3" Classes="hintCard" Padding="12,10" Margin="0,0,0,0">
+          <TextBlock x:Name="VersionStatusText" Text="{Binding Status}" FontSize="12" Opacity="0.75" TextWrapping="Wrap" />
         </Border>
       </Grid>
     </Border>
 
     <Border Grid.Column="1" Background="{DynamicResource PanelBorderBrush}" Margin="0,16" />
 
-    <Grid Grid.Column="2" Margin="12,12,12,12" RowDefinitions="*,Auto">
+    <Grid x:Name="VersionBody" Grid.Column="2" Margin="12,12,12,12" RowDefinitions="*,Auto">
       <ScrollViewer Grid.Row="0"
                     HorizontalScrollBarVisibility="Disabled"
                     VerticalScrollBarVisibility="Auto"
@@ -269,10 +269,10 @@
                       <TextBlock Text="SMAPI: " FontSize="13" Opacity="0.78" VerticalAlignment="Center" />
                       <TextBlock Text="{Binding SmapiVersionText}" FontSize="13" Opacity="0.78" VerticalAlignment="Center" />
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="4" IsVisible="{Binding ShowNoSmapiHint}">
-                      <controls:ThemeIcon IconName="lightbulb" Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" Opacity="0.68" />
-                      <TextBlock Text="当前为原版，自动安装页可执行 SMAPI 安装/切换流程" FontSize="12" Opacity="0.68" VerticalAlignment="Center" TextWrapping="Wrap" />
-                    </StackPanel>
+                    <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding ShowNoSmapiHint}">
+                      <controls:ThemeIcon IconName="lightbulb" Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Top" Opacity="0.68" Margin="0,0,4,0" />
+                      <TextBlock Grid.Column="1" Text="{Binding NoSmapiHintText}" FontSize="12" Opacity="0.68" VerticalAlignment="Center" TextWrapping="Wrap" />
+                    </Grid>
                   </StackPanel>
                 </Grid>
               </Border>
@@ -305,10 +305,13 @@
               <Border Classes="hintCard" Padding="16,12">
                 <StackPanel Spacing="8">
                   <TextBlock Text="{Binding OverviewShortcutsCardTitleText}" Classes="sectionTitle" />
+                  <TextBlock Text="Android 原版由系统应用管理，Mod 暂存于 SVL 的私有目录。"
+                             IsVisible="{Binding IsAndroidModStaging}" TextWrapping="Wrap" />
                   <Button Content="{Binding OpenInstanceFolderButtonText}"
                           Command="{Binding OpenFolderCommand}"
                           CommandParameter="{Binding CurrentInstanceFolderPath}"
                           Height="40"
+                          IsVisible="{Binding CanShowPcVersionSections}"
                           HorizontalAlignment="Stretch" />
                   <Button Content="{Binding OpenSaveFolderButtonText}"
                           Command="{Binding OpenFolderCommand}"
@@ -321,7 +324,7 @@
                           CommandParameter="{Binding ModsFolderPath}"
                           Height="40"
                           HorizontalAlignment="Stretch"
-                          IsVisible="{Binding HasModsFolder}"
+                          IsVisible="{Binding HasPcModsFolder}"
                           IsEnabled="{Binding CanManageMods}" />
                 </StackPanel>
               </Border>
@@ -329,11 +332,13 @@
               <Border Classes="hintCard" Padding="16,12">
                 <StackPanel Spacing="8">
                   <TextBlock Text="{Binding OverviewAdvancedCardTitleText}" Classes="sectionTitle" />
+                  <TextBlock Text="安卓版游戏由系统管理，可在系统应用设置中卸载。"
+                             IsVisible="{Binding IsAndroidModStaging}" TextWrapping="Wrap" />
                   <Border Background="{DynamicResource WarningBg}"
                           BorderBrush="{DynamicResource WarningBorder}"
                           BorderThickness="1"
                           CornerRadius="6"
-                          Padding="10">
+                          Padding="10" IsVisible="{Binding CanShowPcVersionSections}">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                       <controls:ThemeIcon IconName="exclamation-triangle" Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" />
                       <TextBlock Text="{Binding AdvancedWarningText}"
@@ -352,8 +357,9 @@
                           Command="{Binding DeleteCurrentVersionCommand}"
                           Height="42"
                           HorizontalAlignment="Stretch"
-                          IsEnabled="{Binding CanDeleteCurrentVersion}" />
+                          IsEnabled="{Binding CanDeleteCurrentVersion}" IsVisible="{Binding CanShowPcVersionSections}" />
                   <TextBlock Text="{Binding DeleteCurrentVersionHintText}"
+                             IsVisible="{Binding CanShowPcVersionSections}"
                              FontSize="12"
                              Opacity="0.72"
                              TextWrapping="Wrap" />
@@ -402,7 +408,22 @@
               <Border Classes="hintCard" Padding="16,12">
                 <StackPanel Spacing="8">
                   <TextBlock Text="{Binding AutoInstallInfoTitleText}" Classes="sectionTitle" />
+                  <StackPanel IsVisible="{Binding IsAndroidModStaging}" Spacing="6">
+                    <WrapPanel IsEnabled="{Binding !AndroidSmapi.AndroidSmapiBusy}">
+                      <Button Content="导入 Android SMAPI ZIP" Classes="accent" Command="{Binding AndroidSmapi.PrepareAndroidSmapiCommand}" Margin="0,0,8,6" />
+                      <Button Content="检查运行文件" Command="{Binding AndroidSmapi.InspectAndroidSmapiGameCommand}" Margin="0,0,8,6" />
+                      <Button Content="查看上游发布" Command="{Binding AndroidSmapi.OpenAndroidSmapiReleaseCommand}" Margin="0,0,8,6" />
+                    </WrapPanel>
+                    <TextBlock Text="{Binding AndroidSmapi.AndroidSmapiStatus}" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <StackPanel IsVisible="{Binding IsMobilePc}" Spacing="6">
+                    <Button Content="新建 SMAPI 实例 · 导入安装 ZIP" Classes="accent"
+                            Command="{Binding InstallMobilePcSmapiCommand}" />
+                    <TextBlock Text="支持电脑端 SMAPI 4.5.2 官方安装包。与 Steam Base 共用资源，每个实例独立管理 Mods。"
+                               FontSize="12" TextWrapping="Wrap" />
+                  </StackPanel>
                   <Button Content="{Binding ChangeSmapiButtonText}"
+                          IsVisible="{Binding ShowDesktopInstaller}"
                           Command="{Binding ChangeSmapiVersionCommand}"
                           IsEnabled="{Binding CanChangeSmapiVersion}"
                       HorizontalAlignment="Stretch"
@@ -467,6 +488,10 @@
           </Border>
 
           <StackPanel Spacing="10" IsVisible="{Binding IsModManageSection}">
+            <Border Classes="hintCard" Padding="12" IsVisible="{Binding IsAndroidModStaging}">
+              <TextBlock Text="Android SMAPI 运行宿主尚未完成。这里的 Mod 仅暂存在 SVL，系统原版游戏不会加载；在线更新和删除暂不可用。"
+                         TextWrapping="Wrap" />
+            </Border>
             <Border Background="{DynamicResource WarningBg}"
                     BorderBrush="{DynamicResource WarningBorder}"
                     BorderThickness="1"
@@ -1030,7 +1055,10 @@
           </StackPanel>
 
           <StackPanel IsVisible="{Binding IsSettingsSection}" Spacing="10">
-            <Border Classes="hintCard" Padding="14,12">
+            <Border Classes="hintCard" Padding="14,12" IsVisible="{Binding IsAndroidModStaging}">
+              <TextBlock Text="Android 原版通过系统启动，桌面的窗口标题、启动参数与 Steam 设置不适用。" TextWrapping="Wrap" />
+            </Border>
+            <Border Classes="hintCard" Padding="14,12" IsVisible="{Binding CanShowPcVersionSections}">
               <StackPanel Orientation="Horizontal" Spacing="10">
                 <controls:ThemeIcon IconName="info-circle" Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" />
                 <TextBlock Text="启动设置只对当前版本生效并自动保存；写入 Steam 需要单独操作。"
@@ -1041,7 +1069,7 @@
               </StackPanel>
             </Border>
 
-            <Border Classes="hintCard" Padding="16,12">
+            <Border Classes="hintCard" Padding="16,12" IsVisible="{Binding CanShowPcVersionSections}">
               <StackPanel Spacing="10">
                 <TextBlock Text="启动选项" Classes="sectionTitle" />
 
@@ -1083,7 +1111,7 @@
               </StackPanel>
             </Border>
 
-            <Border Classes="hintCard" Padding="16,12">
+            <Border Classes="hintCard" Padding="16,12" IsVisible="{Binding CanShowPcVersionSections}">
               <StackPanel Spacing="10">
                 <TextBlock Text="Steam 启动参数覆写" Classes="sectionTitle" />
                 <TextBlock Text="默认参数会自动指向当前实例的 SMAPI 可执行文件，你也可以手动编辑后写入 Steam。"
@@ -1121,6 +1149,9 @@
           <Border Classes="hintCard" IsVisible="{Binding IsExportSection}" Padding="14,12">
             <StackPanel Spacing="10">
               <TextBlock Text="{Binding ExportSectionTitleText}" Classes="sectionTitle" />
+              <TextBlock Text="安卓版整合包导出尚未支持，暂存的 Mod 不会被当作电脑版导出。"
+                         IsVisible="{Binding IsAndroidModStaging}" TextWrapping="Wrap" />
+              <StackPanel Spacing="10" IsVisible="{Binding CanShowPcVersionSections}">
 
               <Grid ColumnDefinitions="110,*" RowDefinitions="Auto,Auto,Auto">
                 <TextBlock Grid.Row="0" Grid.Column="0" Text="整合包名称" VerticalAlignment="Center" FontWeight="SemiBold" />
@@ -1224,6 +1255,7 @@
                 <Button Content="{Binding OpenExportFolderButtonText}" Command="{Binding OpenExportFolderCommand}" />
                 <TextBlock Text="{Binding ExportHint}" Opacity="0.75" VerticalAlignment="Center" TextWrapping="Wrap" />
               </StackPanel>
+              </StackPanel>
             </StackPanel>
           </Border>
         </StackPanel>
@@ -1285,5 +1317,5 @@
         </StackPanel>
       </Border>
     </Grid>
-  </Grid>
+  </controls:MobileAdaptiveGrid>
 </UserControl>

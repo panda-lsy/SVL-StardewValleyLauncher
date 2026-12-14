@@ -1,0 +1,187 @@
+#nullable enable
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+using SVL.Avalonia.Services;
+using SVL.Avalonia.ViewModels;
+using SVL.Core.Platform.Services;
+
+namespace SVL.Migration.Tests;
+
+[TestClass]
+public sealed class PcTouchLayoutTests
+{
+    [DataTestMethod]
+    [DataRow(2800, 1260)]
+    [DataRow(1920, 1080)]
+    [DataRow(1024, 768)]
+    public void PreviewAndSurfaceTargetSameKeys(int w, int h)
+    {
+        var layout = PcTouchLayout.Standard();
+        for (var i = 0; i < layout.Keys.Length; i++)
+        {
+            var key = layout.Keys[i];
+            var preview = key.Resolve(w / 4d, h / 4d);
+            Assert.AreEqual(i, layout.HitTest((preview.Left + preview.Size / 2) * 4,
+                (preview.Top + preview.Size / 2) * 4, w, h));
+        }
+        Assert.AreEqual(-1, layout.HitTest(w * .5, h * .5, w, h));
+        var edge = new PcTouchKey("E", 1, 0, .24).Resolve(w, h);
+        Assert.AreEqual(w, edge.Left + edge.Size, .001);
+        Assert.AreEqual(0, edge.Top);
+    }
+
+    [TestMethod]
+    public async Task ExportImportValidatesSchemaKeysAndInputSize()
+    {
+        var standard = PcTouchLayout.Standard();
+        var copy = await PcTouchLayout.ImportAsync(new MemoryStream(standard.Export()));
+        CollectionAssert.AreEqual(standard.Keys, copy.Keys);
+        Assert.AreEqual(standard.Name, copy.Name);
+        foreach (var bad in new[]
+        {
+            copy with { Schema = 2 }, copy with { Keys = [] }, copy with { Opacity = 1.01 },
+            copy with { Keys = [copy.Keys[0], copy.Keys[0]] },
+            copy with { Keys = [new("Execute", .5, .5, .1)] },
+            copy with { Keys = [new("A", .5, -.2, .1)] }
+        })
+            await Assert.ThrowsExceptionAsync<InvalidDataException>(() => PcTouchLayout.ImportAsync(
+                new MemoryStream(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(bad))));
+        Assert.ThrowsException<InvalidDataException>(() => (copy with { Opacity = double.NaN }).Export());
+        await Assert.ThrowsExceptionAsync<InvalidDataException>(() =>
+            PcTouchLayout.ImportAsync(new MemoryStream(new byte[PcTouchLayout.MaxBytes + 1])));
+    }
+
+    [TestMethod]
+    public async Task JoystickLayoutRoundTripsAndDoesNotReplaceStandardProfile()
+    {
+        var dir = Directory.CreateTempSubdirectory("svl-stick-");
+        try
+        {
+            var path = Path.Combine(dir.FullName, "pc-touch.json");
+            var vm = new KeymapPageViewModel(path, new TestDialogs(), () => [], _ => { });
+            vm.AddJoystickProfileCommand.Execute(null);
+            vm.Move(.21, .7);
+            vm.ResizeCommand.Execute("+");
+            var saved = PcTouchProfiles.Load(path);
+            Assert.AreEqual(1, saved.Active);
+            CollectionAssert.AreEqual(PcTouchLayout.Standard().Keys, saved.Profiles[0].Keys);
+            var layout = await PcTouchLayout.ImportAsync(new MemoryStream(saved.Current.Export()));
+            Assert.IsTrue(layout.Keys[0].IsStick);
+            Assert.AreEqual(.4, layout.Keys[0].Size, .00001);
+            vm.Rebind("E");
+            Assert.AreEqual("E", vm.SelectedKey.Key);
+            Assert.AreEqual(1, vm.Layout.Keys.Count(k => k.IsStick));
+            vm.Rebind("摇杆");
+            Assert.IsTrue(vm.SelectedKey.IsStick);
+            vm.Layout.Validate();
+            Assert.ThrowsException<InvalidDataException>(() => (layout with
+                { Keys = [new(PcTouchKey.Stick, .5, .5, .56)] }).Validate());
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [DataTestMethod]
+    [DataRow(0, 0, PcMovement.None)]
+    [DataRow(5, -7, PcMovement.None)]
+    [DataRow(0, -80, PcMovement.Up)]
+    [DataRow(70, -60, PcMovement.Up | PcMovement.Right)]
+    [DataRow(90, 10, PcMovement.Right)]
+    [DataRow(700, 800, PcMovement.Down | PcMovement.Right)]
+    [DataRow(-5, 90, PcMovement.Down)]
+    [DataRow(-75, 80, PcMovement.Down | PcMovement.Left)]
+    [DataRow(-80, -5, PcMovement.Left)]
+    [DataRow(-90, -90, PcMovement.Up | PcMovement.Left)]
+    public void StickTracksEightDirectionsAndClampsToCircle(int x, int y, PcMovement expected)
+    {
+        var stick = PcStickPosition.FromTouch(new(100, 50, 200), 200 + x, 150 + y);
+        Assert.AreEqual(expected, stick.Movement);
+        Assert.IsTrue(stick.X * stick.X + stick.Y * stick.Y <= 1.000001);
+    }
+
+    [TestMethod]
+    public void FingersOwnSeparateStickButtonAndMouseUntilRelease()
+    {
+        var layout = PcTouchLayout.WithJoystick();
+        var input = new PcTouchInput(layout);
+        input.Begin(5, 310, 735, 2000, 1000);
+        input.Begin(7, 1680, 810, 2000, 1000);
+        input.Begin(1, 1000, 500, 2000, 1000);
+        input.Begin(4, 390, 735, 2000, 1000);
+        Assert.IsFalse(input.OwnsKey(4));
+        Assert.AreEqual(1, input.MouseId);
+        Assert.IsTrue(input.Move(5, 440, 620, 2000, 1000));
+        Assert.AreEqual(PcMovement.Up | PcMovement.Right, input.Stick.Movement);
+        Assert.IsTrue(input.Held(1));
+        input.End(1);
+        Assert.IsTrue(input.Move(5, 200, 735, 2000, 1000));
+        Assert.AreEqual(PcMovement.Left, input.Stick.Movement);
+        input.End(5);
+        Assert.AreEqual(PcMovement.None, input.Stick.Movement);
+        Assert.IsTrue(input.Held(1));
+        input.Reset();
+        Assert.IsFalse(input.Held(1));
+        input.Begin(2, 310, 735, 2000, 1000, keysEnabled: false);
+        Assert.AreEqual(2, input.MouseId);
+        Assert.AreEqual(-1, layout.HitTest(120, 550, 2000, 1000));
+    }
+
+    [TestMethod]
+    public void SlideBetweenDirectionKeysDoesNotClickOrStealActionButton()
+    {
+        var input = new PcTouchInput(PcTouchLayout.Standard());
+        input.Begin(8, 290, 580, 2000, 1000);
+        input.Begin(9, 1680, 810, 2000, 1000);
+        Assert.IsTrue(input.Held(0));
+        Assert.IsTrue(input.Move(8, 300, 735, 2000, 1000));
+        Assert.IsFalse(input.Held(0));
+        Assert.IsTrue(input.Move(8, 460, 735, 2000, 1000));
+        Assert.IsTrue(input.Held(3));
+        Assert.IsTrue(input.Move(8, 1680, 810, 2000, 1000));
+        input.End(9);
+        Assert.IsFalse(input.Held(4));
+        Assert.AreEqual(-1, input.MouseId);
+        input.Reset();
+        Assert.IsFalse(input.OwnsKey(8));
+    }
+
+    [TestMethod]
+    public async Task EditsPersistAndLaunchRequiresExplicitConfirmation()
+    {
+        var dir = Directory.CreateTempSubdirectory("svl-touch-");
+        try
+        {
+            var path = Path.Combine(dir.FullName, "pc-touch.json");
+            var dialogs = new TestDialogs();
+            var started = "";
+            var vm = new KeymapPageViewModel(path, dialogs, () => ["game-steam-1", "game-steam-2"], id => started = id);
+            vm.RefreshGames("/games/game-steam-2");
+            vm.AddProfile(vm.Layout);
+            vm.Selected = 0;
+            vm.Rebind("A");
+            vm.Move(.32, .43);
+            vm.AddKeyCommand.Execute(null);
+            var read = PcTouchProfiles.Load(path);
+            Assert.AreEqual(2, read.Profiles.Length);
+            Assert.AreNotEqual(read.Profiles[0].Name, read.Current.Name);
+            Assert.AreEqual("W", read.Profiles[0].Keys[0].Key);
+            Assert.AreEqual(new PcTouchKey("A", .32, .43, .14), read.Current.Keys[0]);
+            Assert.AreEqual("W", read.Current.Keys[1].Key);
+            Assert.AreEqual(9, read.Current.Keys.Length);
+            await vm.LaunchCommand.ExecuteAsync(null);
+            Assert.AreEqual("", started);
+            dialogs.Confirm = true;
+            await vm.LaunchCommand.ExecuteAsync(null);
+            Assert.AreEqual("game-steam-2", started);
+            vm.Name = read.Profiles[0].Name;
+            Assert.AreEqual(0, PcTouchProfiles.Load(path).Active);
+        }
+        finally { dir.Delete(true); }
+    }
+
+    private sealed class TestDialogs : IPlatformDialogBridge
+    {
+        public bool Confirm;
+        public Task<bool> ShowConfirmAsync(string title, string message) => Task.FromResult(Confirm);
+        public Task<string?> ShowInputAsync(string title, string message, string defaultValue) => throw new NotSupportedException();
+        public Task ShowMessageAsync(string title, string message) => throw new NotSupportedException();
+    }
+}

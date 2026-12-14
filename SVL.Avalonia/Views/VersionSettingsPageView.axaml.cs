@@ -11,6 +11,41 @@ public partial class VersionSettingsPageView : UserControl
     public VersionSettingsPageView()
     {
         InitializeComponent();
+        if (OperatingSystem.IsAndroid())
+        {
+            SizeChanged += (_, _) => ApplyMobileSizing();
+            ApplyMobileSizing();
+        }
+    }
+
+    private void ApplyMobileSizing()
+    {
+        var compact = Bounds.Height > 0 && Bounds.Height < 300;
+        VersionSidebar.Margin = new global::Avalonia.Thickness(compact ? 1 : 8);
+        VersionSidebar.Padding = new global::Avalonia.Thickness(compact ? 4 : 8);
+        VersionSidebarHeading.Padding = compact ? new global::Avalonia.Thickness(6, 3) : new global::Avalonia.Thickness(14, 10);
+        VersionSidebarHeading.Margin = new global::Avalonia.Thickness(0, 0, 0, compact ? 2 : 10);
+        VersionSidebarTitle.FontSize = compact ? 13 : 18;
+        VersionNavFrame.Padding = new global::Avalonia.Thickness(compact ? 3 : 8);
+        VersionNavFrame.Margin = new global::Avalonia.Thickness(0, 0, 0, compact ? 2 : 10);
+        VersionNavStack.Spacing = compact ? 1 : 4;
+        foreach (var button in new[] { VersionOverviewAction, VersionInstallAction, VersionModsAction, VersionSettingsAction, VersionExportAction })
+        {
+            button.Height = compact ? 28 : 40;
+            button.MinHeight = 0;
+            button.FontSize = compact ? 12 : 14;
+            button.Padding = new global::Avalonia.Thickness(compact ? 4 : 12, 1);
+        }
+        foreach (var icon in new[] { VersionOverviewIcon, VersionInstallIcon, VersionModsIcon, VersionSettingsIcon, VersionExportIcon })
+        {
+            icon.Width = icon.Height = compact ? 18 : 24;
+            icon.Margin = new global::Avalonia.Thickness(0, 0, compact ? 6 : 10, 0);
+        }
+        VersionSidebarInfo.IsVisible = !compact;
+        VersionSidebarStatus.Padding = compact ? new global::Avalonia.Thickness(5, 3) : new global::Avalonia.Thickness(12, 10);
+        VersionStatusText.FontSize = compact ? 10 : 12;
+        VersionStatusText.MaxLines = compact ? 2 : int.MaxValue;
+        VersionBody.Margin = new global::Avalonia.Thickness(compact ? 6 : 12);
     }
 
     private void OnTagChipPointerPressed(object? sender, PointerPressedEventArgs e)

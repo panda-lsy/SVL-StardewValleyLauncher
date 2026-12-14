@@ -101,6 +101,15 @@ public sealed class AppUserSettings
 
     public string PreferredLaunchMode { get; set; } = "自动";
 
+    /// <summary>仅 Android 使用：SVL 自有 PC/Android 游戏宿主模式。旧 Cinderbox* 配置读取时迁移，不依赖 Cinderbox。</summary>
+    public string AndroidRuntimeMode { get; set; } = "OfficialVanilla";
+
+    /// <summary>Android 系统安装的游戏包名；为空时使用所选 PC 版本。</summary>
+    public string AndroidSelectedPackageName { get; set; } = string.Empty;
+
+    /// <summary>系统安装的 Android 游戏按包名单独保存个性化信息。</summary>
+    public Dictionary<string, AndroidInstancePreferences> AndroidInstancePreferences { get; set; } = new(StringComparer.Ordinal);
+
     public bool EnableSafeLaunch { get; set; }
 
     public string NexusApiKey { get; set; } = string.Empty;

@@ -2,11 +2,14 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Media.Imaging;
+using QRCoder;
 using Avalonia.Threading;
 using SVL.Avalonia.Converters;
 using SVL.Avalonia.Models;
 using SVL.Avalonia.Services;
 using SVL.Core.Platform.Abstractions;
+using SVL.Core.Platform.IO;
 using SVL.Core.Platform.Modpack;
 using System.Collections.ObjectModel;
 using System.Collections.Concurrent;
@@ -188,6 +191,17 @@ public partial class DownloadPageViewModel : ObservableObject
     private string _nexusAuthExpiredNotice = string.Empty;
 
     [ObservableProperty]
+    private bool _isNexusWarningExpanded;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ModFiltersToggleText))]
+    private bool _isModFiltersExpanded;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DisplayExpandedGamePathWarning))]
+    private bool _isGamePathWarningExpanded;
+
+    [ObservableProperty]
     private string _smapiSearchText = string.Empty;
 
     [ObservableProperty]
@@ -215,6 +229,8 @@ public partial class DownloadPageViewModel : ObservableObject
     private string _selectedTaskHint = "未选择任务";
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DisplayGamePathWarning))]
+    [NotifyPropertyChangedFor(nameof(DisplayExpandedGamePathWarning))]
     private bool _showGamePathWarning = true;
 
     [ObservableProperty]
@@ -418,13 +434,12 @@ public partial class DownloadPageViewModel : ObservableObject
 
     private readonly SteamCmdService _steamCmdService;
 
-    /// <summary>游戏版本选项（登录后通过 SteamCMD 自动获取，初始为空）。</summary>
+    /// <summary>登录后以 SteamCMD 返回的版本替换内置列表。</summary>
     public ObservableCollection<SteamGameVersionOption> GameVersionOptions { get; } = [];
 
     [ObservableProperty]
     private SteamGameVersionOption? _selectedGameVersion;
 
-    /// <summary>当前选中版本的描述（在版本下拉框下方展示）。</summary>
     public string SelectedGameVersionDescription => SelectedGameVersion?.Description ?? string.Empty;
 
     public bool HasSelectedGameVersionDescription => !string.IsNullOrWhiteSpace(SelectedGameVersionDescription);
@@ -433,15 +448,22 @@ public partial class DownloadPageViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(SelectedGameVersionDescription));
         OnPropertyChanged(nameof(HasSelectedGameVersionDescription));
+        RefreshSteamCmdTargetState();
     }
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSteamCmdLogin))]
+    [NotifyCanExecuteChangedFor(nameof(SteamCmdLoginCommand))]
     private string _steamUsername = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSteamCmdLogin))]
+    [NotifyCanExecuteChangedFor(nameof(SteamCmdLoginCommand))]
     private string _steamPassword = string.Empty;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSubmitSteamCmdGuardCode))]
+    [NotifyCanExecuteChangedFor(nameof(SubmitSteamCmdGuardCodeCommand))]
     private string _steamGuardCode = string.Empty;
 
     [ObservableProperty]
@@ -449,6 +471,31 @@ public partial class DownloadPageViewModel : ObservableObject
 
     [ObservableProperty]
     private string _gameTargetPath = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSubmitSteamCmdGuardCode))]
+    [NotifyCanExecuteChangedFor(nameof(SubmitSteamCmdGuardCodeCommand))]
+    private bool _isSteamCmdGuardCodePending;
+
+    [ObservableProperty]
+    private bool _isSteamCmdAppApprovalPending;
+
+    [ObservableProperty]
+    private string _steamCmdLoginStatus = "输入 Steam 账号与密码。首次登录会自动准备 SteamCMD。";
+
+    [ObservableProperty]
+    private bool _isSteamCmdVersionRefreshing;
+
+    [ObservableProperty]
+    private string _steamCmdVersionStatus = string.Empty;
+
+    [ObservableProperty]
+    private string _steamCmdDownloadStatus = string.Empty;
+
+    private string? _steamCmdAuthenticatedUser;
+    private CancellationTokenSource? _steamCmdLoginOperation;
+    private CancellationTokenSource? _steamCmdDownloadOperation;
+    private TaskCompletionSource<string?>? _steamCmdGuardCodeRequest;
 
     [ObservableProperty]
     private string _steamCmdInputText = string.Empty;
@@ -468,62 +515,679 @@ public partial class DownloadPageViewModel : ObservableObject
     [ObservableProperty]
     private double _gameDownloadProgress;
 
+    /// <summary>SteamCMD 仍严格限定桌面平台；Android SteamKit2 是一条独立、需要真实授权的链路。</summary>
+    public bool IsSteamCmdSupported => !OperatingSystem.IsAndroid();
+
+    public string GameDownloadMethodText =>
+        OperatingSystem.IsAndroid() ? "Steam 账号授权下载" : "SteamCMD 登录下载";
+
+    public bool IsSteamMobileSupported =>
+        OperatingSystem.IsAndroid() && SteamMobileDepotBridge.Current is not null;
+
+    [ObservableProperty]
+    private Bitmap? _steamMobileQrImage;
+
+    public bool HasSteamMobileQrImage => SteamMobileQrImage is not null;
+
+    partial void OnSteamMobileQrImageChanged(Bitmap? value) =>
+        OnPropertyChanged(nameof(HasSteamMobileQrImage));
+
+    [ObservableProperty]
+    private string _steamMobileStatus = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanInstallSteamMobileGame))]
+    private bool _steamMobileBusy;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanInstallSteamMobileGame))]
+    private bool _steamMobileLoggedIn;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanInstallSteamMobileGame))]
+    private SteamMobileGameVersion? _selectedSteamMobileVersion;
+
+    [ObservableProperty]
+    private IReadOnlyList<SteamMobileGameVersion> _steamMobileVersions = [];
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanInstallSteamMobileGame))]
+    private string _steamMobileInstallPath = string.Empty;
+
+    [ObservableProperty]
+    private bool _steamMobileDownloading;
+
+    [ObservableProperty]
+    private string _steamMobileDownloadSummary = string.Empty;
+
+    [ObservableProperty]
+    private double _steamMobileDownloadProgress;
+
+    private ulong? _lastSteamMobileManifest;
+    private SteamMobileInstallFolder? _steamMobileInstallFolder;
+
+    [ObservableProperty]
+    private string _steamMobilePrivateInstallPath = string.Empty;
+
+    public bool HasSteamMobileExternalFolder => _steamMobileInstallFolder is not null;
+
+    public bool CanInstallSteamMobileGame => SteamMobileLoggedIn && !SteamMobileBusy &&
+        SelectedSteamMobileVersion is not null && !string.IsNullOrWhiteSpace(SteamMobileInstallPath);
+
+    partial void OnSelectedSteamMobileVersionChanged(SteamMobileGameVersion? value)
+    {
+        SteamMobileDownloadProgress = 0;
+        SteamMobileDownloadSummary = string.Empty;
+        if (value is not null) _lastSteamMobileManifest = value.ManifestId;
+        UpdateSteamMobileInstallPaths();
+    }
+
+    private void UpdateSteamMobileInstallPaths()
+    {
+        SteamMobilePrivateInstallPath = string.Empty;
+        SteamMobileInstallPath = string.Empty;
+        if (SelectedSteamMobileVersion is not { } version || SteamMobileDepotBridge.Current is not { } service) return;
+        try
+        {
+            SteamMobilePrivateInstallPath = service.GetWindowsGameInstallPath(version);
+            SteamMobileInstallPath = _steamMobileInstallFolder?.GetDestinationDisplayName(version.ManifestId)
+                ?? SteamMobilePrivateInstallPath;
+        }
+        catch (Exception ex) when (ex is IOException or NotSupportedException or ArgumentException or UnauthorizedAccessException)
+        {
+            SteamMobileStatus = "读取保存目录失败，请刷新版本列表后重试。";
+        }
+    }
+
+    [RelayCommand]
+    private async Task BrowseSteamMobileInstallFolderAsync()
+    {
+        if (SteamMobileBusy || !SteamMobileLoggedIn) return;
+        SteamMobileBusy = true;
+        try
+        {
+            var folder = await SteamMobileInstallFolder.PickAsync();
+            if (folder is null) return;
+            _steamMobileInstallFolder?.Dispose();
+            _steamMobileInstallFolder = folder;
+            OnPropertyChanged(nameof(HasSteamMobileExternalFolder));
+            UpdateSteamMobileInstallPaths();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            SteamMobileStatus = "打开保存目录失败。" + ex.Message;
+        }
+        finally { SteamMobileBusy = false; }
+    }
+
+    [RelayCommand]
+    private void ResetSteamMobileInstallFolder()
+    {
+        if (SteamMobileBusy) return;
+        _steamMobileInstallFolder?.Dispose();
+        _steamMobileInstallFolder = null;
+        OnPropertyChanged(nameof(HasSteamMobileExternalFolder));
+        UpdateSteamMobileInstallPaths();
+    }
+
+    [ObservableProperty]
+    private bool _steamMobileNetworkChecking;
+
+    [ObservableProperty]
+    private string _steamMobileUsername = string.Empty;
+
+    [ObservableProperty]
+    private string _steamMobilePassword = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSubmitSteamMobileGuardCode))]
+    private bool _steamMobileGuardCodePending;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(CanSubmitSteamMobileGuardCode))]
+    private string _steamMobileGuardCode = string.Empty;
+
+    [ObservableProperty]
+    private string _steamMobileGuardPrompt = string.Empty;
+
+    public bool CanSubmitSteamMobileGuardCode => SteamMobileGuardCodePending &&
+        SteamCmdService.IsValidSteamGuardCode(SteamMobileGuardCode?.Trim());
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SteamMobileDiagnosticButtonText))]
+    private bool _steamMobileDiagnosticExpanded;
+
+    public string SteamMobileDiagnosticButtonText => SteamMobileDiagnosticExpanded
+        ? "收起 Steam 网络诊断" : "展开 Steam 网络诊断";
+
+    [ObservableProperty]
+    private string _steamMobileNetworkStatus = "检测 Steam HTTPS、CM WebSocket、下载节点目录和当前应用的 VPN 路由。";
+
+    private CancellationTokenSource? _steamMobileOperation;
+    private TaskCompletionSource<string>? _steamMobileGuardRequest;
+
+    [RelayCommand]
+    private void ToggleSteamMobileDiagnostic() => SteamMobileDiagnosticExpanded = !SteamMobileDiagnosticExpanded;
+
+    [RelayCommand]
+    private void OpenSteamMobileApp()
+    {
+        if (SteamMobileDepotBridge.Current?.TryOpenSteamApp() != true)
+            SteamMobileStatus = "未能打开 Steam 手机 App，请确认已安装并手动打开。";
+    }
+
+    private async Task<string> RequestSteamMobileGuardCodeAsync(CancellationTokenSource operation,
+        SteamMobileGuardPrompt prompt, CancellationToken token)
+    {
+        var request = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                token.ThrowIfCancellationRequested();
+                if (!ReferenceEquals(_steamMobileOperation, operation)) throw new OperationCanceledException();
+                _steamMobileGuardRequest = request;
+                SteamMobileGuardCode = string.Empty;
+                SteamMobileGuardPrompt = (prompt.PreviousCodeWasIncorrect ? "验证码有误。" : "") +
+                    (prompt.IsEmail ? "请输入 Steam 发到邮箱的验证码。" : "请输入 Steam App 显示的验证码。");
+                SteamMobileGuardCodePending = true;
+            });
+            return await request.Task.WaitAsync(token).ConfigureAwait(false);
+        }
+        finally
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (!ReferenceEquals(_steamMobileGuardRequest, request)) return;
+                _steamMobileGuardRequest = null;
+                SteamMobileGuardCode = string.Empty;
+                SteamMobileGuardCodePending = false;
+            });
+        }
+    }
+
+    [RelayCommand]
+    private void SubmitSteamMobileGuardCode()
+    {
+        if (!CanSubmitSteamMobileGuardCode || _steamMobileGuardRequest is not { } request) return;
+        var code = SteamMobileGuardCode.Trim();
+        SteamMobileGuardCode = string.Empty;
+        SteamMobileGuardCodePending = false;
+        request.TrySetResult(code);
+    }
+
+    [RelayCommand]
+    private async Task CheckSteamMobileNetworkAsync()
+    {
+        var service = SteamMobileDepotBridge.Current;
+        if (service is null || SteamMobileNetworkChecking || SteamMobileBusy) return;
+        SteamMobileNetworkChecking = true;
+        SteamMobileNetworkStatus = "正在检测当前 SVL 应用的 VPN 路由和 Steam HTTPS 连通性…";
+        try
+        {
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+            var result = await service.CheckNetworkAsync(limit.Token);
+            SteamMobileNetworkStatus = result.Description;
+        }
+        catch (OperationCanceledException)
+        {
+            SteamMobileNetworkStatus = "网络检测超时。可切换 VPN 线路或将 SVL 加入代理应用列表后重试。";
+        }
+        catch (Exception ex)
+        {
+            SteamMobileNetworkStatus = "网络检测无法完成：" + ex.GetType().Name +
+                "。请检查 Android 网络权限和 VPN 设置后重试。";
+        }
+        finally
+        {
+            SteamMobileNetworkChecking = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task LoginSteamMobileAsync()
+    {
+        var service = SteamMobileDepotBridge.Current;
+        if (service is null || SteamMobileBusy) return;
+        SteamMobileBusy = true;
+        SteamMobileLoggedIn = false;
+        SteamMobilePassword = string.Empty;
+        ClearSteamMobileVersions();
+        using var operation = new CancellationTokenSource();
+        _steamMobileOperation = operation;
+        try
+        {
+            var name = await service.LoginWithQrAsync(
+                url => Dispatcher.UIThread.Post(() =>
+                {
+                    if (!ReferenceEquals(_steamMobileOperation, operation) || operation.IsCancellationRequested) return;
+                    // 一次性 Steam Guard 挑战 URL 只渲染成内存二维码，绝不记入下载日志。
+                    if (string.IsNullOrEmpty(url))
+                    {
+                        SteamMobileQrImage = null;
+                        return;
+                    }
+                    using var generator = new QRCodeGenerator();
+                    using var code = generator.CreateQrCode(url, QRCodeGenerator.ECCLevel.Q);
+                    var qr = new PngByteQRCode(code);
+                    using var raw = new MemoryStream(qr.GetGraphic(5));
+                    SteamMobileQrImage = new Bitmap(raw);
+                }),
+                message => Dispatcher.UIThread.Post(() =>
+                {
+                    if (ReferenceEquals(_steamMobileOperation, operation) && !operation.IsCancellationRequested)
+                        SteamMobileStatus = message;
+                }), operation.Token);
+            SteamMobileQrImage = null;
+            await OpenSteamMobileVersionPageAsync(service, name, operation.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            SteamMobileStatus = "已取消 Steam 扫码登录。";
+            SteamMobileQrImage = null;
+        }
+        catch (Exception ex)
+        {
+            SteamMobileStatus = "Steam 授权失败：" + ex.Message +
+                "。可先使用下方“检测 Steam 网络/VPN”检查 HTTPS 连通性与应用代理分流。";
+            SteamMobileQrImage = null;
+        }
+        finally
+        {
+            _steamMobileOperation = null;
+            SteamMobileBusy = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task LoginSteamMobileCredentialsAsync(string? method)
+    {
+        var service = SteamMobileDepotBridge.Current;
+        if (service is null || SteamMobileBusy) return;
+        var username = SteamMobileUsername?.Trim() ?? string.Empty;
+        var password = SteamMobilePassword ?? string.Empty;
+        if (username.Length == 0 || password.Length == 0)
+        {
+            SteamMobileStatus = "请输入 Steam 账号和密码。";
+            return;
+        }
+
+        SteamMobileBusy = true;
+        SteamMobileLoggedIn = false;
+        ClearSteamMobileVersions();
+        SteamMobileQrImage = null;
+        SteamMobilePassword = string.Empty;
+        using var operation = new CancellationTokenSource();
+        _steamMobileOperation = operation;
+        try
+        {
+            var login = service.LoginWithCredentialsAsync(username, password,
+                string.Equals(method, "code", StringComparison.Ordinal),
+                (prompt, token) => RequestSteamMobileGuardCodeAsync(operation, prompt, token),
+                message => Dispatcher.UIThread.Post(() =>
+                {
+                    if (ReferenceEquals(_steamMobileOperation, operation) && !operation.IsCancellationRequested)
+                        SteamMobileStatus = message;
+                }), operation.Token);
+            password = string.Empty;
+            var name = await login;
+            await OpenSteamMobileVersionPageAsync(service, name, operation.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            SteamMobileStatus = "已取消 Steam 账号登录。";
+        }
+        catch (Exception ex)
+        {
+            var reason = ex is IOException or TimeoutException or UnauthorizedAccessException
+                ? ex.Message
+                : ex is InvalidOperationException && ex.Message.StartsWith("Steam 当前只提供", StringComparison.Ordinal)
+                    ? ex.Message
+                    : "发生登录错误（" + ex.GetType().Name + "）";
+            SteamMobileStatus = "Steam 登录失败：" + reason;
+        }
+        finally
+        {
+            password = string.Empty;
+            _steamMobileGuardRequest = null;
+            SteamMobileGuardCode = string.Empty;
+            SteamMobileGuardCodePending = false;
+            _steamMobileOperation = null;
+            SteamMobileBusy = false;
+        }
+    }
+
+    [RelayCommand]
+    private Task ReconnectSteamMobileAsync() => TryRestoreSteamMobileAsync(showNoSession: true);
+
+    private async Task TryRestoreSteamMobileAsync(bool showNoSession = false)
+    {
+        if (SteamMobileBusy || SteamMobileLoggedIn || SteamMobileDepotBridge.Current is not { } service) return;
+        SteamMobileBusy = true;
+        var previousStatus = SteamMobileStatus;
+        using var operation = new CancellationTokenSource();
+        _steamMobileOperation = operation;
+        try
+        {
+            SteamMobileStatus = "正在检查 Steam 登录状态…";
+            if (service.IsLoggedIn || await service.RestoreSessionAsync(operation.Token))
+            {
+                await OpenSteamMobileVersionPageAsync(service, string.Empty, operation.Token);
+            }
+            else
+            {
+                SteamMobileStatus = showNoSession ? "请先登录 Steam。" : previousStatus;
+            }
+        }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested)
+        {
+            SteamMobileStatus = "已停止恢复登录。";
+        }
+        catch (Exception)
+        {
+            SteamMobileStatus = "Steam 暂时连不上。网络恢复后可点“恢复登录”。";
+        }
+        finally
+        {
+            _steamMobileOperation = null;
+            SteamMobileBusy = false;
+        }
+    }
+
+    private async Task<bool> EnsureSteamMobileConnectionAsync(ISteamMobileDepotBridge service, CancellationToken token)
+    {
+        if (service.IsLoggedIn) return true;
+        SteamMobileStatus = "正在恢复 Steam 会话…";
+        if (await service.RestoreSessionAsync(token)) return true;
+        SteamMobileLoggedIn = false;
+        SteamMobileStatus = "Steam 授权已失效或尚未保存，请重新登录后继续。";
+        return false;
+    }
+
+    private void ClearSteamMobileVersions()
+    {
+        SelectedSteamMobileVersion = null;
+        SteamMobileVersions = [];
+        SteamMobileDownloadProgress = 0;
+        SteamMobileDownloadSummary = string.Empty;
+    }
+
+    private async Task OpenSteamMobileVersionPageAsync(ISteamMobileDepotBridge service, string account,
+        CancellationToken token)
+    {
+        SteamMobileLoggedIn = true;
+        await LoadSteamMobileVersionsAsync(service, token, string.IsNullOrEmpty(account) ? "" : $"已登录 {account}。 ");
+    }
+
+    private async Task LoadSteamMobileVersionsAsync(ISteamMobileDepotBridge service, CancellationToken token,
+        string prefix = "")
+    {
+        try
+        {
+            if (!await EnsureSteamMobileConnectionAsync(service, token)) return;
+            SteamMobileStatus = prefix + "正在从 Steam 获取可安装版本…";
+            var versions = await service.GetWindowsGameVersionsAsync(token);
+            token.ThrowIfCancellationRequested();
+            SelectedSteamMobileVersion = null;
+            SteamMobileVersions = versions;
+            SelectedSteamMobileVersion = versions.FirstOrDefault(version => version.ManifestId == _lastSteamMobileManifest)
+                ?? versions.FirstOrDefault();
+            SteamMobileStatus = versions.Count == 0 ? "Steam 暂未返回可安装版本，可刷新重试。"
+                : string.IsNullOrWhiteSpace(SteamMobileInstallPath) ? "读取保存目录失败，请刷新版本列表后重试。"
+                : "选择版本后点击安装。暂停后，选择同一版本即可继续。";
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            SteamMobileStatus = "已取消获取版本，可刷新重试。";
+        }
+        catch (Exception ex)
+        {
+            SteamMobileStatus = "获取 Steam 版本失败（" + ex.GetType().Name + "）。网络恢复后刷新重试。";
+        }
+    }
+
+    [RelayCommand]
+    private async Task RefreshSteamMobileVersionsAsync()
+    {
+        if (SteamMobileBusy || SteamMobileDepotBridge.Current is not { } service) return;
+        SteamMobileBusy = true;
+        using var operation = new CancellationTokenSource();
+        _steamMobileOperation = operation;
+        try { await LoadSteamMobileVersionsAsync(service, operation.Token); }
+        finally
+        {
+            _steamMobileOperation = null;
+            SteamMobileBusy = false;
+        }
+    }
+
+    [RelayCommand]
+    private async Task DownloadSteamMobileAsync()
+    {
+        if (!CanInstallSteamMobileGame || SelectedSteamMobileVersion is not { } version ||
+            SteamMobileDepotBridge.Current is not { } service) return;
+        SteamMobileBusy = true;
+        SteamMobileDownloading = true;
+        SteamMobileDownloadProgress = 0;
+        SteamMobileDownloadSummary = string.Empty;
+        using var operation = new CancellationTokenSource();
+        _steamMobileOperation = operation;
+        var installed = false;
+        try
+        {
+            SteamMobileStatus = "正在请求 Steam 下载授权并检查本地断点…";
+            var downloaded = await service.DownloadWindowsGameAsync(version,
+                progress => Dispatcher.UIThread.Post(() =>
+                {
+                    if (!ReferenceEquals(_steamMobileOperation, operation) || operation.IsCancellationRequested) return;
+                    if (progress.TotalBytes == 0 && progress.RecoveryStatus is { } recovering)
+                    {
+                        SteamMobileStatus = recovering;
+                        return;
+                    }
+                    var fraction = progress.TotalBytes > 0 ? (double)progress.DownloadedBytes / progress.TotalBytes : 0;
+                    SteamMobileDownloadProgress = Math.Clamp(fraction * 100, 0, 99.9);
+                    SteamMobileDownloadSummary = $"{SteamMobileDownloadProgress:F1}% · {FormatSize(progress.DownloadedBytes)} / {FormatSize(progress.TotalBytes)}";
+                    if (progress.NetworkBytesPerSecond is double rate && double.IsFinite(rate))
+                        SteamMobileDownloadSummary += $" · {FormatSize((long)Math.Clamp(rate, 0, 1_000_000_000_000d))}/s";
+                    if (progress.ActiveTransfers is > 0)
+                        SteamMobileDownloadSummary += $" · {progress.ActiveTransfers} 路并行";
+                    SteamMobileStatus = progress.RecoveryStatus ?? (fraction >= 1 ? "文件已下载，正在完成校验与安装…"
+                        : progress.ActiveTransfers > 0 ? "正在下载 Steam 游戏文件…" : "正在检查本地断点或等待下载节点…");
+                }), operation.Token);
+            // 完成下载不等于版本已写入注册表：登记失败时不能提示闭环成功。
+            var registered = _instanceRegistryStore.TryAddManualInstance(
+                "Steam · Stardew Valley", downloaded.GameDirectory);
+            var alreadyRegistered = !registered && !string.IsNullOrWhiteSpace(downloaded.GameDirectory) &&
+                _instanceRegistryStore.LoadManualInstances().Any(instance =>
+                    string.Equals(instance.Path, downloaded.GameDirectory, StringComparison.OrdinalIgnoreCase));
+            if (!registered && !alreadyRegistered)
+                throw new IOException(
+                    "游戏文件已经验证，但版本登记未成功；请在实例管理中检查下载目录，避免重复下载。");
+            installed = true;
+            SteamMobilePrivateInstallPath = downloaded.GameDirectory;
+            Dispatcher.UIThread.Post(() => InstanceContextChanged?.Invoke());
+            if (_steamMobileInstallFolder is { } folder)
+            {
+                SteamMobileStatus = "SVL 安装完成，正在保存到所选目录…";
+                SteamMobileInstallPath = await folder.CopyFromAsync(downloaded.GameDirectory, downloaded.ManifestId,
+                    downloaded.VerifiedRelativePaths, operation.Token);
+            }
+            else
+            {
+                SteamMobileInstallPath = downloaded.GameDirectory;
+            }
+            SteamMobileDownloadProgress = 100;
+            SteamMobileDownloadSummary = "100% · 安装完成";
+            SteamMobileStatus = $"已校验并安装 Steam 版本（Manifest {downloaded.ManifestId}）。";
+            // PC GameHost 稳定性仍需独立验收，下载成功不能开放其正式启动保护。
+        }
+        catch (OperationCanceledException)
+        {
+            SteamMobileStatus = installed ? "已停止另存。SVL 内的游戏版本已安装。"
+                : "已暂停。再次点击安装可从现有断点继续。";
+        }
+        catch (UnauthorizedAccessException ex) when (!installed && !service.IsLoggedIn)
+        {
+            SteamMobileLoggedIn = false;
+            SteamMobileStatus = "请重新登录 Steam 后继续，断点已保留。" + ex.Message;
+        }
+        catch (Exception ex)
+        {
+            SteamMobileStatus = installed ? "SVL 内的游戏已安装，另存失败。" + ex.Message
+                : "Steam 安装已中断，已校验的数据保留。" + ex.Message;
+        }
+        finally
+        {
+            _steamMobileOperation = null;
+            SteamMobileDownloading = false;
+            SteamMobileBusy = false;
+        }
+    }
+
+    [RelayCommand]
+    private void CancelSteamMobileOperation() => _steamMobileOperation?.Cancel();
+
+    [RelayCommand]
+    private void LogoutSteamMobile()
+    {
+        if (SteamMobileBusy) return;
+        try
+        {
+            SteamMobileDepotBridge.Current?.SignOut();
+            SteamMobileStatus = "已退出 Steam 并清除保留的登录状态。";
+        }
+        catch (IOException)
+        {
+            SteamMobileStatus = "已断开 Steam，清除本机登录状态失败。请重试退出。";
+        }
+        SteamMobileLoggedIn = false;
+        ClearSteamMobileVersions();
+        SteamMobilePassword = string.Empty;
+        SteamMobileGuardCode = string.Empty;
+        SteamMobileQrImage = null;
+    }
+
     public bool IsSteamCmdInstalled => _steamCmdService.IsSteamCmdInstalled;
 
-    public bool CanDownloadGame => !IsSteamCmdBusy && IsSteamCmdInstalled;
+    public bool CanSteamCmdLogin => IsSteamCmdSupported && IsSteamCmdStepLogin && !IsSteamCmdBusy &&
+        !string.IsNullOrWhiteSpace(SteamUsername) && !string.IsNullOrWhiteSpace(SteamPassword);
+
+    public bool CanCancelSteamCmdLogin => _steamCmdLoginOperation is { IsCancellationRequested: false };
+
+    public bool CanSubmitSteamCmdGuardCode => CanCancelSteamCmdLogin && IsSteamCmdGuardCodePending &&
+        SteamCmdService.IsValidSteamGuardCode(SteamGuardCode?.Trim());
+
+    public bool CanPauseSteamCmdDownload => _steamCmdDownloadOperation is { IsCancellationRequested: false };
+
+    public bool CanRefreshSteamCmdVersion => IsSteamCmdSupported && IsSteamCmdStepDownload &&
+        !IsSteamCmdBusy && IsSteamLoggedIn && IsSteamCmdInstalled;
+
+    public bool CanDownloadGame => CanRefreshSteamCmdVersion &&
+        (SelectedGameVersion is not null || !string.IsNullOrWhiteSpace(CustomManifestId)) &&
+        SteamCmdService.IsValidManifestId(SteamCmdSelectedManifestId);
+
+    public bool IsPcGameZipExportSupported => OperatingSystem.IsWindows();
+
+    public bool CanExportAndroidGameZip => IsPcGameZipExportSupported && !IsSteamCmdBusy;
+
+    public bool IsPcGameZipImportSupported => OperatingSystem.IsAndroid();
+
+    public bool IsPcGameZipTransferSupported => IsPcGameZipExportSupported || IsPcGameZipImportSupported;
+
+    public Func<Action<string>, Task>? PcGameZipImportHandler { get; set; }
+
+    [ObservableProperty]
+    private string _pcGameZipTransferStatus = string.Empty;
+
+    [RelayCommand]
+    private async Task ImportPcGameZipAsync()
+    {
+        if (SteamMobileBusy || PcGameZipImportHandler is not { } import) return;
+        await import(message => PcGameZipTransferStatus = message);
+    }
+
+    private string? SteamCmdSelectedManifestId => string.IsNullOrWhiteSpace(CustomManifestId)
+        ? SelectedGameVersion?.ManifestId : CustomManifestId.Trim();
+
+    public string SteamCmdDefaultGameTargetPath => IsSteamCmdSupported
+        ? _steamCmdService.GetDefaultGameTargetPath(SteamCmdSelectedManifestId) : string.Empty;
+
+    public string SteamCmdEffectiveGameTargetPath => string.IsNullOrWhiteSpace(GameTargetPath)
+        ? SteamCmdDefaultGameTargetPath : GameTargetPath.Trim();
+
+    partial void OnGameTargetPathChanged(string value) =>
+        OnPropertyChanged(nameof(SteamCmdEffectiveGameTargetPath));
+
+    partial void OnCustomManifestIdChanged(string value) => RefreshSteamCmdTargetState();
+
+    private void RefreshSteamCmdTargetState()
+    {
+        OnPropertyChanged(nameof(SteamCmdDefaultGameTargetPath));
+        OnPropertyChanged(nameof(SteamCmdEffectiveGameTargetPath));
+        OnPropertyChanged(nameof(CanDownloadGame));
+        DownloadGameCommand.NotifyCanExecuteChanged();
+    }
 
     public bool CanSendSteamCmdInput => !IsSteamCmdBusy && IsSteamCmdInstalled;
 
-    /// <summary>SteamCMD 分页流程索引：0=安装，1=登录，2=版本下载。</summary>
+    /// <summary>SteamCMD 分页流程索引：0=登录，1=选择版本与安装。</summary>
     [ObservableProperty]
     private int _steamCmdStepIndex;
 
-    public bool IsSteamCmdStepInstall => SteamCmdStepIndex == 0;
+    public bool IsSteamCmdStepInstall => false;
 
-    public bool IsSteamCmdStepLogin => SteamCmdStepIndex == 1;
+    public bool IsSteamCmdStepLogin => SteamCmdStepIndex == 0;
 
-    public bool IsSteamCmdStepDownload => SteamCmdStepIndex == 2;
+    public bool IsSteamCmdStepDownload => SteamCmdStepIndex == 1;
 
-    public bool CanGoPrevSteamCmdStep => SteamCmdStepIndex > 0;
+    public bool CanGoPrevSteamCmdStep => IsSteamCmdStepDownload && !IsSteamCmdBusy;
 
-    // 登录页：只有检测到登录成功（IsSteamLoggedIn）才能点"下一步"进入版本下载。
-    public bool CanGoNextSteamCmdStep => SteamCmdStepIndex switch
-    {
-        0 => true,
-        1 => IsSteamLoggedIn,
-        _ => false
-    };
+    public bool CanGoNextSteamCmdStep => IsSteamCmdStepLogin && IsSteamLoggedIn && !IsSteamCmdBusy;
 
-    partial void OnIsSteamLoggedInChanged(bool value)
-    {
-        OnPropertyChanged(nameof(CanGoNextSteamCmdStep));
-    }
+    partial void OnIsSteamLoggedInChanged(bool value) => RefreshSteamCmdActions();
 
     partial void OnSteamCmdStepIndexChanged(int value)
     {
-        OnPropertyChanged(nameof(IsSteamCmdStepInstall));
         OnPropertyChanged(nameof(IsSteamCmdStepLogin));
         OnPropertyChanged(nameof(IsSteamCmdStepDownload));
+        RefreshSteamCmdActions();
+    }
+
+    private void RefreshSteamCmdActions()
+    {
+        OnPropertyChanged(nameof(CanSteamCmdLogin));
+        OnPropertyChanged(nameof(CanCancelSteamCmdLogin));
+        OnPropertyChanged(nameof(CanSubmitSteamCmdGuardCode));
+        OnPropertyChanged(nameof(CanPauseSteamCmdDownload));
         OnPropertyChanged(nameof(CanGoPrevSteamCmdStep));
         OnPropertyChanged(nameof(CanGoNextSteamCmdStep));
+        OnPropertyChanged(nameof(CanRefreshSteamCmdVersion));
+        OnPropertyChanged(nameof(CanDownloadGame));
+        SteamCmdLoginCommand.NotifyCanExecuteChanged();
+        CancelSteamCmdLoginCommand.NotifyCanExecuteChanged();
+        SubmitSteamCmdGuardCodeCommand.NotifyCanExecuteChanged();
+        PauseSteamCmdDownloadCommand.NotifyCanExecuteChanged();
+        PrevSteamCmdStepCommand.NotifyCanExecuteChanged();
+        NextSteamCmdStepCommand.NotifyCanExecuteChanged();
+        RefreshSteamCmdVersionCommand.NotifyCanExecuteChanged();
+        DownloadGameCommand.NotifyCanExecuteChanged();
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanGoPrevSteamCmdStep))]
     private void PrevSteamCmdStep()
     {
-        if (SteamCmdStepIndex > 0)
-        {
-            SteamCmdStepIndex--;
-        }
+        if (!CanGoPrevSteamCmdStep) return;
+        _steamCmdAuthenticatedUser = null;
+        IsSteamLoggedIn = false;
+        SteamCmdLoginStatus = "输入 Steam 账号与密码以登录。";
+        SteamCmdStepIndex = 0;
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanGoNextSteamCmdStep))]
     private void NextSteamCmdStep()
     {
-        if (SteamCmdStepIndex < 2)
-        {
-            SteamCmdStepIndex++;
-        }
+        if (CanGoNextSteamCmdStep) SteamCmdStepIndex = 1;
     }
 
 
@@ -561,6 +1225,15 @@ public partial class DownloadPageViewModel : ObservableObject
     public bool IsModpacksCategory => SelectedCategory == DownloadCategory.Modpacks;
 
     public bool IsGameCategory => SelectedCategory == DownloadCategory.Game;
+
+    // Android Steam 下载会自行创建游戏目录，不应要求用户先选已有实例。
+    public bool DisplayGamePathWarning => ShowGamePathWarning && !(OperatingSystem.IsAndroid() && IsGameCategory);
+
+    public bool DisplayExpandedGamePathWarning => DisplayGamePathWarning && (IsGameCategory || IsGamePathWarningExpanded);
+
+    public string ModFiltersToggleText => IsModFiltersExpanded ? "收起筛选" : "展开筛选";
+
+    public bool DisplayExpandedNexusWarning => HasNexusAuthExpiredNotice && IsNexusWarningExpanded;
 
     public bool IsNonSmapiCategory => !IsSmapiCategory && !IsGameCategory;
 
@@ -742,7 +1415,11 @@ public partial class DownloadPageViewModel : ObservableObject
         _ = EnsureModGameVersionsLoadedAsync();
         _ = LoadCategoryItemsForCurrentCategoryAsync(initialLoad: true);
 
-        SelectedGameVersion = GameVersionOptions.FirstOrDefault();
+        if (IsSteamCmdSupported)
+        {
+            foreach (var version in SteamCmdService.GetKnownVersions()) GameVersionOptions.Add(version);
+            SelectedGameVersion = GameVersionOptions.FirstOrDefault();
+        }
         RefreshSteamCmdState();
 
         // Pending 任务由 App 在主窗口 Show 完成后恢复。恢复流程可能需要
@@ -752,10 +1429,11 @@ public partial class DownloadPageViewModel : ObservableObject
     /// <summary>刷新 SteamCMD 安装状态文案。</summary>
     private void RefreshSteamCmdState()
     {
-        SteamCmdStatusText = _steamCmdService.IsSteamCmdInstalled ? "已安装" : "未安装";
+        SteamCmdStatusText = !IsSteamCmdSupported ? "Android 不支持 SteamCMD" :
+            _steamCmdService.IsSteamCmdInstalled ? "已安装" : "未安装";
         OnPropertyChanged(nameof(IsSteamCmdInstalled));
-        OnPropertyChanged(nameof(CanDownloadGame));
         OnPropertyChanged(nameof(CanSendSteamCmdInput));
+        RefreshSteamCmdActions();
     }
 
     private static void TraceSteamLog(string message)
@@ -776,56 +1454,58 @@ public partial class DownloadPageViewModel : ObservableObject
         }
     }
 
-    private bool _steamCmdVersionFetched;
-
-    /// <summary>
-    /// 通过 SteamCMD 自动获取当前分支 Manifest，替换"最新版"为真实获取到的版本，避免死代码。
-    /// 只在 SteamCMD 已安装且尚未获取过时执行一次。
-    /// </summary>
+    [RelayCommand(CanExecute = nameof(CanRefreshSteamCmdVersion))]
     private async Task RefreshSteamCmdVersionAsync()
     {
-        if (_steamCmdVersionFetched || !_steamCmdService.IsSteamCmdInstalled)
-        {
-            return;
-        }
+        if (!CanRefreshSteamCmdVersion || _steamCmdAuthenticatedUser is not { } username) return;
 
+        IsSteamCmdBusy = true;
+        IsSteamCmdVersionRefreshing = true;
+        SteamCmdVersionStatus = "正在从 Steam 刷新版本列表…";
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         try
         {
-            var versions = await _steamCmdService.FetchAvailableVersionsAsync(
-                SteamUsername?.Trim(),
-                log: msg => Dispatcher.UIThread.Post(() => AppendSteamCmdLog(msg)));
-
-            if (versions.Count > 0)
+            var versions = await _steamCmdService.FetchAvailableVersionsAsync(username,
+                log: msg => Dispatcher.UIThread.Post(() => AppendSteamCmdLog(msg)),
+                cancellationToken: timeout.Token);
+            if (versions.Count == 0)
             {
-                _steamCmdVersionFetched = true;
-                Dispatcher.UIThread.Post(() =>
-                {
-                    var wasFirst = GameVersionOptions.Count > 0 && SelectedGameVersion == GameVersionOptions[0];
-                    var wasDefault = SelectedGameVersion == null;
-
-                    GameVersionOptions.Clear();
-                    foreach (var v in versions)
-                    {
-                        GameVersionOptions.Add(v);
-                    }
-
-                    if (wasDefault || wasFirst)
-                    {
-                        SelectedGameVersion = GameVersionOptions.FirstOrDefault();
-                    }
-                });
+                SteamCmdVersionStatus = "Steam 未返回版本信息，已保留当前版本列表，可以重试刷新。";
+                return;
             }
+
+            var selected = SelectedGameVersion;
+            var defaultVersion = versions.FirstOrDefault(version => version.DisplayName == "最新版（当前分支）");
+            var nextSelection = selected is null ? null
+                : selected.DisplayName == "最新版（当前分支）" ? defaultVersion
+                : versions.FirstOrDefault(version => version.ManifestId == selected.ManifestId && version.DisplayName == selected.DisplayName)
+                    ?? versions.FirstOrDefault(version => selected.ManifestId is not null && version.ManifestId == selected.ManifestId);
+            GameVersionOptions.Clear();
+            foreach (var version in versions) GameVersionOptions.Add(version);
+            SelectedGameVersion = nextSelection ?? defaultVersion ?? GameVersionOptions[0];
+            SteamCmdVersionStatus = $"已刷新 {versions.Count} 个 Steam 版本。";
+        }
+        catch (OperationCanceledException)
+        {
+            SteamCmdVersionStatus = "刷新 Steam 版本超时，已保留当前版本列表。";
         }
         catch (Exception ex)
         {
-            AppendSteamCmdLog($"自动获取版本失败: {ex.Message}");
+            SteamCmdVersionStatus = "刷新 Steam 版本失败，已保留当前版本列表。";
+            AppendSteamCmdLog($"获取版本失败: {ex.Message}");
+        }
+        finally
+        {
+            IsSteamCmdVersionRefreshing = false;
+            IsSteamCmdBusy = false;
         }
     }
 
     partial void OnIsSteamCmdBusyChanged(bool value)
     {
-        OnPropertyChanged(nameof(CanDownloadGame));
+        OnPropertyChanged(nameof(CanExportAndroidGameZip));
         OnPropertyChanged(nameof(CanSendSteamCmdInput));
+        RefreshSteamCmdActions();
     }
 
     /// <summary>追加 SteamCMD 日志（保留最近 300 行）。</summary>
@@ -852,7 +1532,6 @@ public partial class DownloadPageViewModel : ObservableObject
             await _steamCmdService.EnsureSteamCmdAsync(
                 log: msg => Dispatcher.UIThread.Post(() => AppendSteamCmdLog(msg)));
             Status = "SteamCMD 安装完成";
-            SteamCmdStepIndex = 1; // 安装完成 → 进入登录页
         }
         catch (Exception ex)
         {
@@ -866,91 +1545,145 @@ public partial class DownloadPageViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanSteamCmdLogin))]
     private async Task SteamCmdLoginAsync()
     {
-        if (IsSteamCmdBusy)
-        {
-            return;
-        }
+        if (!CanSteamCmdLogin) return;
 
-        if (string.IsNullOrWhiteSpace(SteamUsername) || string.IsNullOrWhiteSpace(SteamPassword))
-        {
-            Status = "请输入 Steam 账号与密码";
-            return;
-        }
-
-        if (!_steamCmdService.IsSteamCmdInstalled)
-        {
-            Status = "请先下载 SteamCMD";
-            return;
-        }
-
+        var username = SteamUsername.Trim();
+        var password = SteamPassword;
+        using var operation = new CancellationTokenSource();
+        _steamCmdLoginOperation = operation;
+        _steamCmdAuthenticatedUser = null;
+        IsSteamLoggedIn = false;
         IsSteamCmdBusy = true;
+        SteamGuardCode = string.Empty;
+        var preparing = true;
         try
         {
             TraceSteamLog("SteamCmdLoginAsync: 开始登录");
-            Status = "正在检查 SteamCMD 更新；首次运行可能需要几分钟，请稍候。";
-            using (var prepareTimeout = new CancellationTokenSource(TimeSpan.FromMinutes(10)))
+            SteamCmdLoginStatus = "正在准备 SteamCMD。首次运行可能需要几分钟。";
+            using (var preparation = CancellationTokenSource.CreateLinkedTokenSource(operation.Token))
             {
-                try
-                {
-                    await _steamCmdService.PrepareForLoginAsync(
-                        log: msg => Dispatcher.UIThread.Post(() => AppendSteamCmdLog(msg)),
-                        cancellationToken: prepareTimeout.Token);
-                }
-                catch (OperationCanceledException)
-                {
-                    Status = "SteamCMD 更新超时（10 分钟），请检查网络后重试";
-                    return;
-                }
+                preparation.CancelAfter(TimeSpan.FromMinutes(10));
+                await _steamCmdService.EnsureSteamCmdAsync(
+                    log: msg => Dispatcher.UIThread.Post(() => AppendSteamCmdLog(msg)),
+                    cancellationToken: preparation.Token);
+                await _steamCmdService.PrepareForLoginAsync(
+                    log: msg => Dispatcher.UIThread.Post(() => AppendSteamCmdLog(msg)),
+                    cancellationToken: preparation.Token);
             }
 
-            Status = "正在登录 Steam...若开启手机令牌，请在 Steam 手机 APP 中批准登录；若为邮箱验证码，请填入验证码。等待可能耗时（SteamCMD 日志缓冲，非实时）。";
-            using var loginTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(180));
-
-            var result = await _steamCmdService.LoginAsync(
-                SteamUsername.Trim(),
-                SteamPassword,
-                string.IsNullOrWhiteSpace(SteamGuardCode) ? null : SteamGuardCode.Trim(),
+            preparing = false;
+            SteamCmdLoginStatus = "正在验证 Steam 账号…";
+            using var loginTimeout = CancellationTokenSource.CreateLinkedTokenSource(operation.Token);
+            loginTimeout.CancelAfter(TimeSpan.FromMinutes(3));
+            var result = await _steamCmdService.LoginAsync(username, password, null,
                 log: msg => Dispatcher.UIThread.Post(() => AppendSteamCmdLog(msg)),
-                cancellationToken: loginTimeout.Token);
+                cancellationToken: loginTimeout.Token,
+                requestGuardCode: ct => WaitForSteamCmdGuardCodeAsync(operation, ct),
+                onAppApproval: () => Dispatcher.UIThread.Post(() =>
+                {
+                    if (!ReferenceEquals(_steamCmdLoginOperation, operation) || operation.IsCancellationRequested ||
+                        IsSteamCmdGuardCodePending) return;
+                    IsSteamCmdAppApprovalPending = true;
+                    SteamCmdLoginStatus = "请在 Steam 手机 App 中批准本次登录。";
+                }));
+            operation.Token.ThrowIfCancellationRequested();
             TraceSteamLog($"SteamCmd.LoginAsync 返回 status={result.Status}");
 
-            switch (result.Status)
+            if (result.Status == Services.SteamCmdLoginStatus.Success)
             {
-                case SteamCmdLoginStatus.Success:
-                    IsSteamLoggedIn = true;
-                    SteamGuardCode = string.Empty;
-                    Status = "Steam 账号登录成功";
-                    SteamCmdStepIndex = 2; // 登录成功 → 进入版本下载页
-                    _ = RefreshSteamCmdVersionAsync(); // 登录后自动获取版本
-                    break;
-                case SteamCmdLoginStatus.NeedsGuardCode:
-                    Status = "需要 Steam Guard 验证码，请填写后重新登录";
-                    break;
-                case SteamCmdLoginStatus.InvalidCredentials:
-                    Status = "Steam 账号或密码错误";
-                    break;
-                default:
-                    Status = result.Message;
-                    break;
+                _steamCmdAuthenticatedUser = username;
+                IsSteamLoggedIn = true;
+                SteamCmdLoginStatus = "Steam 账号登录成功。";
+                SteamCmdStepIndex = 1;
+            }
+            else
+            {
+                SteamCmdLoginStatus = result.Message;
             }
         }
         catch (OperationCanceledException)
         {
-            Status = "Steam 登录超时（180 秒），请重试或在手机 App 中及时确认";
+            SteamCmdLoginStatus = operation.IsCancellationRequested ? "已取消 Steam 登录。" : preparing
+                ? "准备 SteamCMD 超时（10 分钟），请检查网络并重试。"
+                : "Steam 登录超时（3 分钟），请重新登录并及时完成验证。";
         }
         catch (Exception ex)
         {
-            Status = $"Steam 登录异常: {ex.Message}";
-            EmitLog($"[SteamCMD] 登录异常（堆栈）：{ex}");
+            SteamCmdLoginStatus = preparing ? $"准备 SteamCMD 失败：{ex.Message}" : $"Steam 登录失败：{ex.Message}";
         }
         finally
         {
+            _steamCmdLoginOperation = null;
+            _steamCmdGuardCodeRequest = null;
+            IsSteamCmdGuardCodePending = false;
+            IsSteamCmdAppApprovalPending = false;
+            SteamPassword = string.Empty;
+            SteamGuardCode = string.Empty;
             IsSteamCmdBusy = false;
+            RefreshSteamCmdState();
+        }
+
+        if (IsSteamLoggedIn) await RefreshSteamCmdVersionAsync();
+    }
+
+    private async Task<string?> WaitForSteamCmdGuardCodeAsync(CancellationTokenSource operation, CancellationToken cancellationToken)
+    {
+        var request = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(_steamCmdLoginOperation, operation)) throw new OperationCanceledException();
+            _steamCmdGuardCodeRequest = request;
+            SteamGuardCode = string.Empty;
+            IsSteamCmdAppApprovalPending = false;
+            IsSteamCmdGuardCodePending = true;
+            SteamCmdLoginStatus = "SteamCMD 请求 Steam Guard 验证码。请输入收到的验证码并提交。";
+        });
+        try
+        {
+            return await request.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (!ReferenceEquals(_steamCmdGuardCodeRequest, request)) return;
+                _steamCmdGuardCodeRequest = null;
+                IsSteamCmdGuardCodePending = false;
+                SteamGuardCode = string.Empty;
+            });
         }
     }
+
+    [RelayCommand(CanExecute = nameof(CanSubmitSteamCmdGuardCode))]
+    private void SubmitSteamCmdGuardCode()
+    {
+        if (!CanSubmitSteamCmdGuardCode || _steamCmdGuardCodeRequest is not { } request) return;
+        var code = SteamGuardCode.Trim();
+        _steamCmdGuardCodeRequest = null;
+        IsSteamCmdGuardCodePending = false;
+        SteamGuardCode = string.Empty;
+        SteamCmdLoginStatus = "验证码已提交，正在等待 Steam 返回结果…";
+        request.TrySetResult(code);
+    }
+
+    [RelayCommand(CanExecute = nameof(CanCancelSteamCmdLogin))]
+    private void CancelSteamCmdLogin()
+    {
+        if (!CanCancelSteamCmdLogin) return;
+        _steamCmdLoginOperation!.Cancel();
+        IsSteamCmdGuardCodePending = false;
+        IsSteamCmdAppApprovalPending = false;
+        SteamGuardCode = string.Empty;
+        SteamCmdLoginStatus = "正在取消 Steam 登录…";
+        RefreshSteamCmdActions();
+    }
+
+    [RelayCommand]
+    private void ResetGameTargetPath() => GameTargetPath = string.Empty;
 
     [RelayCommand]
     private async Task BrowseGameTargetPathAsync()
@@ -962,61 +1695,128 @@ public partial class DownloadPageViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
+    [RelayCommand(CanExecute = nameof(CanDownloadGame))]
     private async Task DownloadGameAsync()
     {
-        if (IsSteamCmdBusy)
-        {
-            return;
-        }
+        if (!CanDownloadGame || _steamCmdAuthenticatedUser is not { } username) return;
 
-        var manifestId = !string.IsNullOrWhiteSpace(CustomManifestId)
-            ? CustomManifestId.Trim()
-            : SelectedGameVersion?.ManifestId;
-        var versionLabel = manifestId == null ? "最新版" : manifestId;
-
+        var manifestId = SteamCmdSelectedManifestId;
+        var targetPath = SteamCmdEffectiveGameTargetPath;
+        using var operation = new CancellationTokenSource();
+        _steamCmdDownloadOperation = operation;
         IsSteamCmdBusy = true;
         GameDownloadProgress = 0;
-        AppendSteamCmdLog($"开始下载游戏文件（{versionLabel}）...");
+        SteamCmdDownloadStatus = $"正在安装游戏到 {targetPath}…";
         try
         {
-            var result = await _steamCmdService.DownloadGameDepotAsync(
-                SteamUsername.Trim(),
-                manifestId,
-                GameTargetPath.Trim(),
+            var result = await _steamCmdService.DownloadGameDepotAsync(username, manifestId, targetPath,
                 log: msg => Dispatcher.UIThread.Post(() => AppendSteamCmdLog(msg)),
-                onProgress: percent => Dispatcher.UIThread.Post(() => GameDownloadProgress = percent));
+                onProgress: percent => Dispatcher.UIThread.Post(() =>
+                {
+                    if (ReferenceEquals(_steamCmdDownloadOperation, operation) && !operation.IsCancellationRequested)
+                        GameDownloadProgress = Math.Max(GameDownloadProgress, Math.Clamp(percent, 0, 99));
+                }),
+                cancellationToken: operation.Token);
+            _steamCmdDownloadOperation = null;
+            RefreshSteamCmdActions();
 
             if (result.Success)
             {
                 GameDownloadProgress = 100;
+                var savePath = result.ContentPath ?? targetPath;
+                SteamCmdDownloadStatus = $"游戏已安装到 {savePath}。";
                 Status = "游戏文件下载完成";
-                EmitLog($"[SteamCMD] 游戏文件下载完成: {result.ContentPath}");
+                EmitLog($"[SteamCMD] 游戏文件下载完成: {savePath}");
 
-                var savePath = string.IsNullOrWhiteSpace(result.ContentPath)
-                    ? GameTargetPath.Trim()
-                    : result.ContentPath;
                 var addAsBase = await _dialogService.ShowConfirmAsync(
                     "添加到游戏列表",
                     $"游戏文件已下载完成。是否将“{savePath}”添加到游戏列表作为 Base 路径？");
-                if (addAsBase)
-                {
-                    await TryAddDownloadedGameAsBaseAsync(savePath);
-                }
+                if (addAsBase) await TryAddDownloadedGameAsBaseAsync(savePath);
             }
             else
             {
-                Status = $"游戏文件下载失败: {result.Message}";
+                Status = SteamCmdDownloadStatus = $"安装失败：{result.Message}";
             }
+        }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested)
+        {
+            Status = SteamCmdDownloadStatus = "安装已暂停。SteamCMD 工作文件已保留，再次安装同一版本时由 SteamCMD 校验和复用。";
         }
         catch (Exception ex)
         {
-            Status = $"游戏文件下载异常: {ex.Message}";
+            Status = SteamCmdDownloadStatus = $"安装失败：{ex.Message}";
         }
         finally
         {
+            _steamCmdDownloadOperation = null;
             IsSteamCmdBusy = false;
-            OnPropertyChanged(nameof(CanDownloadGame));
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(CanPauseSteamCmdDownload))]
+    private void PauseSteamCmdDownload()
+    {
+        if (!CanPauseSteamCmdDownload) return;
+        _steamCmdDownloadOperation!.Cancel();
+        SteamCmdDownloadStatus = "正在暂停安装…";
+        RefreshSteamCmdActions();
+    }
+
+    [RelayCommand]
+    private async Task ExportAndroidGameZipAsync(string? sourceKind)
+    {
+        if (!CanExportAndroidGameZip) return;
+
+        IsSteamCmdBusy = true;
+        var exporting = false;
+        PcGameZipTransferStatus = string.Empty;
+        try
+        {
+            var source = sourceKind switch
+            {
+                "steamcmd" => SteamCmdEffectiveGameTargetPath,
+                "folder" => null,
+                _ => await Task.Run(() => _gameInstallPathLocator.TryLocateSteamStardewPath())
+            };
+            if (!await Task.Run(() => PcGameTransferArchive.IsPcGameDirectory(source)))
+            {
+                source = await _dialogService.BrowseFolderPathAsync("选择已安装的 Windows 版游戏根目录");
+                if (string.IsNullOrWhiteSpace(source)) return;
+                if (!await Task.Run(() => PcGameTransferArchive.IsPcGameDirectory(source)))
+                {
+                    PcGameZipTransferStatus = "请选择包含 Stardew Valley.dll、GameData 和 Content XNB 的完整游戏目录。";
+                    return;
+                }
+            }
+
+            const string defaultFileName = "SVL-Stardew-PC-Android.zip";
+            PcGameZipTransferStatus = "来源：" + source;
+            var destination = await _dialogService.SaveFilePathAsync(
+                "将已安装的 PC 游戏另存为 ZIP", defaultFileName, BuildSaveFileTypes(defaultFileName));
+            if (string.IsNullOrWhiteSpace(destination)) return;
+
+            exporting = true;
+            PcGameZipTransferStatus = "正在打包游戏文件…";
+            var progress = new Progress<string>(message =>
+            {
+                if (exporting) PcGameZipTransferStatus = message;
+            });
+            var archive = await Task.Run(() => PcGameTransferArchive.ExportAsync(source!, destination, progress));
+            exporting = false;
+            PcGameZipTransferStatus = "已生成 " + archive;
+            if (sourceKind == "steamcmd") AppendSteamCmdLog(PcGameZipTransferStatus);
+            await _dialogService.ShowMessageAsync("已导出 PC 游戏 ZIP",
+                "用 USB 或局域网文件传输把 ZIP 复制到手机，再打开 Android SVL 的「下载 → 游戏本体 → 导入 PC 游戏 ZIP」。");
+        }
+        catch (Exception ex)
+        {
+            PcGameZipTransferStatus = "导出失败。" + ex.Message;
+            if (sourceKind == "steamcmd") AppendSteamCmdLog(PcGameZipTransferStatus);
+        }
+        finally
+        {
+            exporting = false;
+            IsSteamCmdBusy = false;
         }
     }
 
@@ -1245,7 +2045,9 @@ public partial class DownloadPageViewModel : ObservableObject
             DownloadCategory.Smapi => "可搜索并安装 SMAPI",
             DownloadCategory.Mods => "可搜索并安装 Mod",
             DownloadCategory.Modpacks => "可导入或下载 Modpack",
-            DownloadCategory.Game => "通过 SteamCMD 登录并下载游戏本体（支持历史版本）",
+            DownloadCategory.Game => OperatingSystem.IsAndroid()
+                ? "请通过 Steam Guard 扫码授权，然后下载已购买的 PC 游戏。"
+                : "通过 SteamCMD 登录并下载游戏本体（支持历史版本）",
             _ => "就绪"
         };
 
@@ -1262,7 +2064,13 @@ public partial class DownloadPageViewModel : ObservableObject
             _ = EnsureModGameVersionsLoadedAsync();
         }
 
-        if (value != DownloadCategory.Game)
+        if (IsSteamMobileSupported)
+        {
+            if (value == DownloadCategory.Game) _ = TryRestoreSteamMobileAsync();
+            else SteamMobilePassword = string.Empty;
+        }
+
+        if (value != DownloadCategory.Game && !ShowAndroidSmapiPreparation)
         {
             _ = LoadCategoryItemsForCurrentCategoryAsync(initialLoad: true);
         }
@@ -1275,9 +2083,13 @@ public partial class DownloadPageViewModel : ObservableObject
         }
 
         OnPropertyChanged(nameof(IsSmapiCategory));
+        OnPropertyChanged(nameof(ShowAndroidSmapiPreparation));
+        OnPropertyChanged(nameof(ShowDesktopSmapiCatalog));
         OnPropertyChanged(nameof(IsModsCategory));
         OnPropertyChanged(nameof(IsModpacksCategory));
         OnPropertyChanged(nameof(IsGameCategory));
+        OnPropertyChanged(nameof(DisplayGamePathWarning));
+        OnPropertyChanged(nameof(DisplayExpandedGamePathWarning));
         OnPropertyChanged(nameof(IsNonSmapiCategory));
         OnPropertyChanged(nameof(IsModsPageable));
         OnPropertyChanged(nameof(IsModpacksPageable));
@@ -1324,12 +2136,25 @@ public partial class DownloadPageViewModel : ObservableObject
     partial void OnShowNexusAuthExpiredNoticeChanged(bool value)
     {
         OnPropertyChanged(nameof(HasNexusAuthExpiredNotice));
+        OnPropertyChanged(nameof(DisplayExpandedNexusWarning));
     }
 
     partial void OnNexusAuthExpiredNoticeChanged(string value)
     {
         OnPropertyChanged(nameof(HasNexusAuthExpiredNotice));
+        OnPropertyChanged(nameof(DisplayExpandedNexusWarning));
     }
+
+    partial void OnIsNexusWarningExpandedChanged(bool value) => OnPropertyChanged(nameof(DisplayExpandedNexusWarning));
+
+    [RelayCommand]
+    private void ToggleNexusWarning() => IsNexusWarningExpanded = !IsNexusWarningExpanded;
+
+    [RelayCommand]
+    private void ToggleGamePathWarning() => IsGamePathWarningExpanded = !IsGamePathWarningExpanded;
+
+    [RelayCommand]
+    private void ToggleModFilters() => IsModFiltersExpanded = !IsModFiltersExpanded;
 
     private void HandleRemoteCatalogNexusAuthExpired(string message)
     {
@@ -1562,6 +2387,12 @@ public partial class DownloadPageViewModel : ObservableObject
     [RelayCommand]
     private void SelectCategory(DownloadCategory category)
     {
+        if (SelectedCategory != category)
+        {
+            IsGamePathWarningExpanded = false;
+            IsNexusWarningExpanded = false;
+        }
+        RefreshGamePathState();
         SelectedCategory = category;
     }
 
@@ -1788,6 +2619,11 @@ public partial class DownloadPageViewModel : ObservableObject
                 return;
             }
 
+            if (PlatformInstalledGames.Current is not null)
+            {
+                Status = "未选择可用的电脑游戏目录";
+                return;
+            }
             Status = "未探测到游戏目录，已跳转到实例页进行配置";
             NavigateToInstancesRequested?.Invoke();
             return;
@@ -2718,7 +3554,8 @@ public partial class DownloadPageViewModel : ObservableObject
         // 没有首选实例时使用专用三按钮弹窗，允许用户直接选择任意已安装 SMAPI
         // 版本，或把当前资源另存为文件。
         var settings = _settingsStore.Load();
-        var hasSelectedGameVersion = !string.IsNullOrWhiteSpace(settings.PreferredInstancePath) &&
+        var hasSelectedGameVersion = (PlatformInstalledGames.Current is null || string.IsNullOrWhiteSpace(settings.AndroidSelectedPackageName)) &&
+                                     !string.IsNullOrWhiteSpace(settings.PreferredInstancePath) &&
                                      Directory.Exists(settings.PreferredInstancePath);
         var currentModsPath = ResolveCurrentInstanceModsPath();
         var needInstanceSelection = string.IsNullOrWhiteSpace(currentModsPath) || IsCurrentInstanceVanilla();
@@ -2752,6 +3589,11 @@ public partial class DownloadPageViewModel : ObservableObject
             settings.PreferredInstancePath = selectedTarget.Path;
             settings.InstanceName = selectedTarget.IsBaseInstance ? string.Empty : selectedTarget.Name;
             settings.PreferredLaunchMode = "SMAPI";
+            if (PlatformInstalledGames.Current is not null)
+            {
+                settings.AndroidSelectedPackageName = string.Empty;
+                settings.AndroidRuntimeMode = "PcSmapi";
+            }
             _settingsStore.Save(settings);
         }
         else if (needInstanceSelection)
@@ -2796,6 +3638,11 @@ public partial class DownloadPageViewModel : ObservableObject
             settings.PreferredInstancePath = selectedTarget.Path;
             settings.InstanceName = selectedTarget.IsBaseInstance ? string.Empty : selectedTarget.Name;
             settings.PreferredLaunchMode = "SMAPI";
+            if (PlatformInstalledGames.Current is not null)
+            {
+                settings.AndroidSelectedPackageName = string.Empty;
+                settings.AndroidRuntimeMode = "PcSmapi";
+            }
             _settingsStore.Save(settings);
         }
 
@@ -3815,6 +4662,10 @@ public partial class DownloadPageViewModel : ObservableObject
 
     private string? ResolveCurrentInstanceModsPath()
     {
+        if (PlatformInstalledGames.Current is not null &&
+            !string.IsNullOrWhiteSpace(_settingsStore.Load().AndroidSelectedPackageName))
+            return null;
+
         var runtimePath = ResolveCurrentInstanceRuntimePath();
         if (string.IsNullOrWhiteSpace(runtimePath) || !Directory.Exists(runtimePath))
         {
@@ -4452,9 +5303,9 @@ public partial class DownloadPageViewModel : ObservableObject
 
     private async Task LoadCategoryItemsForCurrentCategoryAsync(bool initialLoad)
     {
-        if (SelectedCategory == DownloadCategory.Game)
+        if (SelectedCategory == DownloadCategory.Game || ShowAndroidSmapiPreparation)
         {
-            return; // 游戏本体分类不加载目录列表（SteamCMD 面板独立展示）
+            return;
         }
 
         var loadToken = Interlocked.Increment(ref _catalogLoadToken);
@@ -6723,12 +7574,25 @@ public partial class DownloadPageViewModel : ObservableObject
 
         if (task.TaskAction == DownloadTaskAction.SaveOnly)
         {
-            task.InstalledPath = task.OutputFilePath;
+            try
+            {
+                task.InstalledPath = await _dialogService.CompleteSaveFilePathAsync(task.OutputFilePath);
+            }
+            catch (Exception ex)
+            {
+                task.SetState(DownloadTaskState.Failed, "写入所选位置失败（可重试）");
+                task.CanRetry = true;
+                TaskStateChanged?.Invoke(task);
+                Status = $"另存为失败: {task.Name}";
+                SaveTaskState();
+                EmitLog($"另存为失败，下载文件已保留: {ex.Message}");
+                return;
+            }
             task.SetState(DownloadTaskState.Completed, "已完成（另存为）");
             TaskStateChanged?.Invoke(task);
             Status = $"另存为完成: {task.Name}";
             SaveTaskState();
-            EmitLog($"另存为完成: {task.OutputFilePath}");
+            EmitLog($"另存为完成: {task.InstalledPath}");
             return;
         }
 
@@ -8369,9 +9233,15 @@ public partial class DownloadPageViewModel : ObservableObject
         }
     }
 
-    private void RefreshGamePathState()
+    public void RefreshGamePathState()
     {
         var settings = _settingsStore.Load();
+        if (PlatformInstalledGames.Current is not null && !string.IsNullOrWhiteSpace(settings.AndroidSelectedPackageName))
+        {
+            ShowGamePathWarning = true;
+            GamePathHint = "当前选择的是安卓版；电脑版资源需要选择电脑游戏目录";
+            return;
+        }
         var preferred = settings.PreferredInstancePath?.Trim();
 
         var gamePath = !string.IsNullOrWhiteSpace(preferred) && Directory.Exists(preferred)
@@ -8407,10 +9277,12 @@ public partial class DownloadPageViewModel : ObservableObject
         if (!TryNormalizeGameRootPath(normalized, out var gameRootPath))
         {
             Status = "选择的目录无效：未检测到游戏核心文件";
+            if (PlatformInstalledGames.Current is not null)
+                await _dialogService.ShowMessageAsync("目录无效", Status);
             return false;
         }
 
-        var confirmed = await _dialogService.ShowGamePathConfirmDialogAsync(
+        var confirmed = PlatformInstalledGames.Current is not null || await _dialogService.ShowGamePathConfirmDialogAsync(
             gameRootPath,
             "确认游戏路径",
             "请确认此目录为 Stardew Valley 安装目录。确认后将作为下载与安装目标路径。");
@@ -8422,13 +9294,24 @@ public partial class DownloadPageViewModel : ObservableObject
 
         var settings = _settingsStore.Load();
         settings.PreferredInstancePath = gameRootPath;
+        if (PlatformInstalledGames.Current is not null)
+        {
+            settings.AndroidSelectedPackageName = string.Empty;
+            settings.AndroidRuntimeMode = "PcVanilla";
+            settings.PreferredLaunchMode = "自动";
+            var selectedName = Path.GetFileName(gameRootPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            settings.InstanceName = string.IsNullOrWhiteSpace(selectedName) || selectedName.StartsWith("game-", StringComparison.OrdinalIgnoreCase)
+                ? "Stardew Valley" : selectedName;
+        }
         if (string.IsNullOrWhiteSpace(settings.InstanceName))
         {
             settings.InstanceName = Path.GetFileName(gameRootPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
         }
 
         _settingsStore.Save(settings);
+        _instanceRegistryStore.TryAddManualInstance(settings.InstanceName, gameRootPath);
         RefreshGamePathState();
+        InstanceContextChanged?.Invoke();
         return !ShowGamePathWarning;
     }
 

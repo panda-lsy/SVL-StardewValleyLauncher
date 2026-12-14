@@ -2,6 +2,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using SVL.Avalonia.ViewModels;
+using SVL.Avalonia.Services;
 using System.ComponentModel;
 
 namespace SVL.Avalonia.Views;
@@ -11,6 +12,43 @@ public partial class InstancesPageView : UserControl
     public InstancesPageView()
     {
         InitializeComponent();
+        if (OperatingSystem.IsAndroid())
+        {
+            Classes.Add("mobile");
+            AddPathAction.Classes.Remove("primary");
+            AddPathAction.Classes.Add("secondary");
+            InstancesSidebar.Padding = new global::Avalonia.Thickness(8);
+            SizeChanged += (_, _) => ApplyMobileSizing();
+            ApplyMobileSizing();
+        }
+        var host = this.FindControl<ContentControl>("PlatformInstanceActions")!;
+        host.Content = global::SVL.Avalonia.Services.PlatformInstanceActions.Create?.Invoke();
+        host.IsVisible = host.Content is not null;
+    }
+
+    private void ApplyMobileSizing()
+    {
+        var compact = Bounds.Height > 0 && Bounds.Height < 300;
+        InstancesSidebar.Padding = new global::Avalonia.Thickness(compact ? 5 : 8);
+        PathListHeading.FontSize = PathActionsHeading.FontSize = compact ? 13 : 16;
+        PathListHeading.Margin = new global::Avalonia.Thickness(0, 0, 0, compact ? 2 : 6);
+        PathActionsHeading.Margin = new global::Avalonia.Thickness(0, compact ? 2 : 4, 0, compact ? 2 : 6);
+        PathEntryList.Margin = new global::Avalonia.Thickness(0, 0, 0, compact ? 2 : 8);
+        PathActionsGrid.Margin = new global::Avalonia.Thickness(0, 0, 0, compact ? 2 : 8);
+        PathStatus.IsVisible = !compact;
+        foreach (var button in new[] { AddPathAction, ImportPackAction, RefreshPathAction, OpenPathAction, RenamePathAction })
+        {
+            button.Height = compact ? 27 : 32;
+            button.MinHeight = 0;
+            button.FontSize = compact ? 11 : 12;
+            button.Padding = new global::Avalonia.Thickness(compact ? 2 : 4, 0);
+        }
+        RenamePathAction.Margin = new global::Avalonia.Thickness(4, compact ? 2 : 8, 0, 0);
+        VersionHeading.Margin = compact ? new global::Avalonia.Thickness(8, 4, 8, 0) : new global::Avalonia.Thickness(16, 16, 16, 0);
+        VersionHeading.Padding = compact ? new global::Avalonia.Thickness(8, 4) : new global::Avalonia.Thickness(16, 12);
+        PlatformInstanceActions.Margin = new global::Avalonia.Thickness(0, compact ? 2 : 8, 4, 0);
+        PlatformInstanceActions.Height = compact ? 27 : 32;
+        VersionsScroll.Margin = compact ? new global::Avalonia.Thickness(8, 4, 8, 6) : new global::Avalonia.Thickness(16, 12, 16, 16);
     }
 
     private void PathEntry_PointerPressed(object? sender, PointerPressedEventArgs e)

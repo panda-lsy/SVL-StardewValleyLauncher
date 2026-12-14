@@ -30,6 +30,9 @@ public enum ConflictResolutionDialogAction
 
 public sealed class DialogService
 {
+    /// <summary>Android 等单视图宿主的系统对话框桥接；桌面 Window 始终优先使用原对话框。</summary>
+    public static IPlatformDialogBridge? PlatformDialogBridge { get; set; }
+
     private static Window? GetMainWindow()
     {
         if (global::Avalonia.Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
@@ -42,19 +45,16 @@ public sealed class DialogService
 
     public async Task<bool> ShowConfirmAsync(string title, string message)
     {
+        var owner = GetMainWindow();
+        if (owner is null)
+            return PlatformDialogBridge is { } bridge
+                ? await bridge.ShowConfirmAsync(title, message) : false;
+
         var dialog = new ConfirmDialog
         {
             DataContext = new ConfirmDialogModel { Title = title, Message = message }
         };
-
-        var owner = GetMainWindow();
-        if (owner == null)
-        {
-            return false;
-        }
-
-        var result = await dialog.ShowDialog<bool>(owner);
-        return result;
+        return await dialog.ShowDialog<bool>(owner);
     }
 
     public async Task<ConflictResolutionDialogAction> ShowConflictResolutionDialogAsync(
@@ -70,7 +70,10 @@ public sealed class DialogService
         var owner = GetMainWindow();
         if (owner == null)
         {
-            return ConflictResolutionDialogAction.Cancel;
+            if (PlatformDialogBridge is not { } bridge) return ConflictResolutionDialogAction.Cancel;
+            var confirmed = await bridge.ShowConfirmAsync(title,
+                $"{message}\n\n{comparisonSummary}\n\n待安装：{incomingPath}\n当前 Mod：{existingPath}\n\n替换前将先备份原有 Mod。");
+            return confirmed ? ConflictResolutionDialogAction.Replace : ConflictResolutionDialogAction.Cancel;
         }
 
         var dialog = new ConflictResolutionDialog();
@@ -100,33 +103,32 @@ public sealed class DialogService
 
     public async Task<string?> ShowInputAsync(string title, string message, string defaultValue = "")
     {
+        var owner = GetMainWindow();
+        if (owner is null)
+            return PlatformDialogBridge is { } bridge
+                ? await bridge.ShowInputAsync(title, message, defaultValue) : null;
+
         var dialog = new InputDialog
         {
             DataContext = new InputDialogModel { Title = title, Message = message, Value = defaultValue }
         };
-
-        var owner = GetMainWindow();
-        if (owner == null)
-        {
-            return null;
-        }
-
         return await dialog.ShowDialog<string?>(owner);
     }
 
     public async Task ShowMessageAsync(string title, string message)
     {
+        var owner = GetMainWindow();
+        if (owner is null)
+        {
+            if (PlatformDialogBridge is { } bridge)
+                await bridge.ShowMessageAsync(title, message);
+            return;
+        }
+
         var dialog = new SvlMessageBox
         {
             DataContext = new SvlMessageBoxModel { Title = title, Message = message }
         };
-
-        var owner = GetMainWindow();
-        if (owner == null)
-        {
-            return;
-        }
-
         await dialog.ShowDialog(owner);
     }
 
@@ -140,25 +142,17 @@ public sealed class DialogService
         NexusAuthService nexusAuthService,
         NexusOAuthService nexusOAuthService)
     {
-        var dialog = new NexusLoginDialog
-        {
-            DataContext = new NexusLoginDialogViewModel(
-                nexusAuthService,
-                nexusOAuthService,
-                existingApiKey,
-                existingOAuthAccessToken,
-                existingOAuthRefreshToken,
-                existingUserName,
-                existingMembershipType,
-                existingUserId)
-        };
-
         var owner = GetMainWindow();
-        if (owner == null)
-        {
-            return null;
-        }
+        var bridge = owner is null ? PlatformDialogBridge : null;
+        var model = new NexusLoginDialogViewModel(
+            nexusAuthService, nexusOAuthService, existingApiKey,
+            existingOAuthAccessToken, existingOAuthRefreshToken,
+            existingUserName, existingMembershipType, existingUserId,
+            bridge is null ? null : bridge.OpenBrowser);
+        if (owner is null)
+            return bridge is null ? null : await bridge.ShowNexusLoginAsync(model);
 
+        var dialog = new NexusLoginDialog { DataContext = model };
         return await dialog.ShowDialog<NexusLoginResult?>(owner);
     }
 
@@ -169,18 +163,20 @@ public sealed class DialogService
         LauncherUpdateService? updateService = null,
         bool autoDownload = false)
     {
+        var owner = GetMainWindow();
+        if (owner is null)
+        {
+            if (PlatformDialogBridge is { } bridge)
+                await bridge.ShowMessageAsync("发现新版本", "请通过 Android 安装包更新启动器。");
+            return UpdateDialogAction.Later;
+        }
+
         var dialog = new UpdateDialog(currentVersion, releaseInfo, source);
 
         // 注入更新服务以启用应用内下载
         if (updateService != null)
         {
             dialog.InitializeForDownload(updateService, autoDownload);
-        }
-
-        var owner = GetMainWindow();
-        if (owner == null)
-        {
-            return UpdateDialogAction.Later;
         }
 
         var result = await dialog.ShowDialog<UpdateDialogAction?>(owner);
@@ -195,7 +191,11 @@ public sealed class DialogService
         var owner = GetMainWindow();
         if (owner == null)
         {
-            return null;
+            if (PlatformDialogBridge is not { } bridge) return null;
+            var options = (instances ?? []).Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct(StringComparer.OrdinalIgnoreCase).Select(x => (x, x)).ToArray();
+            var selection = await bridge.ShowModInstallTargetDialogAsync(options, title, selectedInstance, null);
+            return selection.Action == ModInstallTargetDialogAction.Confirm ? selection.SelectedPath : null;
         }
 
         var instanceList = (instances ?? [])
@@ -232,7 +232,9 @@ public sealed class DialogService
         var owner = GetMainWindow();
         if (owner == null)
         {
-            return new ModInstallTargetDialogResult(ModInstallTargetDialogAction.Cancel);
+            return PlatformDialogBridge is { } bridge
+                ? await bridge.ShowModInstallTargetDialogAsync(targets ?? [], title, selectedPath, message)
+                : new ModInstallTargetDialogResult(ModInstallTargetDialogAction.Cancel);
         }
 
         var targetList = (targets ?? [])
@@ -292,9 +294,9 @@ public sealed class DialogService
     {
         var owner = GetMainWindow();
         if (owner == null)
-        {
-            return null;
-        }
+            return PlatformDialogBridge is { } bridge
+                ? await bridge.PickGamePathAsync(title, description, currentPath)
+                : null;
 
         var dialog = new GamePathSelectionDialog
         {
@@ -325,9 +327,8 @@ public sealed class DialogService
     {
         var owner = GetMainWindow();
         if (owner == null)
-        {
-            return false;
-        }
+            return PlatformDialogBridge is { } bridge &&
+                await bridge.ShowConfirmAsync(title, message + "\n" + pathToConfirm);
 
         var dialog = new GamePathConfirmDialog
         {
@@ -348,7 +349,19 @@ public sealed class DialogService
         var owner = GetMainWindow();
         if (owner == null)
         {
-            return null;
+            if (PlatformDialogBridge is not { } bridge) return null;
+            var value = initialName;
+            while (true)
+            {
+                var name = (await bridge.ShowInputAsync(title, "请输入实例名称", value))?.Trim();
+                if (string.IsNullOrEmpty(name)) return null;
+                var (valid, error) = InstanceNameValidator.Validate(name);
+                if (valid && !(existingNames ?? []).Any(x =>
+                        string.Equals(x, name, StringComparison.OrdinalIgnoreCase)))
+                    return name;
+                await bridge.ShowMessageAsync(title, valid ? "实例名称已存在：" + name : error);
+                value = name;
+            }
         }
 
         var dialog = new InstanceNameDialog
@@ -398,9 +411,8 @@ public sealed class DialogService
     {
         var owner = GetMainWindow();
         if (owner == null)
-        {
-            return false;
-        }
+            return PlatformDialogBridge is { } bridge && await bridge.ShowConfirmAsync(title,
+                message + "\n" + string.Join("\n", dependencies ?? []));
 
         var dependencyList = (dependencies ?? [])
             .Where(item => !string.IsNullOrWhiteSpace(item))
@@ -428,9 +440,8 @@ public sealed class DialogService
     {
         var owner = GetMainWindow();
         if (owner == null)
-        {
-            return false;
-        }
+            return PlatformDialogBridge is { } bridge && await bridge.ShowConfirmAsync(title,
+                summary + "\n" + string.Join("\n", updateItems ?? []) + "\n覆盖前会先备份原有 Mod。");
 
         var itemList = (updateItems ?? [])
             .Where(item => !string.IsNullOrWhiteSpace(item))
@@ -458,9 +469,65 @@ public sealed class DialogService
         string? preferredPath = null)
     {
         var owner = GetMainWindow();
-        if (owner == null)
+        if (owner is null)
         {
-            return null;
+            var bridge = PlatformDialogBridge;
+            if (bridge is null) return null;
+            var detection = await Task.Run(() => ModpackTypeDetector.Detect(filePath));
+            var accepted = false;
+            try
+            {
+                if (detection.Type == ModpackType.Unknown || !string.IsNullOrWhiteSpace(detection.ErrorMessage))
+                {
+                    await bridge.ShowMessageAsync(title, detection.ErrorMessage ?? "无法识别整合包类型。");
+                    return null;
+                }
+                if (OperatingSystem.IsAndroid())
+                {
+                    await bridge.ShowMessageAsync(title,
+                        "已识别整合包。Android 的 SMAPI 运行宿主和整合包安装尚未完成，暂时无法安装；所选文件不会被修改。");
+                    return null;
+                }
+                var options = (pathEntries ?? [])
+                    .Where(x => !string.IsNullOrWhiteSpace(x.GamePath))
+                    .Select(x => (x.DisplayName, TargetPath: x.GamePath)).ToArray();
+                if (options.Length == 0)
+                {
+                    await bridge.ShowMessageAsync(title, "请先导入并选择一个游戏版本。");
+                    return null;
+                }
+                var target = await bridge.ShowModInstallTargetDialogAsync(options, "选择安装路径",
+                    preferredPath, "选择整合包的目标游戏路径。Android SMAPI 运行宿主仍在开发。");
+                if (target.Action != ModInstallTargetDialogAction.Confirm ||
+                    string.IsNullOrWhiteSpace(target.SelectedPath)) return null;
+                var name = await bridge.ShowInputAsync(title, "输入版本实例名称",
+                    detection.ModpackName ?? Path.GetFileNameWithoutExtension(filePath));
+                if (string.IsNullOrWhiteSpace(name)) return null;
+                name = name.Trim();
+                var (valid, error) = InstanceNameValidator.Validate(name);
+                if (!valid)
+                {
+                    await bridge.ShowMessageAsync(title, error);
+                    return null;
+                }
+                var destination = Path.Combine(target.SelectedPath, "versions", name);
+                if (Directory.Exists(destination) || File.Exists(destination))
+                {
+                    await bridge.ShowMessageAsync(title, "实例名称已存在：" + name);
+                    return null;
+                }
+                accepted = true;
+                return new ModpackDropDialogResult
+                {
+                    Detection = detection, InstanceName = name,
+                    TargetGamePath = target.SelectedPath, ModpackFilePath = filePath
+                };
+            }
+            finally
+            {
+                if (!accepted && !string.IsNullOrWhiteSpace(detection.TempExtractPath))
+                    ModpackTypeDetector.CleanupTempDirectory(detection.TempExtractPath);
+            }
         }
 
         // 构造路径显示名列表与并行 gamePath 列表（按索引映射）
@@ -662,17 +729,16 @@ public sealed class DialogService
     /// <summary>通过文件选择器选取一个 Modpack 整合包文件（.zip/.cfmodpack/.7z），返回本地路径。</summary>
     public async Task<string?> PickModpackFileAsync()
     {
-        var owner = GetMainWindow();
-        if (owner == null)
+        var types = new FilePickerFileType[]
         {
-            return null;
-        }
-
-        return await PickFilePathAsync(owner, "选择 Modpack 整合包文件",
-        [
-            new FilePickerFileType("整合包文件") { Patterns = ["*.zip", "*.cfmodpack", "*.7z"] },
-            new FilePickerFileType("所有文件") { Patterns = ["*.*"] }
-        ]);
+            new("整合包文件") { Patterns = ["*.zip", "*.cfmodpack", "*.7z"] },
+            new("所有文件") { Patterns = ["*.*"] }
+        };
+        var owner = GetMainWindow();
+        if (owner is null)
+            return PlatformDialogBridge is { } bridge
+                ? await bridge.PickFilePathAsync("选择 Modpack 整合包文件", types) : null;
+        return await PickFilePathAsync(owner, "选择 Modpack 整合包文件", types);
     }
 
     public async Task<bool> ShowNestedFolderFixDialogAsync(
@@ -683,9 +749,8 @@ public sealed class DialogService
     {
         var owner = GetMainWindow();
         if (owner == null)
-        {
-            return false;
-        }
+            return PlatformDialogBridge is { } bridge && await bridge.ShowConfirmAsync(title,
+                $"{message}\n来源：{sourceFolder}\n目标：{targetFolder}");
 
         var dialog = new NestedFolderFixDialog
         {
@@ -710,7 +775,9 @@ public sealed class DialogService
         var owner = GetMainWindow();
         if (owner == null)
         {
-            return ModpackFailureDialogAction.Close;
+            if (PlatformDialogBridge is not { } bridge) return ModpackFailureDialogAction.Close;
+            return await bridge.ShowConfirmAsync(title, $"{failureReason}\n日志：{logPath}\n是否重试？")
+                ? ModpackFailureDialogAction.Retry : ModpackFailureDialogAction.Close;
         }
 
         var dialog = new ModpackFailureDialog
@@ -736,6 +803,9 @@ public sealed class DialogService
         var owner = GetMainWindow();
         if (owner == null)
         {
+            if (PlatformDialogBridge is { } bridge &&
+                await bridge.ShowConfirmAsync(title, guideMessage + "\n" + downloadUrl + "\n是否打开浏览器？"))
+                bridge.OpenBrowser(downloadUrl);
             return;
         }
 
@@ -771,7 +841,21 @@ public sealed class DialogService
         var owner = GetMainWindow();
         if (owner == null)
         {
-            return null;
+            if (PlatformDialogBridge is not { } bridge) return null;
+            var choices = new (string DisplayName, string TargetPath)[]
+            {
+                ("经典", "avares://SVL.Avalonia/Assets/Icons/Vanilla.png"),
+                ("模组", "avares://SVL.Avalonia/Assets/Icons/Modded.png"),
+                ("祝尼魔", "avares://SVL.Avalonia/Assets/Icons/Junimo.png"),
+                ("绿色祝尼魔", "avares://SVL.Avalonia/Assets/Icons/Junimo2.png"),
+                ("上传 PNG", "__upload__")
+            };
+            var result = await bridge.ShowModInstallTargetDialogAsync(choices, title, null, null);
+            if (result.Action != ModInstallTargetDialogAction.Confirm) return null;
+            return result.SelectedPath == "__upload__"
+                ? await bridge.PickFilePathAsync("选择 PNG 图标",
+                    [new FilePickerFileType("PNG 图像") { Patterns = ["*.png"], MimeTypes = ["image/png"] }])
+                : result.SelectedPath;
         }
 
         var options = new List<IconPickerOption>
@@ -828,6 +912,8 @@ public sealed class DialogService
         var owner = GetMainWindow();
         if (owner == null)
         {
+            if (PlatformDialogBridge is { } bridge)
+                await bridge.ShowMessageAsync(title, "Android 的 SMAPI 运行宿主仍在开发，暂不能安装桌面版 SMAPI。");
             return null;
         }
 
@@ -868,6 +954,7 @@ public sealed class DialogService
         var owner = GetMainWindow();
         if (owner == null)
         {
+            if (PlatformDialogBridge is { } bridge) await bridge.ShowMessageAsync(title, helpText);
             return;
         }
 
@@ -900,6 +987,8 @@ public sealed class DialogService
         var owner = GetMainWindow();
         if (owner == null)
         {
+            if (PlatformDialogBridge is { } bridge)
+                await bridge.ShowMessageAsync(title, $"{modName}\n版本：{version}\n作者：{author}\n{description}\n{folderPath}");
             return;
         }
 
@@ -967,6 +1056,12 @@ public sealed class DialogService
         var owner = GetMainWindow();
         if (owner == null)
         {
+            if (PlatformDialogBridge is not { } bridge) return null;
+            var path = (await bridge.ShowInputAsync(title,
+                "请输入应用可直接访问的目录路径；系统授权的外部文件夹暂不能作为普通路径使用。", ""))?.Trim();
+            if (string.IsNullOrEmpty(path)) return null;
+            if (Path.IsPathFullyQualified(path) && Directory.Exists(path)) return path;
+            await bridge.ShowMessageAsync(title, "目录不存在或不可直接访问。");
             return null;
         }
 
@@ -978,11 +1073,9 @@ public sealed class DialogService
         IReadOnlyList<FilePickerFileType>? fileTypes = null)
     {
         var owner = GetMainWindow();
-        if (owner == null)
-        {
-            return null;
-        }
-
+        if (owner is null)
+            return PlatformDialogBridge is { } bridge
+                ? await bridge.PickFilePathAsync(title, fileTypes) : null;
         return await PickFilePathAsync(owner, title, fileTypes);
     }
 
@@ -993,12 +1086,17 @@ public sealed class DialogService
     {
         var owner = GetMainWindow();
         if (owner == null)
-        {
-            return null;
-        }
+            return PlatformDialogBridge is { } bridge
+                ? await bridge.PickSaveFilePathAsync(title, suggestedFileName, fileTypes) : null;
 
         return await PickSaveFilePathAsync(owner, title, suggestedFileName, fileTypes);
     }
+
+    /// <summary>Finalize an Android SAF destination after the caller has written its local staging file.</summary>
+    public Task<string> CompleteSaveFilePathAsync(string localPath) =>
+        PlatformDialogBridge is { } bridge
+            ? bridge.CompleteSaveFilePathAsync(localPath)
+            : Task.FromResult(localPath);
 
     private static Window CreateHostedDialogWindow(string title, Control content)
     {

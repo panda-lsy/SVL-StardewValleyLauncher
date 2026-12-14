@@ -11,6 +11,37 @@ public partial class SettingsPageView : UserControl
     {
         InitializeComponent();
         AttachedToVisualTree += (_, _) => EnsureSettingsDataContext();
+        if (OperatingSystem.IsAndroid())
+        {
+            SizeChanged += (_, _) => ApplyMobileSizing();
+            ApplyMobileSizing();
+        }
+    }
+
+    private void ApplyMobileSizing()
+    {
+        var compact = Bounds.Height > 0 && Bounds.Height < 300;
+        SettingsSidebarStack.Spacing = compact ? 2 : 6;
+        SettingsSidebarSubtitle.IsVisible = !compact;
+        SettingsNavFrame.Padding = new global::Avalonia.Thickness(compact ? 3 : 8);
+        SettingsNavStack.Spacing = compact ? 0 : 4;
+        foreach (var button in new[] { BasicTabAction, DownloadTabAction, PersonalizationTabAction, OtherTabAction, AboutTabAction })
+        {
+            button.Height = compact ? 28 : 36;
+            button.MinHeight = 0;
+            button.FontSize = compact ? 12 : 14;
+            button.Padding = new global::Avalonia.Thickness(compact ? 4 : 8, 1);
+            button.Margin = new global::Avalonia.Thickness(0, 0, 0, compact ? 1 : 4);
+        }
+        SettingsContentStack.Spacing = compact ? 5 : 8;
+        SettingsPathCard.IsVisible = !compact;
+        SettingsToolbarStatus.IsVisible = !compact;
+        foreach (var button in new[] { SaveSettingsAction, OpenSettingsAction, ResetSettingsAction })
+        {
+            button.MinWidth = compact ? 0 : button == SaveSettingsAction ? 100 : button == OpenSettingsAction ? 90 : 112;
+            button.FontSize = compact ? 12 : 14;
+            button.Padding = new global::Avalonia.Thickness(compact ? 6 : 12, 0);
+        }
     }
 
     private void EnsureSettingsDataContext()

@@ -5,12 +5,12 @@
              xmlns:controls="using:SVL.Avalonia.Controls"
              x:Class="SVL.Avalonia.Views.TaskStatusPageView"
              x:DataType="vm:TaskStatusPageViewModel">
-  <Grid ColumnDefinitions="320,*">
+  <controls:MobileAdaptiveGrid ColumnDefinitions="320,*">
     <!-- 左栏：多任务列表 -->
     <Border Grid.Column="0" Classes="panel">
       <Grid RowDefinitions="Auto,*">
         <!-- 列表标题 + 清空已完成 -->
-        <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,10">
+        <Grid x:Name="TaskListHeader" Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,10">
           <StackPanel Grid.Column="0" Spacing="2">
             <TextBlock Text="任务列表" Classes="sectionTitle" />
             <TextBlock FontSize="12" Opacity="0.7">
@@ -20,7 +20,7 @@
               <Run Text="{Binding FinishedTasksCount}" />
             </TextBlock>
           </StackPanel>
-          <Button Grid.Column="1" Content="清空已完成"
+          <Button x:Name="ClearCompletedButton" Grid.Column="1" Content="清空已完成"
                   Command="{Binding ClearCompletedCommand}"
                   IsEnabled="{Binding CanClearCompleted}"
                   Classes="settingsNav"
@@ -29,12 +29,12 @@
 
         <!-- 空状态 -->
         <Border Grid.Row="1" Classes="hintCard" IsVisible="{Binding IsEmptyState}">
-          <StackPanel Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Center">
-            <controls:ThemeIcon IconName="archive" Width="40" Height="40" Stretch="Uniform"
+          <StackPanel x:Name="TaskEmptyStack" Spacing="8" HorizontalAlignment="Center" VerticalAlignment="Center">
+            <controls:ThemeIcon x:Name="TaskEmptyIcon" IconName="archive" Width="40" Height="40" Stretch="Uniform"
                                 HorizontalAlignment="Center" Opacity="0.4" />
             <TextBlock Text="当前没有任务" FontWeight="SemiBold" HorizontalAlignment="Center" />
-            <TextBlock Text="去下载页发起任务后，这里会实时显示进度。" Opacity="0.72" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="240" />
-            <Button Content="前往下载" Command="{Binding GoToDownloadCommand}" HorizontalAlignment="Center" MinWidth="120" Height="34" Margin="0,8,0,0" />
+            <TextBlock x:Name="TaskEmptyHint" Text="去下载页发起任务后，这里会实时显示进度。" Opacity="0.72" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="240" />
+            <Button x:Name="GoDownloadButton" Content="前往下载" Command="{Binding GoToDownloadCommand}" HorizontalAlignment="Center" MinWidth="120" Height="34" Margin="0,8,0,0" />
           </StackPanel>
         </Border>
 
@@ -98,7 +98,7 @@
 
     <!-- 右栏：选中任务详情 + 操作栏 + 日志 -->
     <Border Grid.Column="1" Classes="panel" Margin="12,0,0,0">
-      <ScrollViewer IsVisible="{Binding ShowMainStateContent}">
+      <ScrollViewer>
         <StackPanel Spacing="12">
           <TextBlock Text="任务状态详情" Classes="heroTitle" />
 
@@ -292,7 +292,7 @@
           </Border>
 
           <!-- 建议操作 -->
-          <Border Classes="hintCard">
+          <Border Classes="hintCard" IsVisible="{Binding HasSelectedTask}">
             <StackPanel Spacing="8">
               <TextBlock Text="{Binding AdviceTitle}" Classes="hintTitle" />
               <ItemsControl ItemsSource="{Binding SuggestedActions}">
@@ -344,5 +344,5 @@
         </StackPanel>
       </ScrollViewer>
     </Border>
-  </Grid>
+  </controls:MobileAdaptiveGrid>
 </UserControl>

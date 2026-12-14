@@ -455,9 +455,14 @@ public sealed class AvaloniaUiSmokeTests
             var resources = Application.Current!.Resources;
             var window = new MainWindow();
             var windowResources = window.Resources;
-            var rootGrid = (Grid)window.Content!;
+            // 桌面 Window 与 Android SingleView 共享同一份 MainWindowContentView。
+            var sharedShell = (SVL.Avalonia.Views.MainWindowContentView)window.Content!;
+            var rootGrid = (Grid)sharedShell.Content!;
             var windowBackdrop = rootGrid.Children.OfType<Border>()
                 .Single(border => border.Name == "WindowBackdrop");
+            // 动态主题资源需要真实挂载到 Headless Window 才能从外层资源域继承。
+            window.Show();
+            window.UpdateLayout();
             var applyTransparency = typeof(MainWindow).GetMethod(
                 "ApplyWindowTransparency",
                 System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
@@ -474,6 +479,8 @@ public sealed class AvaloniaUiSmokeTests
 
                 ThemeService.SetBackgroundTransparencyPercent(0);
                 applyTransparency!.Invoke(window, [0]);
+                Assert.IsNotNull(windowBackdrop.Background,
+                    $"共享主界面的背景画刷未绑定；window={windowResources.ContainsKey("WindowBackgroundBrush")}，shell={sharedShell.Resources.ContainsKey("WindowBackgroundBrush")}，sameControl={ReferenceEquals(windowBackdrop, sharedShell.WindowBackdropControl)}");
                 Assert.AreEqual((byte)0xFF,
                     ((SolidColorBrush)windowResources["WindowBackgroundBrush"]!).Color.A,
                     "关闭透明效果时主窗口背景应回到不透明");
@@ -541,15 +548,18 @@ public sealed class AvaloniaUiSmokeTests
                     ((SolidColorBrush)windowResources["WindowBackgroundBrush"]!).Color.A,
                     "已打开窗口即使暂时报告透明级别 None，也必须保留主页面半透明画刷");
 
+                // Palette 当前位于 ResourceDictionary.MergedDictionaries，必须通过
+                // 资源提供者接口查找，不能只用顶层字典索引器读取。
+                Assert.IsTrue(resources.TryGetResource("CardBrush", null, out var globalCard));
                 Assert.AreEqual((byte)0xFF,
-                    ((SolidColorBrush)resources["CardBrush"]!).Color.A,
+                    ((ISolidColorBrush)globalCard!).Color.A,
                     "主窗口透明效果不得让 Debug/确认弹窗等其它窗口的卡片意外透明");
+                Assert.IsTrue(resources.TryGetResource("PanelBackgroundBrush", null, out var globalPanel));
                 Assert.AreEqual((byte)0xFF,
-                    ((SolidColorBrush)resources["PanelBackgroundBrush"]!).Color.A,
+                    ((ISolidColorBrush)globalPanel!).Color.A,
                     "主窗口透明效果不得改变其它窗口使用的全局面板画刷");
 
-                var shellGrid = (Grid)window.Content!;
-                var pageHost = shellGrid.Children.OfType<Grid>()
+                var pageHost = rootGrid.Children.OfType<Grid>()
                     .Single(grid => Grid.GetRow(grid) == 1);
                 var contentPanel = pageHost.Children.OfType<Border>()
                     .Single(border => border.Classes.Contains("panel"));
@@ -576,7 +586,8 @@ public sealed class AvaloniaUiSmokeTests
                 StringAssert.Contains(enabledDiagnostic.Text, $"actual={window.ActualTransparencyLevel}");
 
                 Assert.IsTrue(ThemeService.TrySetCustomPrimaryColor("#123456", out var themeError), themeError);
-                var themedHeader = (SolidColorBrush)resources["HeaderBackgroundBrush"]!;
+                Assert.IsTrue(resources.TryGetResource("HeaderBackgroundBrush", null, out var globalHeader));
+                var themedHeader = (SolidColorBrush)globalHeader!;
                 var windowHeader = (SolidColorBrush)windowResources["HeaderBackgroundBrush"]!;
                 Assert.AreEqual(themedHeader.Color.R, windowHeader.Color.R,
                     "主题强调色变化后，主窗口局部标题栏画刷应同步主题颜色");

@@ -72,6 +72,7 @@ public partial class SettingsPageViewModel : ObservableObject
     private string _openDebugConsoleText = "打开调试窗口";
 
     public event Action? DebugConsoleRequested;
+    public bool ShowDesktopDebugConsole => PlatformInstalledGames.Current is null;
 
     [RelayCommand]
     private void OpenDebugConsole()
@@ -747,7 +748,9 @@ public partial class SettingsPageViewModel : ObservableObject
         ShowNotificationsLabelText = _localizationService.Get("Settings.Other.ShowNotifications");
         ShowModTypeFilterNoticeLabelText = _localizationService.Get("Settings.Other.TypeFilterNotice");
         DebugModeLabelText = _localizationService.Get("Settings.Other.DebugMode");
-        DebugModeDescriptionText = _localizationService.Get("Settings.Other.DebugMode.Description");
+        DebugModeDescriptionText = ShowDesktopDebugConsole
+            ? _localizationService.Get("Settings.Other.DebugMode.Description")
+            : "启动 Steam 电脑版时，在加载动画下方显示启动日志。键位页的调试启动始终显示日志。";
         OpenDebugConsoleText = _localizationService.Get("Settings.Other.DebugMode.Open");
         MinimizeOnStartupLabelText = _localizationService.Get("Settings.Other.MinimizeOnStartup");
         MinimizeOnCloseLabelText = _localizationService.Get("Settings.Other.MinimizeOnClose");

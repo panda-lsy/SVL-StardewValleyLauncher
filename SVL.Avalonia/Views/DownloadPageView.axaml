@@ -10,52 +10,52 @@
              x:Class="SVL.Avalonia.Views.DownloadPageView"
              x:Name="Root"
              x:DataType="vm:DownloadPageViewModel">
-  <Grid ColumnDefinitions="280,*">
+  <controls:MobileAdaptiveGrid ColumnDefinitions="280,*">
     <Border Grid.Column="0" Classes="panel">
       <ScrollViewer Classes="downloadSidebar">
-        <StackPanel Spacing="8">
+        <StackPanel x:Name="DownloadSidebarItems" Spacing="8">
         <TextBlock Text="{Binding DownloadCategoryTitleText}" Classes="sectionTitle" />
-        <Button Classes="downloadCategory" Command="{Binding SelectCategoryCommand}" CommandParameter="{x:Static model:DownloadCategory.Game}">
+        <Button x:Name="GameCategoryAction" Classes="downloadCategory" Command="{Binding SelectCategoryCommand}" CommandParameter="{x:Static model:DownloadCategory.Game}">
           <Grid ColumnDefinitions="4,Auto,*">
             <Border Grid.ColumnSpan="3" Background="{DynamicResource CategorySelectedBg}" CornerRadius="6" IsVisible="{Binding IsGameCategory}" />
             <Border Grid.Column="0" Background="{DynamicResource CategoryIndicator}" CornerRadius="2" IsVisible="{Binding IsGameCategory}" />
             <controls:ThemeIcon Grid.Column="1" IconName="retro-pc" Width="18" Height="18" Stretch="Uniform" VerticalAlignment="Center" Margin="8,0,0,0" />
             <StackPanel Grid.Column="2" Spacing="1" Margin="8,0,0,0">
               <TextBlock Text="游戏本体" FontWeight="SemiBold" />
-              <TextBlock Text="SteamCMD 登录下载" FontSize="11" Opacity="0.72" />
+              <TextBlock x:Name="GameCategorySubtitle" Text="{Binding GameDownloadMethodText}" FontSize="11" Opacity="0.72" />
             </StackPanel>
           </Grid>
         </Button>
-        <Button Classes="downloadCategory" Command="{Binding SelectCategoryCommand}" CommandParameter="{x:Static model:DownloadCategory.Smapi}">
+        <Button x:Name="SmapiCategoryAction" Classes="downloadCategory" Command="{Binding SelectCategoryCommand}" CommandParameter="{x:Static model:DownloadCategory.Smapi}">
           <Grid ColumnDefinitions="4,Auto,*">
             <Border Grid.ColumnSpan="3" Background="{DynamicResource CategorySelectedBg}" CornerRadius="6" IsVisible="{Binding IsSmapiCategory}" />
             <Border Grid.Column="0" Background="{DynamicResource CategoryIndicator}" CornerRadius="2" IsVisible="{Binding IsSmapiCategory}" />
             <controls:ThemeIcon Grid.Column="1" IconName="pencil-ruler" Width="18" Height="18" Stretch="Uniform" VerticalAlignment="Center" Margin="8,0,0,0" />
             <StackPanel Grid.Column="2" Spacing="1" Margin="8,0,0,0">
               <TextBlock Text="{Binding CategorySmapiText}" FontWeight="SemiBold" />
-              <TextBlock Text="{Binding CategorySmapiSubText}" FontSize="11" Opacity="0.72" />
+              <TextBlock x:Name="SmapiCategorySubtitle" Text="{Binding CategorySmapiSubText}" FontSize="11" Opacity="0.72" />
             </StackPanel>
           </Grid>
         </Button>
-        <Button Classes="downloadCategory" Command="{Binding SelectCategoryCommand}" CommandParameter="{x:Static model:DownloadCategory.Mods}">
+        <Button x:Name="ModsCategoryAction" Classes="downloadCategory" Command="{Binding SelectCategoryCommand}" CommandParameter="{x:Static model:DownloadCategory.Mods}">
           <Grid ColumnDefinitions="4,Auto,*">
             <Border Grid.ColumnSpan="3" Background="{DynamicResource CategorySelectedBg}" CornerRadius="6" IsVisible="{Binding IsModsCategory}" />
             <Border Grid.Column="0" Background="{DynamicResource CategoryIndicator}" CornerRadius="2" IsVisible="{Binding IsModsCategory}" />
             <controls:ThemeIcon Grid.Column="1" IconName="notebook" Width="18" Height="18" Stretch="Uniform" VerticalAlignment="Center" Margin="8,0,0,0" />
             <StackPanel Grid.Column="2" Spacing="1" Margin="8,0,0,0">
               <TextBlock Text="{Binding CategoryModsText}" FontWeight="SemiBold" />
-              <TextBlock Text="{Binding CategoryModsSubText}" FontSize="11" Opacity="0.72" />
+              <TextBlock x:Name="ModsCategorySubtitle" Text="{Binding CategoryModsSubText}" FontSize="11" Opacity="0.72" />
             </StackPanel>
           </Grid>
         </Button>
-        <Button Classes="downloadCategory" Command="{Binding SelectCategoryCommand}" CommandParameter="{x:Static model:DownloadCategory.Modpacks}">
+        <Button x:Name="ModpacksCategoryAction" Classes="downloadCategory" Command="{Binding SelectCategoryCommand}" CommandParameter="{x:Static model:DownloadCategory.Modpacks}">
           <Grid ColumnDefinitions="4,Auto,*">
             <Border Grid.ColumnSpan="3" Background="{DynamicResource CategorySelectedBg}" CornerRadius="6" IsVisible="{Binding IsModpacksCategory}" />
             <Border Grid.Column="0" Background="{DynamicResource CategoryIndicator}" CornerRadius="2" IsVisible="{Binding IsModpacksCategory}" />
             <controls:ThemeIcon Grid.Column="1" IconName="archive" Width="18" Height="18" Stretch="Uniform" VerticalAlignment="Center" Margin="8,0,0,0" />
             <StackPanel Grid.Column="2" Spacing="1" Margin="8,0,0,0">
               <TextBlock Text="{Binding CategoryModpacksText}" FontWeight="SemiBold" />
-              <TextBlock Text="{Binding CategoryModpacksSubText}" FontSize="11" Opacity="0.72" />
+              <TextBlock x:Name="ModpacksCategorySubtitle" Text="{Binding CategoryModpacksSubText}" FontSize="11" Opacity="0.72" />
             </StackPanel>
           </Grid>
         </Button>
@@ -167,42 +167,63 @@
     <Border Grid.Column="1" Classes="panel" Margin="12,0,0,0">
       <Grid RowDefinitions="Auto,Auto,*">
 
-        <Border Grid.Row="0" Classes="hintCard" Margin="0,0,0,12" IsVisible="{Binding IsSmapiCategory}">
+        <Border Grid.Row="0" Classes="hintCard" Margin="0,0,0,12" IsVisible="{Binding ShowDesktopSmapiCatalog}">
           <StackPanel Spacing="8">
-            <Grid ColumnDefinitions="*,Auto" VerticalAlignment="Center">
-              <TextBlock Grid.Column="0" Text="{Binding SmapiSearchTitleText}" Classes="hintTitle" VerticalAlignment="Center" />
-              <TextBlock Grid.Column="1" VerticalAlignment="Center" Margin="10,0,0,0">
+            <Grid ColumnDefinitions="Auto,*" VerticalAlignment="Center">
+              <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="4">
+                <TextBlock Text="{Binding SmapiSearchTitleText}" Classes="hintTitle" VerticalAlignment="Center" />
+                <Button Command="{Binding ToggleGamePathWarningCommand}" IsVisible="{Binding DisplayGamePathWarning}" Padding="4" MinWidth="0" MinHeight="0" ToolTip.Tip="游戏目录提示" AutomationProperties.Name="游戏目录提示">
+                  <StackPanel Orientation="Horizontal" Spacing="3"><controls:ThemeIcon IconName="exclamation-triangle" Width="16" Height="16" /><TextBlock Text="目录" FontSize="11" VerticalAlignment="Center" /></StackPanel>
+                </Button>
+              </StackPanel>
+              <TextBlock Grid.Column="1" VerticalAlignment="Center" Margin="10,0,0,0" TextTrimming="CharacterEllipsis">
                 <Run Text="{Binding StatusPrefixText}" />
                 <Run Text="{Binding Status}" />
               </TextBlock>
             </Grid>
-            <Grid ColumnDefinitions="*,Auto">
+            <Grid ColumnDefinitions="*,Auto,Auto">
               <TextBox Grid.Column="0" Text="{Binding SmapiSearchText}" Watermark="{Binding SmapiSearchWatermarkText}" Margin="0,0,8,0" />
-              <Button Grid.Column="1" Content="{Binding SearchButtonText}" Command="{Binding SearchSmapiCommand}" Cursor="{DynamicResource Svl.Cursor.Search}" />
+              <ComboBox Grid.Column="1" ItemsSource="{Binding SmapiSources}" SelectedItem="{Binding SelectedSmapiSource}" Width="110" Margin="0,0,8,0" />
+              <Button Grid.Column="2" Content="{Binding SearchButtonText}" Command="{Binding SearchSmapiCommand}" Cursor="{DynamicResource Svl.Cursor.Search}" />
             </Grid>
-            <ComboBox ItemsSource="{Binding SmapiSources}" SelectedItem="{Binding SelectedSmapiSource}" />
           </StackPanel>
         </Border>
 
         <Border Grid.Row="0" Classes="hintCard" Margin="0,0,0,12" IsVisible="{Binding IsModsCategory}">
           <StackPanel Spacing="8">
-            <TextBlock Text="{Binding ModSearchTitleText}" Classes="hintTitle" />
-            <Grid ColumnDefinitions="*,Auto">
+            <StackPanel Orientation="Horizontal" Spacing="4">
+              <TextBlock Text="{Binding ModSearchTitleText}" Classes="hintTitle" VerticalAlignment="Center" />
+              <Button Command="{Binding ToggleGamePathWarningCommand}" IsVisible="{Binding DisplayGamePathWarning}" Padding="4" MinWidth="0" MinHeight="0" ToolTip.Tip="游戏目录提示" AutomationProperties.Name="游戏目录提示">
+                <StackPanel Orientation="Horizontal" Spacing="3"><controls:ThemeIcon IconName="exclamation-triangle" Width="16" Height="16" /><TextBlock Text="目录" FontSize="11" VerticalAlignment="Center" /></StackPanel>
+              </Button>
+              <Button Command="{Binding ToggleNexusWarningCommand}" IsVisible="{Binding HasNexusAuthExpiredNotice}" Padding="4" MinWidth="0" MinHeight="0" ToolTip.Tip="Nexus 登录提示" AutomationProperties.Name="Nexus 登录提示">
+                <StackPanel Orientation="Horizontal" Spacing="3"><controls:ThemeIcon IconName="exclamation-triangle" Width="16" Height="16" /><TextBlock Text="Nexus" FontSize="11" VerticalAlignment="Center" /></StackPanel>
+              </Button>
+            </StackPanel>
+            <Grid ColumnDefinitions="*,Auto,Auto">
               <TextBox Grid.Column="0" Text="{Binding ModSearchText}" Watermark="{Binding ModSearchWatermarkText}" Margin="0,0,8,0" />
-              <Button Grid.Column="1" Content="{Binding SearchButtonText}" Command="{Binding SearchModsCommand}" Cursor="{DynamicResource Svl.Cursor.Search}" />
+              <Button Grid.Column="1" Content="{Binding SearchButtonText}" Command="{Binding SearchModsCommand}" Cursor="{DynamicResource Svl.Cursor.Search}" Margin="0,0,8,0" />
+              <Button Grid.Column="2" Content="{Binding ModFiltersToggleText}" Command="{Binding ToggleModFiltersCommand}" />
             </Grid>
-            <!-- 来源/版本/类型 + 重置：左标题右下拉框单行 -->
-            <Grid ColumnDefinitions="Auto,*,Auto,*,Auto,*,Auto" Margin="0,2,0,0">
-              <TextBlock Grid.Column="0" Text="来源" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,0" />
-              <ComboBox Grid.Column="1" ItemsSource="{Binding ModSources}" SelectedItem="{Binding SelectedModSource}" Margin="0,0,12,0" ToolTip.Tip="来源筛选：全部/NexusMods/Curseforge" />
-              <TextBlock Grid.Column="2" Text="版本" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,0" />
-              <ComboBox Grid.Column="3" ItemsSource="{Binding ModGameVersions}" SelectedItem="{Binding SelectedModGameVersion}" Margin="0,0,12,0" ToolTip.Tip="游戏版本筛选：按兼容版本过滤" />
-              <TextBlock Grid.Column="4" Text="类型" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,0" />
-              <ComboBox Grid.Column="5" ItemsSource="{Binding ModTypes}" SelectedItem="{Binding SelectedModType}" Margin="0,0,12,0" ToolTip.Tip="类型筛选：按功能类别过滤" />
-              <Button Grid.Column="6" Content="重置" Command="{Binding ResetModFiltersCommand}" HorizontalAlignment="Right" MinWidth="60" Padding="12,4" />
-            </Grid>
+            <StackPanel Spacing="4" IsVisible="{Binding IsModFiltersExpanded}">
+            <WrapPanel Margin="0,2,0,0">
+              <StackPanel Orientation="Horizontal" Margin="0,0,8,4">
+                <TextBlock Text="来源" FontSize="12" VerticalAlignment="Center" Margin="0,0,4,0" />
+                <ComboBox Width="110" ItemsSource="{Binding ModSources}" SelectedItem="{Binding SelectedModSource}" />
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,8,4">
+                <TextBlock Text="版本" FontSize="12" VerticalAlignment="Center" Margin="0,0,4,0" />
+                <ComboBox Width="110" ItemsSource="{Binding ModGameVersions}" SelectedItem="{Binding SelectedModGameVersion}" />
+              </StackPanel>
+              <StackPanel Orientation="Horizontal" Margin="0,0,8,4">
+                <TextBlock Text="类型" FontSize="12" VerticalAlignment="Center" Margin="0,0,4,0" />
+                <ComboBox Width="110" ItemsSource="{Binding ModTypes}" SelectedItem="{Binding SelectedModType}" />
+              </StackPanel>
+              <Button Content="重置" Command="{Binding ResetModFiltersCommand}" Padding="12,4" Margin="0,0,0,4" />
+            </WrapPanel>
             <TextBlock Text="{Binding SelectedModSourceDescription}" Opacity="0.72" FontSize="11" />
-            <Border IsVisible="{Binding HasNexusAuthExpiredNotice}"
+            </StackPanel>
+            <Border IsVisible="{Binding DisplayExpandedNexusWarning}"
                     Background="{DynamicResource WarningBg}"
                     BorderBrush="{DynamicResource WarningBorder}"
                     BorderThickness="1"
@@ -234,7 +255,12 @@
 
         <Border Grid.Row="0" Classes="hintCard" Margin="0,0,0,12" IsVisible="{Binding IsModpacksCategory}">
           <StackPanel Spacing="8">
-            <TextBlock Text="搜索 Modpack" Classes="hintTitle" />
+            <StackPanel Orientation="Horizontal" Spacing="4">
+              <TextBlock Text="搜索 Modpack" Classes="hintTitle" VerticalAlignment="Center" />
+              <Button Command="{Binding ToggleGamePathWarningCommand}" IsVisible="{Binding DisplayGamePathWarning}" Padding="4" MinWidth="0" MinHeight="0" ToolTip.Tip="游戏目录提示" AutomationProperties.Name="游戏目录提示">
+                <StackPanel Orientation="Horizontal" Spacing="3"><controls:ThemeIcon IconName="exclamation-triangle" Width="16" Height="16" /><TextBlock Text="目录" FontSize="11" VerticalAlignment="Center" /></StackPanel>
+              </Button>
+            </StackPanel>
             <Grid ColumnDefinitions="*,Auto,Auto">
               <TextBox Grid.Column="0" Text="{Binding ModpackSearchText}" Watermark="输入 Modpack 关键词" Margin="0,0,8,0" />
               <ComboBox Grid.Column="1" ItemsSource="{Binding ModpackSources}" SelectedItem="{Binding SelectedModpackSource}" Width="120" Margin="0,0,8,0" />
@@ -243,7 +269,7 @@
           </StackPanel>
         </Border>
 
-        <Border Grid.Row="1" Classes="hintCard" Margin="0,0,0,12" IsVisible="{Binding ShowGamePathWarning}">
+        <Border Grid.Row="1" Classes="hintCard" Margin="0,0,0,12" IsVisible="{Binding DisplayExpandedGamePathWarning}">
           <Grid ColumnDefinitions="*,Auto" Margin="0">
             <StackPanel Grid.Column="0" Spacing="4">
               <TextBlock Text="{Binding GamePathWarningTitleText}" Classes="hintTitle" />
@@ -257,155 +283,227 @@
           </Grid>
         </Border>
 
-        <ScrollViewer Grid.Row="2">
+        <ScrollViewer x:Name="DownloadBodyScroll" Grid.Row="2">
           <StackPanel Spacing="12">
-            <!-- 游戏本体下载（SteamCMD） -->
             <Border Classes="hintCard" IsVisible="{Binding IsGameCategory}">
-              <StackPanel Spacing="8">
-                <TextBlock Text="游戏本体下载（SteamCMD）" Classes="hintTitle" />
-                <TextBlock Text="线性流程：安装 SteamCMD → 登录 Steam 账号 → 选择版本下载。账号需已拥有该游戏。版本通过 SteamCMD 自动获取，也可输入自定义 Manifest ID。" Opacity="0.72" TextWrapping="Wrap" />
+              <StackPanel Spacing="12">
+                <TextBlock Text="Steam 游戏本体下载安装" Classes="hintTitle" />
 
-                <!-- 步骤指示器 -->
-                <Grid ColumnDefinitions="*,*,*" Margin="0,4,0,0">
-                  <StackPanel Grid.Column="0" Spacing="2" HorizontalAlignment="Center">
-                    <Border Width="24" Height="24" CornerRadius="12"
-                            Background="{DynamicResource CategoryIndicator}" IsVisible="{Binding IsSteamCmdStepInstall}">
-                      <TextBlock Text="1" Foreground="White" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Border>
-                    <Border Width="24" Height="24" CornerRadius="12" Background="{DynamicResource IconBg}" IsVisible="{Binding !IsSteamCmdStepInstall}">
-                      <TextBlock Text="1" Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Border>
-                    <TextBlock Text="安装" FontSize="11" HorizontalAlignment="Center" Foreground="{DynamicResource DefaultTextForeground}" />
-                  </StackPanel>
-                  <StackPanel Grid.Column="1" Spacing="2" HorizontalAlignment="Center">
-                    <Border Width="24" Height="24" CornerRadius="12"
-                            Background="{DynamicResource IconBg}" IsVisible="{Binding !IsSteamCmdStepLogin}">
-                      <TextBlock Text="2" Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Border>
-                    <Border Width="24" Height="24" CornerRadius="12"
-                            Background="{DynamicResource CategoryIndicator}" IsVisible="{Binding IsSteamCmdStepLogin}">
-                      <TextBlock Text="2" Foreground="White" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Border>
-                    <TextBlock Text="登录" FontSize="11" HorizontalAlignment="Center" Foreground="{DynamicResource DefaultTextForeground}" />
-                  </StackPanel>
-                  <StackPanel Grid.Column="2" Spacing="2" HorizontalAlignment="Center">
-                    <Border Width="24" Height="24" CornerRadius="12"
-                            Background="{DynamicResource IconBg}" IsVisible="{Binding !IsSteamCmdStepDownload}">
-                      <TextBlock Text="3" Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Border>
-                    <Border Width="24" Height="24" CornerRadius="12"
-                            Background="{DynamicResource CategoryIndicator}" IsVisible="{Binding IsSteamCmdStepDownload}">
-                      <TextBlock Text="3" Foreground="White" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Border>
-                    <TextBlock Text="版本下载" FontSize="11" HorizontalAlignment="Center" Foreground="{DynamicResource DefaultTextForeground}" />
-                  </StackPanel>
-                </Grid>
+                <StackPanel Spacing="10" IsVisible="{Binding IsSteamMobileSupported}">
+                  <StackPanel Spacing="8" IsVisible="{Binding !SteamMobileLoggedIn}">
+                    <TextBlock Text="登录  ›  版本下载" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" />
+                    <TextBox Text="{Binding SteamMobileUsername}" Watermark="Steam 登录账号" GotFocus="OnSteamMobileInputFocused" LostFocus="OnSteamMobileInputUnfocused"
+                             AutomationProperties.Name="Steam 登录账号" IsEnabled="{Binding !SteamMobileBusy}" />
+                    <controls:SteamSecretTextBox Text="{Binding SteamMobilePassword}" Watermark="Steam 密码" GotFocus="OnSteamMobileInputFocused" LostFocus="OnSteamMobileInputUnfocused"
+                                                 AutomationProperties.Name="Steam 密码" AutomationProperties.AutomationId="SteamMobilePassword"
+                                                 IsEnabled="{Binding !SteamMobileBusy}" />
+                    <StackPanel Spacing="4" IsVisible="{Binding SteamMobileGuardCodePending}">
+                      <TextBlock Text="{Binding SteamMobileGuardPrompt}" TextWrapping="Wrap" />
+                      <Grid ColumnDefinitions="*,Auto">
+                        <controls:SteamSecretTextBox Text="{Binding SteamMobileGuardCode}" Watermark="Steam Guard 验证码" GotFocus="OnSteamMobileInputFocused" LostFocus="OnSteamMobileInputUnfocused" MaxLength="16"
+                                                     AutomationProperties.Name="Steam Guard 验证码" AutomationProperties.AutomationId="SteamMobileGuardCode"
+                                                     Margin="0,0,8,0" />
+                        <Button Grid.Column="1" Content="验证" Classes="accent" Command="{Binding SubmitSteamMobileGuardCodeCommand}"
+                                IsEnabled="{Binding CanSubmitSteamMobileGuardCode}" />
+                      </Grid>
+                    </StackPanel>
+                    <WrapPanel>
+                      <Button Content="登录并在 Steam App 确认" Classes="accent" Command="{Binding LoginSteamMobileCredentialsCommand}"
+                              CommandParameter="app" IsEnabled="{Binding !SteamMobileBusy}" Margin="0,0,8,8" />
+                      <Button Content="登录并输入验证码" Command="{Binding LoginSteamMobileCredentialsCommand}"
+                              CommandParameter="code" IsEnabled="{Binding !SteamMobileBusy}" Margin="0,0,8,8" />
+                      <Button Content="Steam Guard 扫码登录" Command="{Binding LoginSteamMobileCommand}"
+                              IsEnabled="{Binding !SteamMobileBusy}" Margin="0,0,8,8" />
+                    </WrapPanel>
+                    <WrapPanel>
+                      <Button Content="打开 Steam App" Command="{Binding OpenSteamMobileAppCommand}" Margin="0,0,8,6" />
+                      <Button Content="恢复登录" Command="{Binding ReconnectSteamMobileCommand}"
+                              IsEnabled="{Binding !SteamMobileBusy}" Margin="0,0,8,6" />
+                      <Button Content="取消登录" Command="{Binding CancelSteamMobileOperationCommand}"
+                              IsEnabled="{Binding SteamMobileBusy}" Margin="0,0,8,6" />
+                    </WrapPanel>
+                    <TextBlock Text="{Binding SteamMobileStatus}" TextWrapping="Wrap" />
+                    <Image Source="{Binding SteamMobileQrImage}" IsVisible="{Binding HasSteamMobileQrImage}"
+                           Width="190" Height="190" Stretch="Uniform" HorizontalAlignment="Left" />
 
-                <!-- 第 1 页：安装 -->
-                <StackPanel Spacing="6" IsVisible="{Binding IsSteamCmdStepInstall}">
-                  <TextBlock Text="安装 SteamCMD" FontWeight="SemiBold" Margin="0,4,0,0" />
-                  <TextBlock Text="首次使用需下载并解压 SteamCMD 命令行客户端（约 2MB），用于登录与下载游戏文件。" Opacity="0.72" TextWrapping="Wrap" />
-                  <Grid ColumnDefinitions="Auto,Auto,*,Auto" Margin="0,4,0,0">
-                    <TextBlock Grid.Column="0" Text="SteamCMD 状态：" VerticalAlignment="Center" />
-                    <TextBlock Grid.Column="1" Text="{Binding SteamCmdStatusText}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0" />
-                    <TextBlock Grid.Column="2" Text="{Binding Status}" Opacity="0.7" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                    <Button Grid.Column="3" Content="下载 SteamCMD" Command="{Binding EnsureSteamCmdCommand}"
-                            IsEnabled="{Binding !IsSteamCmdBusy}" MinWidth="110" Margin="8,0,0,0" />
-                  </Grid>
-                </StackPanel>
+                  </StackPanel>
 
-                <!-- 第 2 页：登录 -->
-                <StackPanel Spacing="6" IsVisible="{Binding IsSteamCmdStepLogin}">
-                  <TextBlock Text="Steam 账号登录" FontWeight="SemiBold" Margin="0,4,0,0" />
-                  <Grid ColumnDefinitions="*,*">
-                    <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,8,0">
-                      <TextBlock Text="账号" FontSize="12" />
-                      <TextBox Text="{Binding SteamUsername}" Watermark="Steam 登录账号" />
+                  <StackPanel Spacing="8" IsVisible="{Binding SteamMobileLoggedIn}">
+                    <TextBlock Text="登录  ›  版本下载与安装" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" />
+                    <TextBlock Text="Steam 版本" FontSize="12" />
+                    <Grid ColumnDefinitions="*,Auto">
+                      <ComboBox ItemsSource="{Binding SteamMobileVersions}" SelectedItem="{Binding SelectedSteamMobileVersion}"
+                                AutomationProperties.Name="Steam 版本" PlaceholderText="等待获取版本" HorizontalAlignment="Stretch"
+                                IsEnabled="{Binding !SteamMobileBusy}" Margin="0,0,8,0" />
+                      <Button Grid.Column="1" Content="刷新版本" Command="{Binding RefreshSteamMobileVersionsCommand}"
+                              IsEnabled="{Binding !SteamMobileBusy}" />
+                    </Grid>
+                    <TextBlock Text="保存目录" FontSize="12" />
+                    <TextBlock Text="{Binding SteamMobileInstallPath}" TextWrapping="Wrap" AutomationProperties.Name="保存目录" />
+                    <WrapPanel>
+                      <Button Content="选择目录…" Command="{Binding BrowseSteamMobileInstallFolderCommand}"
+                              IsEnabled="{Binding !SteamMobileBusy}" Margin="0,0,8,6" />
+                      <Button Content="恢复默认目录" Command="{Binding ResetSteamMobileInstallFolderCommand}"
+                              IsVisible="{Binding HasSteamMobileExternalFolder}" IsEnabled="{Binding !SteamMobileBusy}" Margin="0,0,8,6" />
+                    </WrapPanel>
+                    <StackPanel Spacing="4" IsVisible="{Binding HasSteamMobileExternalFolder}">
+                      <TextBlock Text="安装时会另存一份到所选目录。SVL 的安装副本和断点仍占用应用存储。"
+                                 TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11" />
+                      <TextBlock Text="{Binding SteamMobilePrivateInstallPath}" TextWrapping="Wrap" FontSize="11" />
                     </StackPanel>
-                    <StackPanel Grid.Column="1" Spacing="4">
-                      <TextBlock Text="密码" FontSize="12" />
-                      <TextBox Text="{Binding SteamPassword}" PasswordChar="*" Watermark="Steam 密码" />
-                    </StackPanel>
-                  </Grid>
-                  <Grid ColumnDefinitions="*,Auto">
-                    <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,8,0">
-                      <TextBlock Text="Steam Guard 验证码（如需要）" FontSize="12" />
-                      <TextBox Text="{Binding SteamGuardCode}" Watermark="邮箱验证码 / 手机令牌" />
-                    </StackPanel>
-                    <Button Grid.Column="1" Content="登录" Command="{Binding SteamCmdLoginCommand}"
-                            IsEnabled="{Binding !IsSteamCmdBusy}" VerticalAlignment="Bottom" MinWidth="90" />
-                  </Grid>
-                  <Border Background="{DynamicResource WarningBg}" CornerRadius="6" Padding="8" Margin="0,2,0,0">
-                    <StackPanel Spacing="3">
-                      <TextBlock Text="关于 Steam Guard 登录" FontWeight="SemiBold" FontSize="12" />
-                      <TextBlock Text="若账号开启手机令牌：点击登录后请打开 Steam 手机 APP 批准本次登录，或通过 APP 获取 Steam Guard 验证码填入上方，直接登录。" FontSize="11" Opacity="0.85" TextWrapping="Wrap" />
-                      <TextBlock Text="若等待超时（约 180 秒）登录失败，请重试。" FontSize="11" Opacity="0.85" TextWrapping="Wrap" />
-                      <TextBlock Text="登录信息不会被存储。" FontSize="11" Opacity="0.85" TextWrapping="Wrap" />
+                    <WrapPanel>
+                      <Button Content="安装 / 继续" Classes="accent" Command="{Binding DownloadSteamMobileCommand}"
+                              IsEnabled="{Binding CanInstallSteamMobileGame}" Margin="0,0,8,6" />
+                      <Button Content="暂停下载" Command="{Binding CancelSteamMobileOperationCommand}"
+                              IsVisible="{Binding SteamMobileDownloading}" Margin="0,0,8,6" />
+                      <Button Content="取消读取版本" Command="{Binding CancelSteamMobileOperationCommand}"
+                              IsVisible="{Binding !SteamMobileDownloading}" IsEnabled="{Binding SteamMobileBusy}" Margin="0,0,8,6" />
+                      <Button Content="退出登录" Command="{Binding LogoutSteamMobileCommand}"
+                              IsEnabled="{Binding !SteamMobileBusy}" Margin="0,0,8,6" />
+                    </WrapPanel>
+                    <ProgressBar Minimum="0" Maximum="100" Value="{Binding SteamMobileDownloadProgress}" Height="8" />
+                    <TextBlock Text="{Binding SteamMobileDownloadSummary}" TextWrapping="Wrap" FontSize="12" />
+                    <TextBlock Text="{Binding SteamMobileStatus}" TextWrapping="Wrap" />
+                    <TextBlock Text="安装的是 Windows 版游戏文件。Android 上运行此版本仍需通过 SVL 运行宿主的兼容性验收。"
+                               TextWrapping="Wrap" FontSize="11" Opacity="0.75" />
+                  </StackPanel>
+                  <Button Content="{Binding SteamMobileDiagnosticButtonText}" Command="{Binding ToggleSteamMobileDiagnosticCommand}"
+                          HorizontalAlignment="Left" />
+                  <Border IsVisible="{Binding SteamMobileDiagnosticExpanded}" Classes="hintCard" Padding="10"
+                          Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}">
+                    <StackPanel Spacing="6">
+                      <Button Content="检测 Steam 网络/VPN" Command="{Binding CheckSteamMobileNetworkCommand}"
+                              IsEnabled="{Binding !SteamMobileNetworkChecking}" HorizontalAlignment="Left" />
+                      <TextBlock Text="{Binding SteamMobileNetworkStatus}" Foreground="{DynamicResource TextPrimaryBrush}"
+                                 TextWrapping="Wrap" FontSize="12" />
                     </StackPanel>
                   </Border>
                 </StackPanel>
 
-                <!-- 第 3 页：版本下载 -->
-                <StackPanel Spacing="6" IsVisible="{Binding IsSteamCmdStepDownload}">
-                  <TextBlock Text="选择游戏版本并下载" FontWeight="SemiBold" Margin="0,4,0,0" />
-                  <TextBlock Text="版本通过 SteamCMD 自动获取（当前分支/历史分支）；也可输入自定义 Manifest ID。" Opacity="0.72" TextWrapping="Wrap" />
-                  <Grid ColumnDefinitions="*,*">
-                    <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,8,0">
-                      <TextBlock Text="SteamCMD 自动获取的版本" FontSize="12" />
-                      <ComboBox ItemsSource="{Binding GameVersionOptions}" SelectedItem="{Binding SelectedGameVersion}" />
-                      <TextBlock Text="{Binding SelectedGameVersionDescription}" FontSize="11" Opacity="0.75" TextWrapping="Wrap"
-                                 IsVisible="{Binding HasSelectedGameVersionDescription}" />
+                <StackPanel Spacing="10" IsVisible="{Binding IsSteamCmdSupported}">
+                  <StackPanel Spacing="8" IsVisible="{Binding IsSteamCmdStepLogin}">
+                    <TextBlock Text="登录  ›  版本下载" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" />
+                    <Grid ColumnDefinitions="*,*" IsEnabled="{Binding !IsSteamCmdBusy}">
+                      <StackPanel Spacing="4" Margin="0,0,8,0">
+                        <TextBlock Text="账号" FontSize="12" />
+                        <TextBox Text="{Binding SteamUsername}" Watermark="Steam 登录账号" AutomationProperties.Name="Steam 登录账号" />
+                      </StackPanel>
+                      <StackPanel Grid.Column="1" Spacing="4">
+                        <TextBlock Text="密码" FontSize="12" />
+                        <controls:SteamSecretTextBox Text="{Binding SteamPassword}" Watermark="Steam 密码" AutomationProperties.Name="Steam 密码" />
+                      </StackPanel>
+                    </Grid>
+                    <WrapPanel>
+                      <Button Content="登录" Command="{Binding SteamCmdLoginCommand}" Classes="accent"
+                              IsEnabled="{Binding CanSteamCmdLogin}" MinWidth="90" Margin="0,0,8,6" />
+                      <Button Content="取消登录" Command="{Binding CancelSteamCmdLoginCommand}"
+                              IsVisible="{Binding CanCancelSteamCmdLogin}" Margin="0,0,8,6" />
+                    </WrapPanel>
+                    <StackPanel Spacing="4" IsVisible="{Binding IsSteamCmdGuardCodePending}">
+                      <TextBlock Text="Steam Guard 验证码" FontSize="12" />
+                      <Grid ColumnDefinitions="*,Auto">
+                        <controls:SteamSecretTextBox Text="{Binding SteamGuardCode}" Watermark="手机或邮箱验证码" MaxLength="16"
+                                                     AutomationProperties.Name="Steam Guard 验证码" Margin="0,0,8,0" />
+                        <Button Grid.Column="1" Content="验证" Command="{Binding SubmitSteamCmdGuardCodeCommand}"
+                                IsEnabled="{Binding CanSubmitSteamCmdGuardCode}" />
+                      </Grid>
                     </StackPanel>
-                    <StackPanel Grid.Column="1" Spacing="4">
-                      <TextBlock Text="自定义 Manifest ID（可选，优先于下拉）" FontSize="12" />
-                      <TextBox Text="{Binding CustomManifestId}" Watermark="从 SteamDB 查询 Manifest ID" />
-                    </StackPanel>
-                  </Grid>
+                    <TextBlock IsVisible="{Binding IsSteamCmdAppApprovalPending}" Text="请打开 Steam 手机 App 确认本次登录。" TextWrapping="Wrap" />
+                    <TextBlock Text="{Binding SteamCmdLoginStatus}" TextWrapping="Wrap" />
+                    <TextBlock Text="首次登录时自动准备 SteamCMD。需要 Steam Guard 时，按提示填写验证码或在 Steam App 确认。"
+                               TextWrapping="Wrap" FontSize="11" Opacity="0.75" />
+                  </StackPanel>
 
-                  <Grid ColumnDefinitions="*,Auto" Margin="0,4,0,0">
-                    <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,8,0">
-                      <TextBlock Text="保存目录（须为空目录）" FontSize="12" />
-                      <TextBox Text="{Binding GameTargetPath}" Watermark="游戏文件保存位置" />
-                    </StackPanel>
-                    <Button Grid.Column="1" Content="浏览" Command="{Binding BrowseGameTargetPathCommand}"
-                            VerticalAlignment="Bottom" MinWidth="80" />
-                  </Grid>
+                  <StackPanel Spacing="8" IsVisible="{Binding IsSteamCmdStepDownload}">
+                    <TextBlock Text="登录  ›  版本下载与安装" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" />
+                    <TextBlock Text="Steam 版本" FontSize="12" />
+                    <Grid ColumnDefinitions="*,Auto">
+                      <ComboBox ItemsSource="{Binding GameVersionOptions}" SelectedItem="{Binding SelectedGameVersion}"
+                                AutomationProperties.Name="Steam 版本" PlaceholderText="等待获取版本" HorizontalAlignment="Stretch"
+                                IsEnabled="{Binding !IsSteamCmdBusy}" Margin="0,0,8,0" />
+                      <Button Grid.Column="1" Content="刷新版本" Command="{Binding RefreshSteamCmdVersionCommand}"
+                              IsEnabled="{Binding CanRefreshSteamCmdVersion}" />
+                    </Grid>
+                    <TextBlock Text="{Binding SelectedGameVersionDescription}" FontSize="11" Opacity="0.75"
+                               TextWrapping="Wrap" IsVisible="{Binding HasSelectedGameVersionDescription}" />
+                    <TextBlock Text="{Binding SteamCmdVersionStatus}" TextWrapping="Wrap" FontSize="12" />
+                    <Expander Header="自定义版本（可选）">
+                      <TextBox Text="{Binding CustomManifestId}" Watermark="输入 Manifest ID 覆盖所选版本"
+                               AutomationProperties.Name="自定义 Manifest ID" IsEnabled="{Binding !IsSteamCmdBusy}" />
+                    </Expander>
+                    <TextBlock Text="保存目录" FontSize="12" />
+                    <TextBlock Text="{Binding SteamCmdEffectiveGameTargetPath}" TextWrapping="Wrap" AutomationProperties.Name="保存目录" />
+                    <WrapPanel IsEnabled="{Binding !IsSteamCmdBusy}">
+                      <Button Content="选择目录…" Command="{Binding BrowseGameTargetPathCommand}" Margin="0,0,8,6" />
+                      <Button Content="恢复默认目录" Command="{Binding ResetGameTargetPathCommand}" Margin="0,0,8,6" />
+                    </WrapPanel>
+                    <WrapPanel>
+                      <Button Content="安装 / 继续" Command="{Binding DownloadGameCommand}" Classes="accent"
+                              IsEnabled="{Binding CanDownloadGame}" Margin="0,0,8,6" />
+                      <Button Content="暂停下载" Command="{Binding PauseSteamCmdDownloadCommand}"
+                              IsVisible="{Binding CanPauseSteamCmdDownload}" Margin="0,0,8,6" />
+                      <Button Content="返回登录" Command="{Binding PrevSteamCmdStepCommand}"
+                              IsEnabled="{Binding CanGoPrevSteamCmdStep}" Margin="0,0,8,6" />
+                      <Button Content="导出已下载版本 ZIP" Command="{Binding ExportAndroidGameZipCommand}"
+                              CommandParameter="steamcmd" IsVisible="{Binding IsPcGameZipExportSupported}"
+                              IsEnabled="{Binding CanExportAndroidGameZip}" Margin="0,0,8,6" />
+                    </WrapPanel>
+                    <ProgressBar Minimum="0" Maximum="100" Value="{Binding GameDownloadProgress}" Height="8" />
+                    <TextBlock Text="{Binding SteamCmdDownloadStatus}" TextWrapping="Wrap" />
+                    <TextBlock Text="暂停后选择同一版本并点击安装。SteamCMD 会按自身规则复用工作目录中的下载数据。"
+                               TextWrapping="Wrap" FontSize="11" Opacity="0.75" />
+                  </StackPanel>
 
-                  <Button Content="下载游戏文件" Command="{Binding DownloadGameCommand}"
-                          IsEnabled="{Binding CanDownloadGame}" Classes="accent"
-                          HorizontalAlignment="Left" MinWidth="140" Margin="0,4,0,0" />
-                  <ProgressBar Minimum="0" Maximum="100" Value="{Binding GameDownloadProgress}" Height="8"
-                               IsVisible="{Binding IsSteamCmdBusy}" />
-                  <TextBlock Text="{Binding Status}" Opacity="0.75" TextWrapping="Wrap" />
+                  <Expander Header="SteamCMD 日志与高级指令">
+                    <StackPanel Spacing="6">
+                      <TextBox x:Name="SteamCmdLogBox" Text="{Binding SteamCmdLogText}" IsReadOnly="True" TextWrapping="Wrap" Height="140"
+                               FontFamily="Cascadia Mono,Consolas,Courier New" FontSize="11" TextChanged="SteamCmdLogBox_TextChanged" />
+                      <Grid ColumnDefinitions="*,Auto">
+                        <TextBox Text="{Binding SteamCmdInputText}" Watermark="输入 SteamCMD 指令" Margin="0,0,8,0" />
+                        <Button Grid.Column="1" Content="发送" Command="{Binding SendSteamCmdInputCommand}"
+                                IsEnabled="{Binding CanSendSteamCmdInput}" />
+                      </Grid>
+                    </StackPanel>
+                  </Expander>
                 </StackPanel>
-
-                <!-- 翻页导航：上一步在左，下一步在右 -->
-                <Grid ColumnDefinitions="Auto,*,Auto" Margin="0,4,0,0">
-                  <Button Grid.Column="0" Content="上一步" Command="{Binding PrevSteamCmdStepCommand}"
-                          IsVisible="{Binding CanGoPrevSteamCmdStep}" MinWidth="90" />
-                  <Button Grid.Column="2" Content="下一步" Command="{Binding NextSteamCmdStepCommand}"
-                          IsVisible="{Binding CanGoNextSteamCmdStep}" MinWidth="90" />
-                </Grid>
-
-                <!-- 日志 + 自定义指令（始终显示在底部） -->
-                <TextBlock Text="SteamCMD 日志" FontSize="12" FontWeight="SemiBold" Margin="0,6,0,0" />
-                <TextBox x:Name="SteamCmdLogBox" Text="{Binding SteamCmdLogText}" IsReadOnly="True" TextWrapping="Wrap" Height="180"
-                         FontFamily="Cascadia Mono,Consolas,Courier New" FontSize="11" TextChanged="SteamCmdLogBox_TextChanged" />
-
-                <!-- 自定义指令输入栏 -->
-                <Grid ColumnDefinitions="*,Auto" Margin="0,2,0,0">
-                  <TextBox Grid.Column="0" Text="{Binding SteamCmdInputText}"
-                           Watermark="输入自定义 SteamCMD 指令，如 app_update 413150"
-                           FontFamily="Cascadia Mono,Consolas,Courier New" FontSize="11"
-                           VerticalAlignment="Center" />
-                  <Button Grid.Column="1" Content="发送" Command="{Binding SendSteamCmdInputCommand}"
-                          IsEnabled="{Binding CanSendSteamCmdInput}" MinWidth="72" Margin="8,0,0,0" />
-                </Grid>
-                <TextBlock Text="提示：指令会以 +指令 +quit 形式执行；登录建议在登录页填写以支持 Steam Guard。" FontSize="10.5" Opacity="0.6" TextWrapping="Wrap" />
+                <Border Classes="hintCard" IsVisible="{Binding IsPcGameZipTransferSupported}">
+                  <StackPanel Spacing="8">
+                    <TextBlock Text="本地传输 PC 游戏" Classes="hintTitle" />
+                    <StackPanel Spacing="6" IsVisible="{Binding IsPcGameZipExportSupported}">
+                      <TextBlock Text="把已安装的 Windows 版游戏打包为 ZIP，再通过 USB 或局域网复制到手机。"
+                                 TextWrapping="Wrap" />
+                      <WrapPanel IsEnabled="{Binding CanExportAndroidGameZip}">
+                        <Button Content="导出 Steam 已安装游戏 ZIP" Command="{Binding ExportAndroidGameZipCommand}"
+                                CommandParameter="steam" Margin="0,0,8,6" />
+                        <Button Content="选择游戏目录导出…" Command="{Binding ExportAndroidGameZipCommand}"
+                                CommandParameter="folder" Margin="0,0,8,6" />
+                      </WrapPanel>
+                    </StackPanel>
+                    <StackPanel Spacing="6" IsVisible="{Binding IsPcGameZipImportSupported}">
+                      <TextBlock Text="选择从电脑复制来的游戏 ZIP。导入后可在版本选择页查看 PC 版，运行取决于 Android PC 宿主的支持。"
+                                 TextWrapping="Wrap" />
+                      <Button Content="导入 PC 游戏 ZIP" Command="{Binding ImportPcGameZipCommand}"
+                              IsEnabled="{Binding !SteamMobileBusy}" HorizontalAlignment="Left" />
+                    </StackPanel>
+                    <TextBlock Text="{Binding PcGameZipTransferStatus}" TextWrapping="Wrap" />
+                  </StackPanel>
+                </Border>
               </StackPanel>
             </Border>
-
-            <Border Classes="hintCard" IsVisible="{Binding IsSmapiCategory}">
+            <Border Classes="hintCard" IsVisible="{Binding ShowAndroidSmapiPreparation}">
+              <StackPanel Spacing="8">
+                <TextBlock Text="Android SMAPI" Classes="hintTitle" />
+                <TextBlock Text="需要手机上安装的 Android 原版和 Android SMAPI ZIP。Steam 电脑版不适用，目前仅准备运行文件。"
+                           TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
+                <WrapPanel IsEnabled="{Binding !AndroidSmapi.AndroidSmapiBusy}">
+                  <Button Content="检查运行文件" Command="{Binding AndroidSmapi.InspectAndroidSmapiGameCommand}" Margin="0,0,8,6" />
+                  <Button Content="导入 Android SMAPI ZIP" Classes="accent" Command="{Binding AndroidSmapi.PrepareAndroidSmapiCommand}" Margin="0,0,8,6" />
+                  <Button Content="查看上游发布" Command="{Binding AndroidSmapi.OpenAndroidSmapiReleaseCommand}" Margin="0,0,8,6" />
+                </WrapPanel>
+                <TextBlock Text="{Binding AndroidSmapi.AndroidSmapiStatus}" TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
+            <Border Classes="hintCard" IsVisible="{Binding ShowDesktopSmapiCatalog}">
               <StackPanel Spacing="10">
                 <TextBlock Text="SMAPI 搜索结果" Classes="hintTitle" />
 
@@ -627,5 +725,5 @@
         </ScrollViewer>
       </Grid>
     </Border>
-  </Grid>
+  </controls:MobileAdaptiveGrid>
 </UserControl>

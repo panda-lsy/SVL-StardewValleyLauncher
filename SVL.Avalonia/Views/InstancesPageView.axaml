@@ -21,7 +21,7 @@
                   Classes="instanceCardBody"
               Command="{Binding DataContext.SelectInstanceCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                   CommandParameter="{Binding}">
-            <Border Padding="16">
+            <Border Classes="instanceCardContent">
               <Grid ColumnDefinitions="Auto,*">
                 <Border Grid.Column="0"
                         Width="46"
@@ -39,6 +39,9 @@
                 <StackPanel Grid.Column="1" Spacing="2">
                   <StackPanel Orientation="Horizontal" Spacing="6">
                     <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="SemiBold" />
+                    <Border Classes="instanceTag meta" IsVisible="{Binding ShowPlatformBadge}">
+                      <TextBlock Text="{Binding PlatformLabel}" />
+                    </Border>
                     <Border Classes="instanceTag smapi" IsVisible="{Binding IsSmapiInstance}">
                       <TextBlock Text="SMAPI" />
                     </Border>
@@ -66,7 +69,7 @@
                              FontSize="11"
                              Opacity="0.72"
                              IsVisible="{Binding IsSmapiInstance}" />
-                  <TextBlock Text="{Binding Path}" FontSize="11" Opacity="0.62" TextTrimming="CharacterEllipsis" />
+                  <TextBlock Text="{Binding DisplayLocation}" FontSize="11" Opacity="0.62" TextTrimming="CharacterEllipsis" />
                 </StackPanel>
               </Grid>
             </Border>
@@ -75,6 +78,7 @@
           <Button Grid.Column="1"
                   Classes="instanceAction"
                   ToolTip.Tip="版本设置"
+                  IsVisible="{Binding CanConfigureInstance}"
                   Margin="8,0,0,0"
               Command="{Binding DataContext.OpenVersionSettingsCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
                   CommandParameter="{Binding}">
@@ -84,6 +88,7 @@
           <Button Grid.Column="2"
                   Classes="instanceAction"
                   ToolTip.Tip="收藏"
+                  IsVisible="{Binding CanFavoriteInstance}"
                   Cursor="{DynamicResource Svl.Cursor.Favorite}"
                   Margin="4,0,0,0"
               Command="{Binding DataContext.ToggleFavoriteCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
@@ -100,6 +105,16 @@
   </UserControl.Resources>
 
   <UserControl.Styles>
+    <Style Selector="Border.instanceCardContent"><Setter Property="Padding" Value="16" /></Style>
+    <Style Selector="UserControl.mobile Border.instanceCardContent"><Setter Property="Padding" Value="8" /></Style>
+    <Style Selector="UserControl.mobile Button.pathAction">
+      <Setter Property="Height" Value="32" />
+      <Setter Property="Padding" Value="4,0" />
+      <Setter Property="FontSize" Value="12" />
+    </Style>
+    <Style Selector="UserControl.mobile ListBox.pathList ListBoxItem /template/ Border#PathEntryBorder">
+      <Setter Property="Padding" Value="6,4" />
+    </Style>
     <Style Selector="Button.pathAction">
       <Setter Property="Height" Value="34" />
       <Setter Property="Padding" Value="12,0" />
@@ -289,12 +304,12 @@
     </Style>
   </UserControl.Styles>
 
-  <Grid ColumnDefinitions="280,1,*">
-    <Border Grid.Column="0" Classes="panel" Padding="12">
+  <controls:MobileAdaptiveGrid ColumnDefinitions="280,1,*">
+    <Border x:Name="InstancesSidebar" Grid.Column="0" Classes="panel mobilePinnedSidebar" Padding="12">
       <Grid RowDefinitions="Auto,*,Auto,Auto,Auto">
-        <TextBlock Grid.Row="0" Text="{Binding PathListTitle}" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,8" />
+        <TextBlock x:Name="PathListHeading" Grid.Row="0" Text="{Binding PathListTitle}" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,8" />
 
-        <ListBox Grid.Row="1"
+        <ListBox x:Name="PathEntryList" Grid.Row="1"
                  Classes="pathList"
                  ItemsSource="{Binding PathEntries}"
                  SelectedItem="{Binding SelectedPathEntry}"
@@ -331,9 +346,9 @@
                   </ContextMenu>
                 </Grid.ContextMenu>
 
-                <TextBlock Text="{Binding DisplayName}" FontSize="14" FontWeight="SemiBold" />
+                <TextBlock Text="{Binding DisplayName}" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
                 <TextBlock Grid.Row="1" Text="{Binding Version, StringFormat=版本: {0}}" FontSize="11" Opacity="0.72" Margin="0,2,0,0" />
-                <TextBlock Grid.Row="2" Text="{Binding GamePath}" FontSize="11" Opacity="0.65" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
+                <TextBlock Grid.Row="2" Text="{Binding DisplayLocation}" IsVisible="{Binding ShowLocation}" FontSize="11" Opacity="0.65" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
               </Grid>
             </DataTemplate>
           </ListBox.ItemTemplate>
@@ -346,34 +361,39 @@
                    TextWrapping="Wrap"
                    Margin="0,8,0,0" />
 
-        <TextBlock Grid.Row="2" Text="{Binding PathActionsTitle}" FontSize="18" FontWeight="SemiBold" Margin="0,4,0,8" />
+        <TextBlock x:Name="PathActionsHeading" Grid.Row="2" Text="{Binding PathActionsTitle}" FontSize="18" FontWeight="SemiBold" Margin="0,4,0,8" />
 
-        <Grid Grid.Row="3" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" Margin="0,0,0,8">
-          <Button Grid.Row="0" Grid.Column="0"
+        <Grid x:Name="PathActionsGrid" Grid.Row="3" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto" Margin="0,0,0,8">
+          <Button x:Name="AddPathAction" Grid.Row="0" Grid.Column="0"
             Classes="pathAction primary"
             Cursor="{DynamicResource Svl.Cursor.Add}"
             Content="{Binding AddManualButtonText}"
             Command="{Binding AddInstanceCommand}"
             Margin="0,0,4,4" />
-          <Button Grid.Row="0" Grid.Column="1"
+          <Button x:Name="ImportPackAction" Grid.Row="0" Grid.Column="1"
             Classes="pathAction secondary"
             Content="{Binding ImportModpackButtonText}"
             Command="{Binding ImportModpackCommand}"
             Margin="4,0,0,4" />
-          <Button Grid.Row="1" Grid.Column="0"
+          <Button x:Name="RefreshPathAction" Grid.Row="1" Grid.Column="0"
             Classes="pathAction secondary"
             Content="{Binding RefreshButtonText}"
             Command="{Binding ReloadCommand}"
             Margin="0,4,4,0" />
-          <Button Grid.Row="1" Grid.Column="1"
+          <Button x:Name="OpenPathAction" Grid.Row="1" Grid.Column="1"
             Classes="pathAction secondary"
             Content="{Binding OpenFolderButtonText}"
             Command="{Binding OpenSelectedPathFolderCommand}"
             IsEnabled="{Binding CanOpenSelectedPathFolder}"
             Margin="4,4,0,0" />
+          <ContentControl x:Name="PlatformInstanceActions" Grid.Row="2" Grid.Column="0" Margin="0,8,4,0" />
+          <Button x:Name="RenamePathAction" Grid.Row="2" Grid.Column="1" Classes="pathAction secondary"
+            Content="重命名" ToolTip.Tip="重命名所选路径" Command="{Binding RenamePathCommand}"
+            CommandParameter="{Binding SelectedPathEntry}" IsEnabled="{Binding CanRenameSelectedPath}"
+            IsVisible="{Binding IsAndroidPlatform}" Margin="4,8,0,0" />
         </Grid>
 
-        <Border Grid.Row="4" Classes="hintCard" Padding="10,8" Margin="0,4,0,0">
+        <Border x:Name="PathStatus" Grid.Row="4" Classes="hintCard" Padding="10,8" Margin="0,4,0,0">
           <TextBlock Text="{Binding Status}" FontSize="12" Opacity="0.8" TextWrapping="Wrap" />
         </Border>
       </Grid>
@@ -381,12 +401,12 @@
 
     <Border Grid.Column="1" Background="{DynamicResource PanelBorderBrush}" Margin="0,16" />
 
-    <Grid Grid.Column="2" RowDefinitions="Auto,*">
-      <Border Grid.Row="0" Classes="hintCard" Margin="16,16,16,0" Padding="16,12">
+    <Grid Grid.Column="2" RowDefinitions="Auto,Auto,*">
+      <Border x:Name="VersionHeading" Grid.Row="0" Classes="hintCard" Margin="16,16,16,0" Padding="16,12">
         <TextBlock Text="{Binding ChooseVersionTitle}" FontSize="16" FontWeight="SemiBold" />
       </Border>
 
-      <ScrollViewer Grid.Row="1" Margin="16,12,16,16" HorizontalScrollBarVisibility="Disabled">
+      <ScrollViewer x:Name="VersionsScroll" Grid.Row="2" Margin="16,12,16,16" HorizontalScrollBarVisibility="Disabled">
         <StackPanel>
           <StackPanel IsVisible="{Binding HasNoSelectedPath}" HorizontalAlignment="Center" Margin="0,40,0,0">
             <TextBlock Text="{Binding EmptyHintPrimaryText}" FontSize="14" Opacity="0.8" HorizontalAlignment="Center" />
@@ -417,5 +437,5 @@
         </StackPanel>
       </ScrollViewer>
     </Grid>
-  </Grid>
+  </controls:MobileAdaptiveGrid>
 </UserControl>

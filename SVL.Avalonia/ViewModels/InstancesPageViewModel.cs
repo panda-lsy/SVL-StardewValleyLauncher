@@ -1,5 +1,6 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using SVL.Avalonia.Models;
 using SVL.Avalonia.Services;
 using SVL.Core.Platform.Abstractions;
 using System.Collections.ObjectModel;
@@ -18,11 +19,30 @@ public sealed class PathEntryItem
 
     public string Version { get; set; } = string.Empty;
 
+    public bool IsAndroidGame { get; set; }
+
+    public string DisplayLocation => IsAndroidGame ? "系统已安装：" + GamePath : GamePath;
+
+    public bool ShowLocation => !IsAndroidGame;
+
     public ObservableCollection<InstanceItem> Instances { get; } = [];
 }
 
 public sealed partial class InstanceItem : ObservableObject
 {
+    public bool IsAndroidGame { get; set; }
+
+    public string AndroidPackageName { get; set; } = string.Empty;
+
+    public bool ShowPlatformBadge => PlatformInstalledGames.Current is not null;
+
+    public string PlatformLabel => IsAndroidGame ? "安卓版" : "电脑版";
+
+    public string DisplayLocation => IsAndroidGame ? "系统已安装：" + AndroidPackageName : Path;
+
+    public bool CanConfigureInstance => true;
+
+    public bool CanFavoriteInstance => true;
     [ObservableProperty]
     private string _name = string.Empty;
 
@@ -98,6 +118,10 @@ public partial class InstancesPageViewModel : ObservableObject
 
     public event Action? ModpackImportRequested;
 
+    public event Action? ImportPcGameRequested;
+
+    public event Action? InstanceMetadataChanged;
+
     [ObservableProperty]
     private string _status = "就绪";
 
@@ -148,8 +172,12 @@ public partial class InstancesPageViewModel : ObservableObject
 
     public bool HasNoPathEntries => !HasPathEntries;
 
+    public bool IsAndroidPlatform => OperatingSystem.IsAndroid();
+
+    public bool CanRenameSelectedPath => SelectedPathEntry is { IsAndroidGame: false };
+
     public bool CanOpenSelectedPathFolder =>
-        SelectedPathEntry != null &&
+        SelectedPathEntry is { IsAndroidGame: false } &&
         !string.IsNullOrWhiteSpace(SelectedPathEntry.GamePath) &&
         Directory.Exists(SelectedPathEntry.GamePath);
 
@@ -203,6 +231,8 @@ public partial class InstancesPageViewModel : ObservableObject
             }
 
             RebuildInstanceGroups();
+            if (PlatformInstalledGames.Current is not null)
+                SelectedInstance = SelectedPathInstances.FirstOrDefault();
 
             Status = string.Format(
                 L("Instances.Status.PathSelected", "已选择路径：{0}，共 {1} 个版本实例"),
@@ -213,6 +243,7 @@ public partial class InstancesPageViewModel : ObservableObject
         OnPropertyChanged(nameof(HasSelectedPath));
         OnPropertyChanged(nameof(HasNoSelectedPath));
         OnPropertyChanged(nameof(CanOpenSelectedPathFolder));
+        OnPropertyChanged(nameof(CanRenameSelectedPath));
         OnPropertyChanged(nameof(HasSelectedInstance));
         OnPropertyChanged(nameof(HasBaseInstances));
         OnPropertyChanged(nameof(HasVersionInstances));
@@ -278,6 +309,42 @@ public partial class InstancesPageViewModel : ObservableObject
             AddPathEntryIfValid(candidate.Path, candidate.Source, null, addedPaths, favoriteKeys);
         }
 
+        if (PlatformInstalledGames.Current is { } platform)
+        {
+            foreach (var game in platform.GetInstalledGames().Reverse())
+            {
+                AndroidInstancePreferences? preferences = null;
+                settings.AndroidInstancePreferences?.TryGetValue(game.PackageName, out preferences);
+                var displayName = string.IsNullOrWhiteSpace(preferences?.Name) ? game.DisplayName : preferences.Name;
+                var iconSource = preferences?.IconSource;
+                if (string.IsNullOrWhiteSpace(iconSource) ||
+                    (!iconSource.StartsWith("avares://", StringComparison.OrdinalIgnoreCase) && !File.Exists(iconSource)))
+                    iconSource = ResolveInstanceIcon(string.Empty, false);
+                var item = new InstanceItem
+                {
+                    Name = displayName,
+                    Path = "android-app://" + game.PackageName,
+                    AndroidPackageName = game.PackageName,
+                    IsAndroidGame = true,
+                    Source = "Android 已安装应用",
+                    Version = game.Version,
+                    IconSource = iconSource,
+                    IsBaseInstance = true,
+                    IsFavorite = preferences?.IsFavorite ?? false
+                };
+                var entry = new PathEntryItem
+                {
+                    DisplayName = displayName,
+                    GamePath = game.PackageName,
+                    Source = item.Source,
+                    Version = game.Version,
+                    IsAndroidGame = true
+                };
+                entry.Instances.Add(item);
+                PathEntries.Insert(0, entry);
+            }
+        }
+
         HasPathEntries = PathEntries.Count > 0;
 
         var preferredPath = settings.PreferredInstancePath;
@@ -285,9 +352,13 @@ public partial class InstancesPageViewModel : ObservableObject
         var restorePath = PathEntries.FirstOrDefault(item =>
             !string.IsNullOrWhiteSpace(previousPath) &&
             string.Equals(item.GamePath, previousPath, StringComparison.OrdinalIgnoreCase))
+            ?? PathEntries.FirstOrDefault(item => item.IsAndroidGame &&
+                !string.IsNullOrWhiteSpace(settings.AndroidSelectedPackageName) &&
+                string.Equals(item.GamePath, settings.AndroidSelectedPackageName, StringComparison.Ordinal))
             ?? PathEntries.FirstOrDefault(item =>
                 !string.IsNullOrWhiteSpace(preferredPath) &&
-                string.Equals(item.GamePath, preferredPath, StringComparison.OrdinalIgnoreCase))
+                (string.Equals(item.GamePath, preferredPath, StringComparison.OrdinalIgnoreCase) ||
+                 item.Instances.Any(instance => string.Equals(instance.Path, preferredPath, StringComparison.OrdinalIgnoreCase))))
             ?? PathEntries.FirstOrDefault();
 
         if (restorePath != null)
@@ -298,6 +369,10 @@ public partial class InstancesPageViewModel : ObservableObject
                 !string.IsNullOrWhiteSpace(previousInstanceName) &&
                 string.Equals(item.Name, previousInstanceName, StringComparison.OrdinalIgnoreCase) &&
                 item.IsSmapiInstance == previousIsSmapi)
+                ?? SelectedPathInstances.FirstOrDefault(item => !item.IsAndroidGame &&
+                    !string.IsNullOrWhiteSpace(preferredPath) &&
+                    string.Equals(item.Path, preferredPath, StringComparison.OrdinalIgnoreCase) &&
+                    item.IsSmapiInstance == string.Equals(settings.PreferredLaunchMode, "SMAPI", StringComparison.OrdinalIgnoreCase))
                 ?? SelectedPathInstances.FirstOrDefault(item =>
                     !string.IsNullOrWhiteSpace(settings.InstanceName) &&
                     string.Equals(item.Name, settings.InstanceName, StringComparison.OrdinalIgnoreCase))
@@ -317,6 +392,7 @@ public partial class InstancesPageViewModel : ObservableObject
 
         OnPropertyChanged(nameof(HasPathEntries));
         OnPropertyChanged(nameof(HasNoPathEntries));
+        if (PlatformInstalledGames.Current is not null) InstanceMetadataChanged?.Invoke();
     }
 
     public void RefreshFromSettingsChange()
@@ -365,7 +441,17 @@ public partial class InstancesPageViewModel : ObservableObject
         }
 
         item.IsFavorite = !item.IsFavorite;
-        SaveFavoriteState(item, item.IsFavorite);
+        if (item.IsAndroidGame)
+        {
+            var settings = _settingsStore.Load();
+            settings.AndroidInstancePreferences ??= new(StringComparer.Ordinal);
+            if (!settings.AndroidInstancePreferences.TryGetValue(item.AndroidPackageName, out var preferences))
+                settings.AndroidInstancePreferences[item.AndroidPackageName] = preferences = new AndroidInstancePreferences();
+            preferences.IsFavorite = item.IsFavorite;
+            _settingsStore.Save(settings);
+            InstanceMetadataChanged?.Invoke();
+        }
+        else SaveFavoriteState(item, item.IsFavorite);
         Status = item.IsFavorite
             ? string.Format(L("Instances.Status.Favorited", "已收藏实例: {0}"), item.Name)
             : string.Format(L("Instances.Status.Unfavorited", "已取消收藏: {0}"), item.Name);
@@ -386,6 +472,11 @@ public partial class InstancesPageViewModel : ObservableObject
     [RelayCommand]
     private async Task AddInstanceAsync()
     {
+        if (PlatformInstalledGames.Current is not null)
+        {
+            ImportPcGameRequested?.Invoke();
+            return;
+        }
         await AddManualInstanceAsync();
     }
 
@@ -442,7 +533,7 @@ public partial class InstancesPageViewModel : ObservableObject
     [RelayCommand]
     private async Task RenamePathAsync(PathEntryItem? entry)
     {
-        if (entry == null)
+        if (entry == null || entry.IsAndroidGame)
         {
             return;
         }
@@ -477,6 +568,18 @@ public partial class InstancesPageViewModel : ObservableObject
             instance.Name = $"{normalized}{suffix}";
         }
 
+        var settings = _settingsStore.Load();
+        if (string.Equals(NormalizePathKey(settings.PreferredInstancePath), NormalizePathKey(entry.GamePath), StringComparison.Ordinal))
+        {
+            var selected = entry.Instances.FirstOrDefault(instance =>
+                instance.IsBaseInstance && instance.IsSmapiInstance == (SelectedInstance?.IsSmapiInstance ?? false));
+            settings.InstanceName = selected?.Name ?? normalized;
+            _settingsStore.Save(settings);
+        }
+
+        Reload();
+        InstanceMetadataChanged?.Invoke();
+
         Status = string.Format(L("Instances.Status.PathRenamed", "路径已重命名为: {0}"), normalized);
     }
 
@@ -491,6 +594,12 @@ public partial class InstancesPageViewModel : ObservableObject
     {
         if (entry == null)
         {
+            return;
+        }
+
+        if (entry.IsAndroidGame)
+        {
+            Reload();
             return;
         }
 
@@ -519,7 +628,7 @@ public partial class InstancesPageViewModel : ObservableObject
     [RelayCommand]
     private async Task DeletePathAsync(PathEntryItem? entry)
     {
-        if (entry == null)
+        if (entry == null || entry.IsAndroidGame)
         {
             return;
         }
@@ -596,7 +705,7 @@ public partial class InstancesPageViewModel : ObservableObject
         PathActionsTitle = L("Instances.PathActions.Title", "路径操作");
         ChooseVersionTitle = L("Instances.ChooseVersion.Title", "选择启动版本");
         RefreshButtonText = L("Instances.Button.Refresh", "刷新");
-        AddManualButtonText = L("Instances.Button.Add", "添加");
+        AddManualButtonText = PlatformInstalledGames.Current is not null ? "导入电脑" : L("Instances.Button.Add", "添加");
         ImportModpackButtonText = L("Instances.Button.ImportModpack", "导入整合包");
         OpenFolderButtonText = L("Instances.Button.OpenFolder", "打开文件夹");
         EmptyHintPrimaryText = L("Instances.EmptyHint.Primary", "请从左侧选择一个游戏路径");
@@ -1065,6 +1174,8 @@ public partial class InstancesPageViewModel : ObservableObject
 
     private static string ResolveVersionRuntimePath(string versionDir)
     {
+        if (PlatformInstalledGames.Current != null && SVL.Core.Platform.Services.PcSmapiInstance.IsInstance(versionDir))
+            return versionDir;
         var linkedGamePath = Path.Combine(versionDir, "game");
         if (Directory.Exists(linkedGamePath) && IsValidGamePath(linkedGamePath))
         {
@@ -1076,6 +1187,7 @@ public partial class InstancesPageViewModel : ObservableObject
 
     private static string DetectGameVersion(string gamePath)
     {
+        if (PlatformInstalledGames.Current != null) gamePath = SVL.Core.Platform.Services.PcSmapiInstance.BaseOf(gamePath);
         if (string.IsNullOrWhiteSpace(gamePath) || !Directory.Exists(gamePath))
         {
             return string.Empty;
@@ -1170,6 +1282,19 @@ public partial class InstancesPageViewModel : ObservableObject
         }
 
         var settings = _settingsStore.Load();
+        if (item.IsAndroidGame)
+        {
+            settings.AndroidSelectedPackageName = item.AndroidPackageName;
+            settings.AndroidRuntimeMode = "OfficialVanilla";
+            _settingsStore.Save(settings);
+            return;
+        }
+
+        if (PlatformInstalledGames.Current is not null)
+        {
+            settings.AndroidSelectedPackageName = string.Empty;
+            settings.AndroidRuntimeMode = item.IsSmapiInstance ? "PcSmapi" : "PcVanilla";
+        }
         settings.InstanceName = item.Name;
         settings.PreferredInstancePath = item.Path;
         settings.PreferredLaunchMode = item.IsSmapiInstance ? "SMAPI" : "Vanilla";
