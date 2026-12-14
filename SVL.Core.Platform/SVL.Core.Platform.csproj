@@ -10,5 +10,6 @@
   <ItemGroup>
     <!-- 7z 是 Nexus Collection 的标准归档格式；平台层直接解压，不能依赖用户另外安装 7-Zip。 -->
     <PackageReference Include="SharpCompress" Version="0.49.1" />
+    <PackageReference Include="K4os.Compression.LZ4" Version="1.3.8" />
   </ItemGroup>
 </Project>

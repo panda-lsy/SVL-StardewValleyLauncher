@@ -13,6 +13,12 @@ namespace SVL.Core.Platform.Services;
 /// </summary>
 public sealed class SmapiInstallService : ISmapiInstallService
 {
+    private readonly Func<bool> _isAndroid;
+
+    public SmapiInstallService() : this(OperatingSystem.IsAndroid) { }
+
+    internal SmapiInstallService(Func<bool> isAndroid) => _isAndroid = isAndroid ?? throw new ArgumentNullException(nameof(isAndroid));
+
     public async Task<SmapiInstallResult> InstallFromZipAsync(
         string zipFilePath,
         string gameBasePath,
@@ -22,6 +28,13 @@ public sealed class SmapiInstallService : ISmapiInstallService
         Func<string, string, CancellationToken, Task>? zipExtractor = null,
         bool updateExisting = false)
     {
+        // Android 不属于 SMAPI 桌面安装包的 Linux 目标平台；在自有兼容宿主
+        // 就绪前不得复制 Linux 运行时或清理已有版本目录。
+        if (_isAndroid())
+        {
+            return SmapiInstallResult.Failed("Android 的 SMAPI 运行宿主尚未完成，不能安装桌面版 SMAPI。");
+        }
+
         if (string.IsNullOrWhiteSpace(zipFilePath) || !File.Exists(zipFilePath))
         {
             return SmapiInstallResult.Failed("SMAPI 压缩包不存在");

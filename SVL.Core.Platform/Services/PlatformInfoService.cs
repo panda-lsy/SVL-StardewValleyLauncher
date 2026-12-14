@@ -8,6 +8,12 @@ public sealed class PlatformInfoService : IPlatformInfoService
     {
         get
         {
+            // Android can also report a Linux kernel; detect the mobile OS first.
+            if (OperatingSystem.IsAndroid())
+            {
+                return PlatformKind.Android;
+            }
+
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
             {
                 return PlatformKind.Windows;
@@ -66,6 +72,7 @@ public sealed class PlatformInfoService : IPlatformInfoService
             PlatformKind.MacOS => "macOS",
             PlatformKind.Linux when IsSteamDeck() => "Steam Deck (SteamOS)",
             PlatformKind.Linux => "Linux",
+            PlatformKind.Android => "Android",
             _ => "Unknown"
         };
     }

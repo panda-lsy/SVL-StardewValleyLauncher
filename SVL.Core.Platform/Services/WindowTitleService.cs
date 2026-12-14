@@ -118,6 +118,9 @@ public static class WindowTitleService
             cancellationToken);
     }
 
+    /// <summary>跨平台只读获取当前 PC 实例的游戏程序集文件版本；Android 版本管理也复用此入口。</summary>
+    public static string ReadGameVersion(string? gamePath) => ReadGameInfo(gamePath).GameVersion;
+
     private static GameInfo ReadGameInfo(string? gamePath)
     {
         if (string.IsNullOrWhiteSpace(gamePath) || !Directory.Exists(gamePath))
