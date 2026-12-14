@@ -10,19 +10,33 @@
     <ApplicationDisplayVersion>0.1.0-preview</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
+    <!-- 可侧载 Debug APK 必须内嵌托管程序集；默认 Fast Deployment 只在 IDE/adb 快速部署时可用。
+         否则手机直接安装 APK 会在 .__override__ 目录找不到程序集并以 SIGABRT 崩溃。 -->
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Avalonia.Android" Version="11.3.12" />
-    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.12" />
+    <!-- 11.3.13 修复 Android 无障碍 ToggleNodeInfoProvider 的 TargetException。 -->
+    <PackageReference Include="Avalonia.Android" Version="11.3.13" />
+    <!-- SVL 自有 PC GameHost 图形循环验证；使用官方 MonoGame Android，暂不嵌入 Cinderbox 二进制。 -->
+    <PackageReference Include="MonoGame.Framework.Android" Version="3.8.5.1"
+                      GeneratePathProperty="true" ExcludeAssets="compile;runtime" />
+    <!-- MIT 许可的元数据/IL 重写工具；仅对用户自己导入的 DLL 在应用私有缓存中做兼容修补。 -->
+    <PackageReference Include="Mono.Cecil" Version="0.11.6" GeneratePathProperty="true" />
+    <!-- LGPL-2.1: SteamKit2，使用官方 Steam Guard QR 授权会话，不复用 GPL DepotDownloader 的源代码。 -->
+    <PackageReference Include="SteamKit2" Version="3.5.0" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.13" />
     <!-- SkiaSharp 3 的 Android 原生库支持 16 KB 内存页设备。 -->
     <PackageReference Include="SkiaSharp" Version="3.119.1" />
     <PackageReference Include="SkiaSharp.NativeAssets.Android" Version="3.119.1" />
     <ProjectReference Include="..\SVL.Core.Platform\SVL.Core.Platform.csproj" />
+    <!-- 桌面已有的 Mod 搜索 View / ViewModel / 目录服务直接复用，不复制实现。 -->
+    <ProjectReference Include="..\SVL.Avalonia\SVL.Avalonia.csproj" AdditionalProperties="OutputType=Library" />
   </ItemGroup>
 
   <ItemGroup>
     <AndroidResource Include="..\SVL.Avalonia\Assets\Icons\icon.png" Link="Resources\drawable\icon.png" />
     <AvaloniaResource Include="..\SVL.Avalonia\Assets\Icons\icon.png" Link="Assets\icon.png" />
   </ItemGroup>
+  <Import Project="Build/SvlMonoGameAudio.targets" />
 </Project>

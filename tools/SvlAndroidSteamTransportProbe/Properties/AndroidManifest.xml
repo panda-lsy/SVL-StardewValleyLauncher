@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 仅用于连接 adb reverse 暴露的本地测试服务，不是 SVL 发布清单。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.qzz.svl.steamtransportqa">
+  <uses-permission android:name="android.permission.INTERNET" />
+  <application android:label="SVL Steam Transport QA" android:usesCleartextTraffic="true" android:allowBackup="false" />
+</manifest>

@@ -12,6 +12,7 @@
     <PackageReference Include="MSTest.TestAdapter" Version="3.6.4" />
     <PackageReference Include="MSTest.TestFramework" Version="3.6.4" />
     <PackageReference Include="Avalonia.Headless" Version="11.2.8" />
+    <PackageReference Include="SteamKit2" Version="3.5.0" />
     <PackageReference Include="coverlet.collector" Version="6.0.2">
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
@@ -21,6 +22,11 @@
   <ItemGroup>
     <ProjectReference Include="..\SVL.Core.Platform\SVL.Core.Platform.csproj" />
     <ProjectReference Include="..\SVL.Avalonia\SVL.Avalonia.csproj" />
+    <Compile Include="..\SVL.Android\SvlSteamMobileAuthenticator.cs" Link="SvlSteamMobileAuthenticator.cs" />
+    <Compile Include="..\SVL.Android\SteamMobileSessionStore.cs" Link="SteamMobileSessionStore.cs" />
+    <Compile Include="..\SVL.Android\SteamMobileDepotCatalog.cs" Link="SteamMobileDepotCatalog.cs" />
+    <Compile Include="..\SVL.Android\SteamMobileCdnDirectory.cs" Link="SteamMobileCdnDirectory.cs" />
+    <Compile Include="..\SVL.Android\SteamMobileDepotInstallPaths.cs" Link="SteamMobileDepotInstallPaths.cs" />
   </ItemGroup>
 
   <ItemGroup>

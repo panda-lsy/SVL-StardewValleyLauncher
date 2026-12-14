@@ -1,0 +1,107 @@
+<Project>
+  <!-- MonoGame Android 3.8.5.1 has no XACT streaming implementation. Only extend
+       the build-local copy of the pinned MS-PL framework, never the package cache.
+       Keep XACT cue selection, mixing and OpenAL playback in MonoGame itself. -->
+  <UsingTask TaskName="SvlExtendMonoGameAudio" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Source ParameterType="System.String" Required="true" />
+      <Destination ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Reference Include="$(PkgMono_Cecil)/lib/netstandard2.0/Mono.Cecil.dll" />
+      <Using Namespace="Mono.Cecil" />
+      <Using Namespace="Mono.Cecil.Cil" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Linq" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        using (var module = ModuleDefinition.ReadModule(Source))
+        {
+            if (module.Assembly.Name.Name != "MonoGame.Framework" || module.Assembly.Name.HasPublicKey ||
+                module.Assembly.Name.Version.ToString() != "3.8.5.1")
+                throw new InvalidDataException("Check MonoGame XACT compatibility before changing the framework version.");
+
+            const string audio = "Microsoft.Xna.Framework.Audio.";
+            var bank = module.GetType(audio + "WaveBank");
+            var open = bank.Methods.Single(m => m.Name == "GetSoundEffectInstance" &&
+                m.Parameters.Count == 2 && m.Parameters[1].IsOut && !m.IsVirtual);
+            open.IsFamilyOrAssembly = true;
+            open.IsVirtual = true;
+            open.IsNewSlot = true;
+            module.GetType(audio + "DynamicSoundEffectInstance").IsSealed = false;
+            // The default WaveBank requests XACT instances from the pool.
+            // The streaming subclass must select the same gain/pitch semantics.
+            module.GetType(audio + "SoundEffectInstance").Fields.Single(f =>
+                f.Name == "_isXAct" && f.FieldType.MetadataType == MetadataType.Boolean).IsFamilyOrAssembly = true;
+            var loader = module.GetType(audio + "AudioLoader");
+            loader.IsPublic = true;
+            loader.Methods.Single(m => m.Name == "ConvertMsAdpcmToPcm" && m.Parameters.Count == 5).IsPublic = true;
+
+            // Streaming banks have a null entry per track in _sounds. The stock
+            // Dispose loop unconditionally dereferences each element.
+            var dispose = bank.Methods.Single(m => m.Name == "Dispose" && m.Parameters.Count == 1);
+            var call = dispose.Body.Instructions.Single(i => i.OpCode == OpCodes.Callvirt &&
+                ((MethodReference)i.Operand).FullName == "System.Void " + audio + "SoundEffect::Dispose()");
+            var il = dispose.Body.GetILProcessor();
+            il.InsertBefore(call, il.Create(OpCodes.Dup));
+            il.InsertBefore(call, il.Create(OpCodes.Brtrue_S, call));
+            il.InsertBefore(call, il.Create(OpCodes.Pop));
+            il.InsertBefore(call, il.Create(OpCodes.Br_S, call.Next));
+            // A deferred Game.Run happens after the Activity's first OnResume.
+            // Reuse only MonoGame's resume work, never call Activity.OnResume twice.
+            var activity = module.GetType("Microsoft.Xna.Framework.AndroidGameActivity");
+            var resume = activity.Methods.Single(m => m.Name == "OnResume");
+            var resumeGame = new MethodDefinition("SvlResumeGame",
+                MethodAttributes.Family | MethodAttributes.HideBySig, module.TypeSystem.Void);
+            activity.Methods.Add(resumeGame);
+            if (resume.Body.ExceptionHandlers.Count != 0 || resume.Body.Instructions[1].OpCode != OpCodes.Call ||
+                ((MethodReference)resume.Body.Instructions[1].Operand).Name != "OnResume")
+                throw new InvalidDataException("Check the MonoGame Android lifecycle.");
+            foreach (var local in resume.Body.Variables) resumeGame.Body.Variables.Add(local);
+            resumeGame.Body.InitLocals = resume.Body.InitLocals;
+            foreach (var item in resume.Body.Instructions.Skip(2).ToArray())
+            {
+                resume.Body.Instructions.Remove(item);
+                resumeGame.Body.Instructions.Add(item);
+            }
+            var resumeIl = resume.Body.GetILProcessor();
+            resumeIl.Emit(OpCodes.Ldarg_0);
+            resumeIl.Emit(OpCodes.Call, resumeGame);
+            resumeIl.Emit(OpCodes.Ret);
+
+            // MonoGame stores only the OnStopped continuation. Preserve the original
+            // task as well so a fault before first draw can be reported instead of hanging.
+            var view = module.GetType("Microsoft.Xna.Framework.MonoGameAndroidGameView");
+            var run = view.Methods.Single(m => m.Name == "Run" && m.Parameters.Count == 1);
+            var start = run.Body.Instructions.Single(i => i.OpCode == OpCodes.Callvirt &&
+                ((MethodReference)i.Operand).Name == "StartNew");
+            var task = new FieldDefinition("SvlRenderTask", FieldAttributes.Public | FieldAttributes.Static,
+                ((MethodReference)start.Operand).ReturnType);
+            activity.Fields.Add(task);
+            var runIl = run.Body.GetILProcessor();
+            runIl.InsertAfter(start, runIl.Create(OpCodes.Stsfld, task));
+            runIl.InsertAfter(start, runIl.Create(OpCodes.Dup));
+            Directory.CreateDirectory(Path.GetDirectoryName(Destination));
+            module.Write(Destination, new WriterParameters { DeterministicMvid = true });
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <PropertyGroup>
+    <_SvlOriginalFramework>$(PkgMonoGame_Framework_Android)/lib/net8.0-android34.0/MonoGame.Framework.dll</_SvlOriginalFramework>
+    <_SvlAudioTargets>$(MSBuildThisFileFullPath)</_SvlAudioTargets>
+  </PropertyGroup>
+  <Target Name="SvlPrepareAudioFramework" BeforeTargets="ResolveAssemblyReferences"
+          DependsOnTargets="SvlGenerateAudioFramework">
+    <ItemGroup>
+      <Reference Include="MonoGame.Framework" HintPath="$(IntermediateOutputPath)svl-audio/MonoGame.Framework.dll"
+                 Private="true" />
+      <FileWrites Include="$(IntermediateOutputPath)svl-audio/MonoGame.Framework.dll" />
+    </ItemGroup>
+  </Target>
+  <Target Name="SvlGenerateAudioFramework" Inputs="$(_SvlOriginalFramework);$(_SvlAudioTargets)"
+          Outputs="$(IntermediateOutputPath)svl-audio/MonoGame.Framework.dll">
+    <SvlExtendMonoGameAudio Source="$(_SvlOriginalFramework)"
+                            Destination="$(IntermediateOutputPath)svl-audio/MonoGame.Framework.dll" />
+  </Target>
+</Project>

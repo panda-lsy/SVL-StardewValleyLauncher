@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="SteamKit2" Version="3.5.0" />
+    <ProjectReference Include="..\..\SVL.Core.Platform\SVL.Core.Platform.csproj" />
+    <Compile Include="..\..\SVL.Android\SvlAndroidSteamCmDiscovery.cs" Link="SvlAndroidSteamCmDiscovery.cs" />
+    <Compile Include="..\..\SVL.Android\SvlAndroidSteamTransport.cs" Link="SvlAndroidSteamTransport.cs" />
+    <Compile Include="..\..\SVL.Android\SvlSteamKitMobileDepotClient.cs" Link="SvlSteamKitMobileDepotClient.cs" />
+    <Compile Include="..\..\SVL.Android\SvlSteamMobileAuthenticator.cs" Link="SvlSteamMobileAuthenticator.cs" />
+    <Compile Include="..\..\SVL.Android\SteamMobileSessionStore.cs" Link="SteamMobileSessionStore.cs" />
+    <Compile Include="..\..\SVL.Android\SteamMobileDepotCatalog.cs" Link="SteamMobileDepotCatalog.cs" />
+    <Compile Include="..\..\SVL.Android\SteamMobileCdnDirectory.cs" Link="SteamMobileCdnDirectory.cs" />
+    <Compile Include="..\..\SVL.Android\SteamMobileDepotInstallPaths.cs" Link="SteamMobileDepotInstallPaths.cs" />
+    <Compile Include="..\..\SVL.Avalonia\Services\SteamMobileDepotBridge.cs" Link="SteamMobileDepotBridge.cs" />
+  </ItemGroup>
+</Project>
