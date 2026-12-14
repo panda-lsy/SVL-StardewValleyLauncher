@@ -316,6 +316,22 @@ public sealed class SteamCmdPlatformTests
     }
 
     [TestMethod]
+    public void WindowsDepotLayoutAcceptsLegacyExecutableWithContent()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "svl-steamcmd-legacy-" + Guid.NewGuid().ToString("N"));
+        var content = Path.Combine(root, "Content", "Data");
+        Directory.CreateDirectory(content);
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "Stardew Valley.exe"), "synthetic executable");
+            Assert.IsFalse(SteamCmdService.HasWindowsDepotLayout(root));
+            File.WriteAllText(Path.Combine(content, "Objects.xnb"), "synthetic content");
+            Assert.IsTrue(SteamCmdService.HasWindowsDepotLayout(root));
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    [TestMethod]
     public void UnixGameCopy_ShouldPreserveExecutableModeAndInternalLinks()
     {
         if (OperatingSystem.IsWindows()) { Assert.Inconclusive("符号链接和 Unix 权限需要 Unix 系统"); return; }

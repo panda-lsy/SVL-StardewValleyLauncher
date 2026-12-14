@@ -4,6 +4,7 @@ using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using SVL.Core.Platform.IO;
 
 namespace SVL.Avalonia.Services;
 
@@ -41,7 +42,7 @@ public sealed record SteamGameVersionOption(string DisplayName, string? Manifest
 /// <summary>
 /// SteamCMD 集成服务：下载/安装 SteamCMD，登录 Steam 账号，通过 download_depot 下载
 /// Stardew Valley 游戏文件（AppID 413150），根据当前系统选择对应 Depot，支持按 Manifest ID
-/// 选择特定历史版本。下载走 HttpDownloadService（享受多线程与缓存）。
+/// 选择特定历史版本。SteamCMD 管理游戏文件下载和工作目录，HttpDownloadService 用于下载 SteamCMD 本身。
 /// 参考：https://developer.valvesoftware.com/wiki/SteamCMD
 /// </summary>
 public sealed partial class SteamCmdService
@@ -66,16 +67,36 @@ public sealed partial class SteamCmdService
         var root = steamCmdDirectory ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "SVL", "Avalonia", "steamcmd");
-        SteamCmdDirectory = steamCmdDirectory != null ? root : ResolveInstallDirectory(root, GetCurrentPlatform());
+        // Android 复用桌面下载页和完整 ViewModel，但 SteamCMD 本身没有 Android 构建。
+        // 构造 UI 不应执行平台支持断言；实际安装/运行仍通过 GetCurrentPlatform 明确拒绝。
+        SteamCmdDirectory = OperatingSystem.IsAndroid() ? root :
+            steamCmdDirectory != null ? root : ResolveInstallDirectory(root, GetCurrentPlatform());
     }
 
     public string SteamCmdDirectory { get; }
+
+    /// <summary>用户可启动的游戏目录独立于 SteamCMD 下载工作区与可清理缓存。</summary>
+    public string GetDefaultGameTargetPath(string? manifestId) => GetDefaultGameTargetPath(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), manifestId, GetCurrentPlatform());
+
+    internal static string GetDefaultGameTargetPath(string localAppData, string? manifestId, OSPlatform platform)
+    {
+        var version = string.IsNullOrWhiteSpace(manifestId) ? "latest" :
+            IsValidManifestId(manifestId) ? manifestId : string.Empty;
+        if (version.Length == 0) return string.Empty;
+        var depot = GetDepotId(platform).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return Path.GetFullPath(Path.Combine(localAppData, "SVL", "Avalonia", "games", "Stardew Valley", depot, version));
+    }
+
+    internal static bool IsValidManifestId(string? manifestId) => string.IsNullOrWhiteSpace(manifestId) ||
+        (manifestId.Length <= 20 && manifestId.All(char.IsAsciiDigit) && ulong.TryParse(manifestId, out var id) && id != 0);
 
     public string SteamCmdExecutablePath => RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
         ? Path.Combine(SteamCmdDirectory, "steamcmd.exe")
         : Path.Combine(SteamCmdDirectory, "steamcmd.sh");
 
-    public bool IsSteamCmdInstalled => IsCompleteInstallation(SteamCmdDirectory, GetCurrentPlatform());
+    public bool IsSteamCmdInstalled => !OperatingSystem.IsAndroid() &&
+        IsCompleteInstallation(SteamCmdDirectory, GetCurrentPlatform());
 
     internal static string ResolveInstallDirectory(string legacyRoot, OSPlatform platform)
     {
@@ -222,7 +243,7 @@ public sealed partial class SteamCmdService
         var loginArg = string.IsNullOrWhiteSpace(username)
             ? "+login anonymous"
             : $"+login {EscapeArgument(username.Trim())}";
-        var args = $"{loginArg} +app_info_print {StardewAppId} +quit";
+        var args = $"{loginArg} +app_info_update 1 +app_info_print {StardewAppId} +quit";
         // app_info_print 会输出数百行数据；完整内容仍用于解析，界面只显示状态和错误。
         Action<string>? statusLog = log == null ? null : line =>
         {
@@ -230,6 +251,9 @@ public sealed partial class SteamCmdService
         };
         var commandResult = await RunSteamCmdAsync(args, statusLog, null, cancellationToken);
         var output = commandResult.Output;
+        if (commandResult.ExitCode != 0 || output.Contains("FAILED login", StringComparison.OrdinalIgnoreCase) ||
+            IsSteamPasswordPrompt(output) || IsSteamGuardPrompt(output))
+            return [];
         var versions = ParseDepotVersions(output, GetDepotId(GetCurrentPlatform()));
         if (versions.Count > 0)
         {
@@ -475,11 +499,24 @@ public sealed partial class SteamCmdService
         string password,
         string? guardCode,
         Action<string>? log = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<CancellationToken, Task<string?>>? requestGuardCode = null,
+        Action? onAppApproval = null)
     {
-        var args = BuildLoginArgs(username, password, guardCode);
-        return RunLoginAsync(args, log, cancellationToken);
+        ArgumentException.ThrowIfNullOrWhiteSpace(username);
+        ArgumentException.ThrowIfNullOrWhiteSpace(password);
+        if (username.Any(char.IsControl) || password.Any(x => x is (char)13 or (char)10 or (char)0))
+            throw new ArgumentException("Steam 账号和密码不能包含换行或控制字符。");
+        if (!string.IsNullOrEmpty(guardCode) && !IsValidSteamGuardCode(guardCode))
+            throw new ArgumentException("Steam Guard 验证码格式不合法。", nameof(guardCode));
+        // 密码和验证码只写入子进程 stdin，不放入命令行或日志。
+        var args = BuildLoginArgs(username);
+        var secrets = new SteamCmdLoginSecrets(password, guardCode, requestGuardCode, onAppApproval);
+        return RunLoginAsync(args, secrets, log, cancellationToken);
     }
+
+    internal static bool IsValidSteamGuardCode(string? code) =>
+        code is { Length: > 0 and <= 16 } && code.All(char.IsAsciiLetterOrDigit);
 
     /// <summary>下载游戏 Depot 到目标目录（targetPath 须不存在或为空目录）。</summary>
     public async Task<SteamCmdDepotResult> DownloadGameDepotAsync(
@@ -492,7 +529,7 @@ public sealed partial class SteamCmdService
     {
         if (!IsSteamCmdInstalled)
         {
-            return new SteamCmdDepotResult(false, "SteamCMD 未安装，请先点击\"下载 SteamCMD\"", null);
+            return new SteamCmdDepotResult(false, "SteamCMD 尚未准备，请返回登录页重新登录。", null);
         }
 
         if (string.IsNullOrWhiteSpace(username))
@@ -500,13 +537,21 @@ public sealed partial class SteamCmdService
             return new SteamCmdDepotResult(false, "请先登录 Steam 账号（会话未缓存）", null);
         }
 
-        if (string.IsNullOrWhiteSpace(targetPath))
-        {
-            return new SteamCmdDepotResult(false, "请先选择游戏文件保存目录", null);
-        }
+        cancellationToken.ThrowIfCancellationRequested();
+        manifestId = string.IsNullOrWhiteSpace(manifestId) ? null : manifestId.Trim();
+        if (!IsValidManifestId(manifestId))
+            return new SteamCmdDepotResult(false, "Manifest ID 必须是有效的 Steam 数字 ID。", null);
 
+        var depotId = GetDepotId(GetCurrentPlatform());
+        var depotContentCandidates = GetDepotContentCandidates(SteamCmdDirectory, depotId, GetCurrentPlatform());
+        var cacheDir = GetGameCacheDir(manifestId);
         try
         {
+            targetPath = string.IsNullOrWhiteSpace(targetPath) ? GetDefaultGameTargetPath(manifestId) :
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetPath));
+            if (PathsOverlap(targetPath, SteamCmdDirectory) || PathsOverlap(targetPath, GameCacheRoot))
+                return new SteamCmdDepotResult(false, "请选择 SteamCMD 工作目录和缓存目录之外的安装位置。", null);
+
             if (File.Exists(targetPath))
             {
                 return new SteamCmdDepotResult(false, $"目标路径不是目录: {targetPath}", null);
@@ -522,29 +567,9 @@ public sealed partial class SteamCmdService
             return new SteamCmdDepotResult(false, $"无法检查目标目录: {ex.Message}", null);
         }
 
-        var depotId = GetDepotId(GetCurrentPlatform());
-        var depotContentCandidates = GetDepotContentCandidates(SteamCmdDirectory, depotId, GetCurrentPlatform());
         string? depotContentPath = null;
-        var cacheDir = GetGameCacheDir(manifestId);
 
-        // 命中缓存：直接从缓存复制到目标目录，跳过 SteamCMD 下载。
-        if (Directory.Exists(cacheDir) && Directory.GetFileSystemEntries(cacheDir).Length > 0)
-        {
-            log?.Invoke("命中游戏下载缓存，直接从缓存复制...");
-            try
-            {
-                Directory.CreateDirectory(targetPath);
-                CopyDirectoryContents(cacheDir, targetPath);
-                log?.Invoke($"已从缓存复制游戏文件到: {targetPath}");
-                return new SteamCmdDepotResult(true, "下载完成（来自缓存）", targetPath);
-            }
-            catch (Exception ex)
-            {
-                return new SteamCmdDepotResult(false, $"从缓存复制失败: {ex.Message}", cacheDir);
-            }
-        }
-
-        // 保留 SteamCMD 已下载的 depot，让客户端自行验证并复用文件。
+        // 每次都由 SteamCMD 检查当前账号权限，并验证和复用工作目录的 Depot 文件。
         // 只有本次命令明确报告下载完成且 Manifest 匹配时才使用该目录。
         var depotCommand = string.IsNullOrWhiteSpace(manifestId)
             ? $"download_depot {StardewAppId} {depotId}"
@@ -589,11 +614,14 @@ public sealed partial class SteamCmdService
 
             progressCts.Cancel();
 
-            if (cancellationToken.IsCancellationRequested)
-            {
-                return new SteamCmdDepotResult(false, "已取消", null);
-            }
+            cancellationToken.ThrowIfCancellationRequested();
 
+            if (commandResult.Output.Contains("FAILED login", StringComparison.OrdinalIgnoreCase) ||
+                IsSteamPasswordPrompt(commandResult.Output) || IsSteamGuardPrompt(commandResult.Output) ||
+                IsSteamAppApprovalPrompt(commandResult.Output))
+            {
+                return new SteamCmdDepotResult(false, "SteamCMD 缓存的登录已失效，请返回登录页重新登录。", null);
+            }
             if (commandResult.ExitCode != 0)
             {
                 return new SteamCmdDepotResult(false, $"SteamCMD 退出码异常: {commandResult.ExitCode}", null);
@@ -604,6 +632,9 @@ public sealed partial class SteamCmdService
             {
                 return new SteamCmdDepotResult(false, depotError, null);
             }
+            if (OperatingSystem.IsWindows() && !HasWindowsDepotLayout(depotContentPath))
+                return new SteamCmdDepotResult(false,
+                    "SteamCMD 报告完成，但目录缺少游戏主程序或 Content XNB。", null);
             log?.Invoke($"已确认 SteamCMD 游戏文件目录: {depotContentPath}");
         }
         finally
@@ -612,32 +643,47 @@ public sealed partial class SteamCmdService
             try { await monitor; } catch { }
         }
 
-        // 写入游戏缓存（供后续复用/设置清理）
+        // 在目标所在磁盘完成暂存后再发布。暂停时只清除本次复制的暂存，保留 SteamCMD 工作文件。
         try
         {
-            Directory.CreateDirectory(cacheDir);
-            CopyDirectoryContents(depotContentPath, cacheDir);
-            log?.Invoke($"游戏文件已写入缓存: {cacheDir}");
+            await Task.Run(() => InstallGameDirectory(depotContentPath, targetPath, cancellationToken), cancellationToken);
         }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return new SteamCmdDepotResult(false, $"复制游戏文件失败: {ex.Message}", depotContentPath);
+        }
+
+        // 保留已有的本机缓存管理入口。权限、校验和续传仍统一由 SteamCMD 处理。
+        try
+        {
+            if (!Directory.Exists(cacheDir))
+            {
+                await Task.Run(() => InstallGameDirectory(targetPath, cacheDir, cancellationToken), cancellationToken);
+                log?.Invoke($"游戏文件已写入缓存: {cacheDir}");
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         catch (Exception cacheEx)
         {
             log?.Invoke($"写入游戏缓存失败（忽略）: {cacheEx.Message}");
         }
 
-        // 复制到目标目录，保留 SteamCMD 的 depot 以便后续重新验证或重试。
-        // 不使用 Directory.Move：SteamCMD 和用户的保存目录可能位于不同磁盘。
-        try
-        {
-            Directory.CreateDirectory(targetPath);
-            CopyDirectoryContents(depotContentPath, targetPath);
-        }
-        catch (Exception ex)
-        {
-            return new SteamCmdDepotResult(false, $"复制游戏文件失败: {ex.Message}", depotContentPath);
-        }
-
         log?.Invoke($"游戏文件已保存到: {targetPath}");
         return new SteamCmdDepotResult(true, "下载完成", targetPath);
+    }
+
+    internal static bool HasWindowsDepotLayout(string directory)
+    {
+        var content = Path.Combine(directory, "Content");
+        return (File.Exists(Path.Combine(directory, "Stardew Valley.dll")) ||
+                File.Exists(Path.Combine(directory, "Stardew Valley.exe")) ||
+                File.Exists(Path.Combine(directory, "StardewValley.exe"))) &&
+            Directory.Exists(content) && Directory.EnumerateFiles(content, "*.xnb", new EnumerationOptions
+            {
+                RecurseSubdirectories = true,
+                AttributesToSkip = FileAttributes.ReparsePoint,
+                IgnoreInaccessible = false
+            }).Any();
     }
 
     /// <summary>游戏下载缓存根目录（可在设置中清理）。</summary>
@@ -678,18 +724,58 @@ public sealed partial class SteamCmdService
         }
     }
 
-    /// <summary>把 sourceDir 的内容复制到 destDir（保留目录结构）。</summary>
-    internal static void CopyDirectoryContents(string sourceDir, string destDir)
+    private static bool PathsOverlap(string left, string right)
     {
-        var root = Path.GetFullPath(sourceDir);
-        CopyDirectoryContentsCore(root, destDir, root);
+        static bool Contains(string root, string path)
+        {
+            var relative = Path.GetRelativePath(root, path);
+            return relative != ".." && !Path.IsPathRooted(relative) &&
+                !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+        }
+        return Contains(left, right) || Contains(right, left);
     }
 
-    private static void CopyDirectoryContentsCore(string sourceDir, string destDir, string sourceRoot)
+    internal static void InstallGameDirectory(string sourceDir, string targetDir, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        var parent = Path.GetDirectoryName(targetDir) ?? throw new IOException("请选择非根目录的安装位置。");
+        Directory.CreateDirectory(parent);
+        var staging = Path.Combine(parent, ".svl-game-install-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            CopyDirectoryContents(sourceDir, staging, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            var existed = Directory.Exists(targetDir);
+            if (existed) Directory.Delete(targetDir, recursive: false);
+            try { Directory.Move(staging, targetDir); }
+            catch
+            {
+                if (existed && !File.Exists(targetDir)) Directory.CreateDirectory(targetDir);
+                throw;
+            }
+        }
+        finally
+        {
+            TryDeleteDirectory(staging);
+        }
+    }
+
+    /// <summary>把 sourceDir 的内容复制到 destDir（保留目录结构）。</summary>
+    internal static void CopyDirectoryContents(string sourceDir, string destDir, CancellationToken cancellationToken = default)
+    {
+        var root = Path.GetFullPath(sourceDir);
+        var buffer = new byte[128 * 1024];
+        CopyDirectoryContentsCore(root, destDir, root, buffer, cancellationToken);
+    }
+
+    private static void CopyDirectoryContentsCore(
+        string sourceDir, string destDir, string sourceRoot, byte[] buffer, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         Directory.CreateDirectory(destDir);
         foreach (var item in new DirectoryInfo(sourceDir).EnumerateFileSystemInfos())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var target = Path.Combine(destDir, item.Name);
             if (!OperatingSystem.IsWindows() && item.LinkTarget is { } link)
             {
@@ -704,11 +790,21 @@ public sealed partial class SteamCmdService
             }
             else if (item is DirectoryInfo directory)
             {
-                CopyDirectoryContentsCore(directory.FullName, target, sourceRoot);
+                CopyDirectoryContentsCore(directory.FullName, target, sourceRoot, buffer, cancellationToken);
             }
             else
             {
-                File.Copy(item.FullName, target, overwrite: true);
+                if ((item.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException($"游戏文件包含不支持的重解析点: {item.FullName}");
+                using (var source = File.OpenRead(item.FullName))
+                using (var destination = File.Create(target))
+                {
+                    while (source.Read(buffer) is var read && read > 0)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        destination.Write(buffer, 0, read);
+                    }
+                }
                 if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(target, File.GetUnixFileMode(item.FullName));
             }
         }
@@ -839,29 +935,46 @@ public sealed partial class SteamCmdService
             return;
         }
 
+        if (IsCredentialBearingCustomCommand(trimmed))
+            throw new InvalidOperationException(
+                "账号、密码和 Steam Guard 只能通过登录页输入，禁止将登录指令放入会记录日志的自定义命令栏。");
+
         log?.Invoke($"[SteamCMD] 执行自定义指令: +{trimmed}");
 
         var arguments = $"+{trimmed} +quit";
         await RunSteamCmdAsync(arguments, log, null, cancellationToken);
     }
 
-    private static string BuildLoginArgs(string username, string password, string? guardCode)
-    {
-        var sb = new StringBuilder($"+login {EscapeArgument(username)} {EscapeArgument(password)}");
-        if (!string.IsNullOrWhiteSpace(guardCode))
-        {
-            sb.Append(' ').Append(EscapeArgument(guardCode.Trim()));
-        }
+    internal static string BuildLoginArgs(string username) =>
+        "+login " + EscapeArgument(username);
 
-        return sb.ToString();
-    }
+    internal static bool IsSteamPasswordPrompt(string prompt) =>
+        Regex.IsMatch(prompt, @"(?i)(?:^|\s)(?:enter\s+)?password\s*[:>]") ||
+        prompt.Contains("enter your password", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsSteamGuardPrompt(string prompt) =>
+        Regex.IsMatch(prompt, @"(?i)(?:enter|input|type)[^\r\n]{0,80}(?:steam\s*guard|two.factor|authenticator|e-?mail)[^\r\n]{0,40}code") ||
+        Regex.IsMatch(prompt, @"(?i)(?:enter|input|type)[^\r\n]{0,40}code[^\r\n]{0,80}(?:steam\s*guard|two.factor|authenticator|e-?mail)") ||
+        Regex.IsMatch(prompt, @"(?i)(?:steam\s*guard|two.factor|authenticator|e-?mail|steam\s*guard\s*app)\s*code\s*[:>]");
+
+    internal static bool IsSteamAppApprovalPrompt(string prompt) =>
+        Regex.IsMatch(prompt, @"(?i)waiting\s+for\s+(?:the\s+)?(?:login\s+)?(?:confirmation|approval)(?:[\s.:!]|$)") ||
+        Regex.IsMatch(prompt, @"(?i)\b(?:confirm|approve|accept)\b[^\r\n]{0,120}\b(?:steam\s+(?:mobile\s+)?(?:app|authenticator)|mobile\s+(?:app|device|authenticator)|(?:your|the)\s+phone)\b") ||
+        Regex.IsMatch(prompt, @"(?i)\bsteam\s+(?:mobile\s+)?(?:app|authenticator)\b[^\r\n]{0,120}\b(?:confirm|approve|accept)\b");
+
+    internal static bool IsCredentialBearingCustomCommand(string command) =>
+        Regex.IsMatch(command,
+            @"(?i)(?:^|\s|\+)login\s|set_steam_guard_code|\bpassword\s",
+            RegexOptions.CultureInvariant);
+
+    private sealed record SteamCmdLoginSecrets(
+        string Password, string? GuardCode, Func<CancellationToken, Task<string?>>? RequestGuardCode,
+        Action? OnAppApproval);
 
     private async Task<SteamCmdLoginResult> RunLoginAsync(
-        string args,
-        Action<string>? log,
-        CancellationToken cancellationToken)
+        string args, SteamCmdLoginSecrets secrets, Action<string>? log, CancellationToken cancellationToken)
     {
-        var result = await RunSteamCmdAsync(args + " +quit", log, null, cancellationToken);
+        var result = await RunSteamCmdAsync(args + " +quit", log, null, cancellationToken, secrets);
         return ClassifyLoginResult(result.ExitCode, result.Output);
     }
 
@@ -954,7 +1067,8 @@ public sealed partial class SteamCmdService
         string arguments,
         Action<string>? log,
         Action<double>? onProgress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        SteamCmdLoginSecrets? loginSecrets = null)
     {
         await SteamCmdLock.WaitAsync(cancellationToken);
         try
@@ -968,7 +1082,8 @@ public sealed partial class SteamCmdService
                 await Task.Run(KillLeftoverSteamCmdProcesses);
                 Trace($"RunSteamCmd 清理完成，第 {attempt} 次执行: {RedactArgs(arguments)}");
 
-                var (exitCode, selfUpdated) = await RunSteamCmdOnceAsync(arguments, log, onProgress, cancellationToken);
+                var (exitCode, selfUpdated) = await RunSteamCmdOnceAsync(arguments, log, onProgress,
+                    cancellationToken, loginSecrets);
                 Trace($"RunSteamCmd 完成 attempt={attempt} exitCode={exitCode} selfUpdated={selfUpdated}");
 
                 if (!selfUpdated)
@@ -1044,7 +1159,8 @@ public sealed partial class SteamCmdService
         string arguments,
         Action<string>? log,
         Action<double>? onProgress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        SteamCmdLoginSecrets? loginSecrets)
     {
         _lastOutput.Clear();
 
@@ -1062,53 +1178,117 @@ public sealed partial class SteamCmdService
             StandardErrorEncoding = Encoding.UTF8
         };
 
+        var consoleLogs = new[] { "console.log", "console_log.txt" }
+            .Select(name => Path.Combine(SteamCmdDirectory, "logs", name))
+            .Select(path => (Path: path, Offset: File.Exists(path) ? new FileInfo(path).Length : 0L))
+            .ToArray();
         using var process = new Process { StartInfo = startInfo };
+        cancellationToken.ThrowIfCancellationRequested();
         process.Start();
         Trace("  进程已启动");
 
-        // 关闭 stdin：避免 SteamCMD 在等待验证码输入时挂起
-        process.StandardInput.Close();
+        // stdin 在登录挑战期间保持打开；只在 SteamCMD 明确提示 Password /
+        // Steam Guard 时写入对应信息，避免已有缓存会话把密码当作普通命令读取。
+        // 不在 ProcessStartInfo.Arguments、Windows 进程列表或应用日志存储密码。
 
-        var outputLines = new List<string>();
+        if (loginSecrets is null) process.StandardInput.Close();
+        using var inputLifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var syncLock = new object();
         var displayLock = new object();
         var lastDisplayed = new Dictionary<string, long>(StringComparer.Ordinal);
         var selfUpdated = false;
         var osAssertionReported = 0;
+        var loginInputSync = new object();
+        var passwordSent = false;
+        var guardRequested = false;
+        var appApprovalReported = false;
+        Task? guardTask = null;
+        string? submittedGuardCode = loginSecrets?.GuardCode;
 
-        // SteamCMD 重定向 stdout 时会对输出做块缓冲，导致日志不是实时显示。
-        // SteamCMD 同时会把自己写的控制台日志落盘（logs/console.log 等，实时写入）。
-        // 存在日志文件时同时 tail；stdout/stderr 仍需处理，以防旧日志文件不再更新。
-        var logFile = ResolveSteamLogFile();
-        var useFileLog = logFile != null;
-
-        // 处理一行输出：解析进度/自更新标记，并（可选）转发到日志。
-        void ProcessLine(string raw, bool display)
+        void FeedLoginPrompt(string prompt)
         {
+            if (loginSecrets is not { } credentials || inputLifetime.IsCancellationRequested || process.HasExited) return;
+            lock (loginInputSync)
+            {
+                if (!passwordSent && IsSteamPasswordPrompt(prompt))
+                {
+                    passwordSent = true;
+                    process.StandardInput.WriteLine(credentials.Password);
+                    process.StandardInput.Flush();
+                    return;
+                }
+
+                if (!guardRequested && IsSteamGuardPrompt(prompt))
+                {
+                    // 同一个提示会同时出现在 stdout/stderr 和控制台日志，最多提交一次。
+                    guardRequested = true;
+                    guardTask = Task.Run(async () =>
+                    {
+                        try
+                        {
+                            var code = credentials.GuardCode;
+                            if (string.IsNullOrEmpty(code) && credentials.RequestGuardCode is { } request)
+                                code = await request(inputLifetime.Token).WaitAsync(inputLifetime.Token);
+                            lock (loginInputSync)
+                            {
+                                if (inputLifetime.IsCancellationRequested || process.HasExited) return;
+                                if (!IsValidSteamGuardCode(code))
+                                {
+                                    TryKillProcess(process);
+                                    return;
+                                }
+                                submittedGuardCode = code;
+                                process.StandardInput.WriteLine(code);
+                                process.StandardInput.Flush();
+                            }
+                        }
+                        catch (OperationCanceledException) when (inputLifetime.IsCancellationRequested) { }
+                        catch { TryKillProcess(process); }
+                    });
+                }
+                else if (!guardRequested && !appApprovalReported && IsSteamAppApprovalPrompt(prompt))
+                {
+                    appApprovalReported = true;
+                    credentials.OnAppApproval?.Invoke();
+                }
+            }
+        }
+
+        void ProcessLine(string raw)
+        {
+            // 先识别原始提示，再过滤所有由本应用接收的输出（包括用于分类的缓冲区）。
+            FeedLoginPrompt(raw);
+            if (loginSecrets is { } credentials)
+            {
+                lock (loginInputSync)
+                {
+                    raw = raw.Replace(credentials.Password, "[Steam 密码已隐藏]", StringComparison.Ordinal);
+                    if (!string.IsNullOrEmpty(submittedGuardCode))
+                        raw = raw.Replace(submittedGuardCode, "[Steam Guard 已隐藏]", StringComparison.Ordinal);
+                }
+            }
             var trimmed = raw.Trim();
             if (trimmed.Length == 0)
             {
                 return;
             }
 
+            lock (syncLock) _lastOutput.AppendLine(raw);
             if (IsOsTypeEnumerationAssertion(trimmed))
             {
-                if (display && Interlocked.Exchange(ref osAssertionReported, 1) == 0)
+                if (Interlocked.Exchange(ref osAssertionReported, 1) == 0)
                     log?.Invoke("[SteamCMD] 已折叠重复的系统类型检查提示，正在等待客户端更新或登录结果。");
                 return;
             }
 
-            if (display)
+            lock (displayLock)
             {
-                lock (displayLock)
+                var now = Environment.TickCount64;
+                if (!lastDisplayed.TryGetValue(trimmed, out var last) || now - last >= 2000)
                 {
-                    var now = Environment.TickCount64;
-                    if (!lastDisplayed.TryGetValue(trimmed, out var last) || now - last >= 2000)
-                    {
-                        if (lastDisplayed.Count >= 256) lastDisplayed.Clear();
-                        lastDisplayed[trimmed] = now;
-                        log?.Invoke(trimmed);
-                    }
+                    if (lastDisplayed.Count >= 256) lastDisplayed.Clear();
+                    lastDisplayed[trimmed] = now;
+                    log?.Invoke(trimmed);
                 }
             }
 
@@ -1133,106 +1313,34 @@ public sealed partial class SteamCmdService
             }
         }
 
-        var readTask = Task.Run(async () =>
+        async Task ReadOutputAsync(StreamReader reader)
         {
             try
             {
-                // SteamCMD 的 depot 下载进度用 \r 原地刷新（无换行），ReadLineAsync 抓不到。
-                // 改为读原始字符流，扫描 progress 并提取完整行。
+                // 两条管道均可出现没有换行的登录提示和用 \r 刷新的进度。
                 var buffer = new char[4096];
-                var pending = new StringBuilder();
-                while (!cancellationToken.IsCancellationRequested)
+                var pending = string.Empty;
+                while (await reader.ReadAsync(buffer.AsMemory(), cancellationToken) is var read && read > 0)
                 {
-                    var read = await process.StandardOutput.ReadAsync(buffer, 0, buffer.Length);
-                    if (read <= 0)
-                    {
-                        break;
-                    }
-
-                    pending.Append(buffer, 0, read);
-                    var text = pending.ToString();
-
-                    // 从原始文本扫描进度（兼容 \r 原地刷新）
-                    ParseProgress(text, onProgress);
-
-                    // 提取完整行（按 \n 切分，保留最后一段不完整行）
-                    var lines = text.Split('\n');
-                    pending.Clear();
-                    pending.Append(lines[^1]);
-                    for (var i = 0; i < lines.Length - 1; i++)
-                    {
-                        var line = lines[i].TrimEnd('\r');
-                        if (line.Length == 0)
-                        {
-                            continue;
-                        }
-
-                        lock (syncLock)
-                        {
-                            outputLines.Add(line);
-                            _lastOutput.AppendLine(line);
-                        }
-
-                        // 同时读取 stdout 和日志文件，避免旧日志文件存在时丢失真正的错误。
-                        ProcessLine(line, true);
-                    }
+                    var lines = (pending + new string(buffer, 0, read)).Split(['\r', '\n']);
+                    foreach (var line in lines.AsSpan(0, lines.Length - 1)) ProcessLine(line);
+                    pending = lines[^1];
+                    FeedLoginPrompt(pending);
+                    ParseProgress(pending, onProgress);
                 }
+                ProcessLine(pending);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+            catch (IOException) { }
+        }
 
-                // 处理最后一段不完整行
-                var tail = pending.ToString().TrimEnd('\r');
-                if (tail.Length > 0)
-                {
-                    lock (syncLock)
-                    {
-                        outputLines.Add(tail);
-                        _lastOutput.AppendLine(tail);
-                    }
-                    ProcessLine(tail, true);
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                // 正常取消
-            }
-            catch
-            {
-                // 进程被杀/管道中断等读取异常，避免未处理异常导致闪退
-            }
-        }, cancellationToken);
-
-        var errorTask = Task.Run(async () =>
+        var outputTasks = new List<Task>
         {
-            try
-            {
-                while (!cancellationToken.IsCancellationRequested)
-                {
-                    var line = await process.StandardError.ReadLineAsync(cancellationToken);
-                    if (line == null)
-                    {
-                        break;
-                    }
-
-                    lock (syncLock)
-                    {
-                        _lastOutput.AppendLine(line);
-                    }
-
-                    ProcessLine(line, true);
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                // 正常取消
-            }
-            catch
-            {
-                // 进程被杀/管道中断等读取异常，避免未处理异常导致闪退
-            }
-        }, cancellationToken);
-
-        var tailTask = useFileLog
-            ? Task.Run(() => TailSteamLogFile(logFile!, process, ProcessLine, syncLock, cancellationToken))
-            : null;
+            Task.Run(() => ReadOutputAsync(process.StandardOutput)),
+            Task.Run(() => ReadOutputAsync(process.StandardError))
+        };
+        outputTasks.AddRange(consoleLogs.Select(logFile => Task.Run(() =>
+            TailSteamLogFile(logFile.Path, logFile.Offset, process, ProcessLine, cancellationToken))));
 
         try
         {
@@ -1242,126 +1350,53 @@ public sealed partial class SteamCmdService
         catch (OperationCanceledException)
         {
             TryKillProcess(process);
-            throw;
+            try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)); }
+            catch (TimeoutException) { }
+        }
+        finally
+        {
+            inputLifetime.Cancel();
+            await Task.WhenAll(outputTasks);
+            if (guardTask is not null) await guardTask;
         }
 
-        try
-        {
-            var allTasks = new List<Task> { readTask, errorTask };
-            if (tailTask != null)
-            {
-                allTasks.Add(tailTask);
-            }
-            await Task.WhenAll(allTasks);
-        }
-        catch (OperationCanceledException)
-        {
-            // 进程已退出，读取任务被取消是正常路径
-        }
-        catch
-        {
-            // 读取任务不应抛出未处理异常；此处兜底避免闪退
-        }
-
+        cancellationToken.ThrowIfCancellationRequested();
         return (process.ExitCode, selfUpdated);
     }
 
-    /// <summary>查找 SteamCMD 实时写入的控制台日志文件（日志目录下候选文件名），找不到返回 null。</summary>
-    private string? ResolveSteamLogFile()
-    {
-        var candidates = new[]
-        {
-            Path.Combine(SteamCmdDirectory, "logs", "console.log"),
-            Path.Combine(SteamCmdDirectory, "logs", "console_log.txt")
-        };
-
-        // SteamCMD 启动后很快创建日志文件；短暂轮询等待其出现。
-        for (var i = 0; i < 8; i++)
-        {
-            foreach (var candidate in candidates)
-            {
-                if (File.Exists(candidate) && new FileInfo(candidate).Length > 0)
-                {
-                    return candidate;
-                }
-            }
-
-            Thread.Sleep(100);
-        }
-
-        return null;
-    }
-
-    /// <summary>实时 tail SteamCMD 的日志文件，把新增行转发到日志/进度/自更新解析，直到进程退出或取消。</summary>
-    private async Task TailSteamLogFile(
-        string filePath,
-        Process process,
-        Action<string, bool> processLine,
-        object syncLock,
-        CancellationToken cancellationToken)
+    /// <summary>只读取本次 SteamCMD 进程启动后写入的控制台日志。</summary>
+    private static async Task TailSteamLogFile(
+        string filePath, long offset, Process process, Action<string> processLine, CancellationToken cancellationToken)
     {
         try
         {
-            long offset = 0;
-            if (File.Exists(filePath))
+            while (!cancellationToken.IsCancellationRequested)
             {
-                offset = new FileInfo(filePath).Length;
-            }
-
-            while (!cancellationToken.IsCancellationRequested && !process.HasExited)
-            {
+                var exited = process.HasExited;
                 try
                 {
-                    if (!File.Exists(filePath))
+                    if (File.Exists(filePath))
                     {
-                        await Task.Delay(200, cancellationToken);
-                        continue;
-                    }
-
-                    using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                    if (offset < fs.Length)
-                    {
-                        fs.Seek(offset, SeekOrigin.Begin);
-                        using var reader = new StreamReader(fs, Encoding.UTF8);
-                        var content = await reader.ReadToEndAsync(cancellationToken);
-                        offset = fs.Position;
-
-                        if (!string.IsNullOrWhiteSpace(content))
+                        using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                        if (offset > stream.Length) offset = 0;
+                        if (offset < stream.Length)
                         {
-                            foreach (var raw in content.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
-                            {
-                                lock (syncLock)
-                                {
-                                    _lastOutput.AppendLine(raw);
-                                }
-
-                                processLine(raw, true);
-                            }
+                            stream.Seek(offset, SeekOrigin.Begin);
+                            using var reader = new StreamReader(stream, Encoding.UTF8);
+                            var content = await reader.ReadToEndAsync(cancellationToken);
+                            offset = stream.Position;
+                            foreach (var line in content.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+                                processLine(line);
                         }
                     }
-                    else
-                    {
-                        await Task.Delay(200, cancellationToken);
-                    }
                 }
-                catch (OperationCanceledException)
-                {
-                    break;
-                }
-                catch
-                {
-                    await Task.Delay(500, cancellationToken);
-                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                if (exited) return;
+                await Task.Delay(150, cancellationToken);
             }
         }
-        catch (OperationCanceledException)
-        {
-            // 正常取消
-        }
-        catch
-        {
-            // 文件被占用/删除等，忽略
-        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
     }
 
     // SteamCMD 下载进度有两种：进度条式 "progress: 25.63"（depot 下载，无 %）
