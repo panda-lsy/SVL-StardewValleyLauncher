@@ -1,0 +1,180 @@
+using System.Reflection;
+using System.Runtime.Loader;
+using System.Security.Cryptography;
+using Microsoft.Xna.Framework;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+using SVL.Core.Platform.Services;
+
+namespace SVL.Android;
+
+public static class PcSmapiStatus
+{
+    internal static Action<string>? Report;
+    internal static string? BaseDirectory;
+    internal static string? InstanceDirectory;
+
+    // MonoGame 由 APK 提供，SMAPI 从内存加载。Cecil 需要的是原始桌面 API
+    // 元数据，不能把 APK 内的模块名当作根目录下的 DLL，也不能执行 PC MonoGame。
+    public static string MetadataPath(Assembly assembly) => assembly.GetName().Name switch
+    {
+        "MonoGame.Framework" => Path.Combine(BaseDirectory!, "MonoGame.Framework.dll"),
+        "Stardew Valley" => Path.Combine(BaseDirectory!, "Stardew Valley.dll"),
+        "StardewModdingAPI" => Path.Combine(InstanceDirectory!, PcSmapiInstance.Entry),
+        "SMAPI.Toolkit.CoreInterfaces" => Path.Combine(InstanceDirectory!, "smapi-internal", "SMAPI.Toolkit.CoreInterfaces.dll"),
+        _ => throw new NotSupportedException($"SMAPI 请求了不支持的程序集元数据：{assembly.GetName().Name}")
+    };
+
+    public static string ModulePath(System.Reflection.Module module) => MetadataPath(module.Assembly);
+    // 只把启动阶段传给遮罩，不把 Mod 自定义内容、路径、聊天或账号信息复制到系统日志。
+    public static void Observe(string source, string? message, int level)
+    {
+        if (Report == null || source != "SMAPI" || message == null) return;
+        if (message.StartsWith("Loading mod", StringComparison.OrdinalIgnoreCase)) Report("SMAPI 正在加载 Mod");
+        else if (message.StartsWith("Loaded ", StringComparison.Ordinal) && message.Contains(" mod") &&
+                 int.TryParse(message.Split(' ')[1], out var count)) Report($"SMAPI 已加载 {count} 个 Mod");
+        else if (level == 4) Report("SMAPI 报告错误，请查看 SMAPI 日志");
+    }
+}
+
+/// <summary>仅适配用户导入的 SMAPI 4.5.2 Linux 托管入口。Android 持有异步游戏循环的所有权。</summary>
+internal sealed class PcSmapiHost : IDisposable
+{
+    private const string Core = "StardewModdingAPI.Framework.SCore";
+    private const BindingFlags Members = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+    private const string EntryHash = "D0D40338AFCE227C7C69AF555D7ABD4A7077A4C9CF5FE2C2A94AE685CC79D88A";
+    private readonly string _instance;
+    private readonly string _libraries;
+    private readonly Action<string> _report;
+    private readonly byte[] _entry;
+    private IDisposable? _core;
+
+    public PcSmapiHost(string gameRoot, string instance, Action<string> report)
+    {
+        _instance = instance;
+        _libraries = Path.Combine(instance, "smapi-internal");
+        _report = report;
+        var source = File.ReadAllBytes(Path.Combine(instance, PcSmapiInstance.Entry));
+        if (Convert.ToHexString(SHA256.HashData(source)) != EntryHash)
+            throw new InvalidDataException("SMAPI 运行文件不匹配，请用官方 4.5.2 安装包新建实例。");
+        _entry = AdaptEntry(source, gameRoot, _libraries);
+    }
+
+    private Assembly? Resolve(AssemblyLoadContext context, AssemblyName name)
+    {
+        if (name.Name is not ("SMAPI.Toolkit" or "SMAPI.Toolkit.CoreInterfaces" or "Markdig" or
+            "0Harmony" or "MonoMod.Common" or "Mono.Cecil.Mdb" or "Mono.Cecil.Pdb" or
+            "Newtonsoft.Json" or "Pathoschild.Http.Client" or "Pintail" or
+            "System.Net.Http.Formatting" or "TMXTile" or "VdfConverter")) return null;
+        var path = Path.Combine(_libraries, name.Name + ".dll");
+        if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return null;
+        return context.LoadFromAssemblyPath(path);
+    }
+
+    public Game CreateRunner()
+    {
+        _report("正在启动 SMAPI 4.5.2");
+        PcSmapiStatus.Report = _report;
+        PcSmapiStatus.BaseDirectory = PcSmapiInstance.BaseOf(_instance);
+        PcSmapiStatus.InstanceDirectory = _instance;
+        AssemblyLoadContext.Default.Resolving += Resolve;
+        using var input = new MemoryStream(_entry, writable: false);
+        var assembly = AssemblyLoadContext.Default.LoadFromStream(input);
+        var type = assembly.GetType(Core, true)!;
+        _core = (IDisposable)Activator.CreateInstance(type, Members, null,
+            [Path.Combine(_instance, "Mods"), false, null], null)!;
+        type.GetMethod("RunInteractively", Members)!.Invoke(_core, null);
+        var runner = type.GetField("Game", Members)!.GetValue(_core) as Game
+            ?? throw new InvalidOperationException("SMAPI 未建立游戏实例。");
+        _report("已创建 SMAPI 游戏入口");
+        return runner;
+    }
+
+    // 在内存中改写经过哈希校验的固定版本，保留原始文件，不使用桌面可执行文件。
+    internal static byte[] AdaptEntry(byte[] source, string root, string libraries)
+    {
+        using var resolver = new DefaultAssemblyResolver();
+        resolver.AddSearchDirectory(libraries);
+        resolver.AddSearchDirectory(root);
+        using var input = new MemoryStream(source);
+        using var module = ModuleDefinition.ReadModule(input, new ReaderParameters { AssemblyResolver = resolver });
+        static void Replace(Instruction instruction, OpCode code, object? operand = null)
+        {
+            instruction.OpCode = code;
+            instruction.Operand = operand;
+        }
+
+        var early = module.GetType("StardewModdingAPI.EarlyConstants").Methods.Single(m => m.Name == ".cctor");
+        var code = early.Body.Instructions;
+        if (code[3].Operand is not FieldReference { Name: "<GamePath>k__BackingField" } ||
+            code[5].Operand as string != "smapi-internal")
+            throw new InvalidDataException("SMAPI 路径初始化结构不匹配。");
+        Replace(code[0], OpCodes.Ldstr, root);
+        Replace(code[1], OpCodes.Nop);
+        Replace(code[2], OpCodes.Nop);
+        code[5].Operand = libraries;
+        var core = module.GetType(Core);
+        var mapPath = module.ImportReference(typeof(PcSmapiStatus).GetMethod(nameof(PcSmapiStatus.ModulePath))!);
+        var metadataPath = module.ImportReference(typeof(PcSmapiStatus).GetMethod(nameof(PcSmapiStatus.MetadataPath))!);
+        foreach (var type in module.GetTypes().Where(t => t.FullName.StartsWith(
+                     "StardewModdingAPI.Framework.ModLoading.PlatformAssemblyMap", StringComparison.Ordinal) ||
+                     t.FullName == "StardewModdingAPI.Constants"))
+        foreach (var method in type.Methods.Where(m => m.HasBody))
+        foreach (var i in method.Body.Instructions)
+        {
+            if (i.Operand is MethodReference { DeclaringType.FullName: "System.Reflection.Module", Name: "get_FullyQualifiedName" })
+                Replace(i, OpCodes.Call, mapPath);
+            if (i.Operand is MethodReference { DeclaringType.FullName: "System.Reflection.Assembly", Name: "get_Location" })
+                Replace(i, OpCodes.Call, metadataPath);
+        }
+        var monitor = module.GetType("StardewModdingAPI.Framework.Monitor");
+        var log = monitor.Methods.Single(m => m.Name == "Log");
+        var il = log.Body.GetILProcessor();
+        var first = log.Body.Instructions[0];
+        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+        il.InsertBefore(first, il.Create(OpCodes.Ldfld, monitor.Fields.Single(f => f.Name == "Source")));
+        il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
+        il.InsertBefore(first, il.Create(OpCodes.Ldarg_2));
+        il.InsertBefore(first, il.Create(OpCodes.Call, module.ImportReference(
+            typeof(PcSmapiStatus).GetMethod(nameof(PcSmapiStatus.Observe))!)));
+        var run = core.Methods.Single(m => m.Name == "RunInteractively");
+        var call = run.Body.Instructions.Single(i => i.Operand is MethodReference
+            { Name: "Run", DeclaringType.FullName: "Microsoft.Xna.Framework.Game" });
+        if (call.Next.Next.Next.Operand is not MethodReference { Name: "Dispose" })
+            throw new InvalidDataException("SMAPI 游戏循环入口不匹配。");
+        // 桌面 Run 是阻塞式；Android 需先挂载 Surface，不能在 Run 返回时释放 SCore。
+        Replace(call, OpCodes.Pop);
+        Replace(call.Next, OpCodes.Nop);
+        Replace(call.Next.Next, OpCodes.Nop);
+        Replace(call.Next.Next.Next, OpCodes.Nop);
+        // Android 没有控制台。把初始化错误交给加载页显示，不等待键盘输入。
+        var initCatch = run.Body.ExceptionHandlers.First(e => e.HandlerType == ExceptionHandlerType.Catch);
+        Replace(initCatch.HandlerStart, OpCodes.Pop);
+        Replace(initCatch.HandlerStart.Next, OpCodes.Rethrow);
+        foreach (var method in core.Methods.Where(m => m.Name == "Dispose" && m.HasBody))
+            foreach (var item in method.Body.Instructions)
+                if (item.Operand is MethodReference { Name: "Exit", DeclaringType.FullName: "System.Environment" }
+                    or MethodReference { Name: "Dispose", DeclaringType.FullName: "Microsoft.Xna.Framework.Game" })
+                    Replace(item, OpCodes.Pop);
+        foreach (var method in core.Methods.Where(m => m.Name == "UpdateWindowTitles"))
+        {
+            method.Body = new Mono.Cecil.Cil.MethodBody(method);
+            method.Body.GetILProcessor().Emit(OpCodes.Ret);
+        }
+        using var adapted = new MemoryStream();
+        module.Write(adapted);
+        return adapted.ToArray();
+    }
+
+    public void Dispose()
+    {
+        try { _core?.Dispose(); }
+        catch (Exception ex) { global::Android.Util.Log.Warn("SVL.PcHost", ex.Message); }
+        finally
+        {
+            PcSmapiStatus.Report = null;
+            PcSmapiStatus.BaseDirectory = PcSmapiStatus.InstanceDirectory = null;
+            AssemblyLoadContext.Default.Resolving -= Resolve;
+        }
+    }
+}

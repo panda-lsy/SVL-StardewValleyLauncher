@@ -1,0 +1,177 @@
+using System.Reflection;
+using System.Runtime.Loader;
+using Microsoft.Xna.Framework;
+using SVL.Core.Platform.Services;
+
+namespace SVL.Android;
+
+/// <summary>
+/// SVL 自有 PC GameRunner 入口加载器（实验性）。
+/// 只从已导入的游戏私有目录读取用户自己的 .NET 程序集。
+/// AndroidGameActivity 提供窗口/图形生命周期，不调用桌面 Program.Main。
+/// 资源由 Base 只读提供，SMAPI 版本的 Mods 和运行文件独立存放。
+/// </summary>
+internal sealed class SvlPcManagedEntryLoader : IDisposable
+{
+    private readonly string _gameRoot;
+    private readonly SvlPcGameContentSource _gameContent;
+    private bool _activeContentSource;
+    private bool _registered;
+    private bool _disposed;
+    private Game? _createdRunner;
+    private Type? _runnerType;
+    private PcSmapiHost? _smapi;
+    private string? _gameTypeName;
+    private string? _assemblyPath;
+
+    public SvlPcManagedEntryLoader(string gameDirectory, SvlPcGameContentSource? gameContent = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gameDirectory);
+        _gameRoot = Path.GetFullPath(gameDirectory);
+        if (!Directory.Exists(_gameRoot))
+            throw new DirectoryNotFoundException("PC 游戏版本目录不存在：" + _gameRoot);
+        _gameContent = gameContent ?? new SvlPcGameContentSource(_gameRoot);
+        if (!Path.GetFullPath(_gameContent.ContentDirectory).Equals(
+                Path.GetFullPath(Path.Combine(_gameRoot, "Content")),
+                StringComparison.Ordinal))
+            throw new InvalidOperationException("资源源目录与 SVL 私有游戏版本路径不一致。");
+    }
+
+    public void Prepare(string? smapiPath, Action<string> report)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        var entry = SvlPcGameEntryInspector.Inspect(_gameRoot);
+        if (!entry.HasAndroidHostEntryCandidate)
+            throw new InvalidOperationException(
+                "无法识别 Android 可尝试的 PC 游戏入口：" + string.Join("; ", entry.Problems));
+        var gameBinary = AndroidPcGameBinaryInspector.Inspect(_gameRoot);
+        if (!gameBinary.IsEligibleForHostIntegration)
+            throw new InvalidOperationException(gameBinary.Summary);
+
+        report("正在准备 MonoGame 兼容层");
+        var binaryPath = Path.Combine(_gameRoot, "Stardew Valley.dll");
+        var privateCache = global::Android.App.Application.Context.CacheDir?.AbsolutePath
+            ?? throw new IOException("Android 私有缓存目录不存在。");
+        var patched = SvlPcMonoGameRuntimePatcher.PatchToPrivateCache(binaryPath, privateCache);
+        global::Android.Util.Log.Info("SVL.PcHost", patched.RemappedFields < 0
+            ? "PC GameRunner 直接复用私有兼容缓存。"
+            : $"PC GameRunner 兼容重写：字段 {patched.RemappedFields} 处，API/事件 {patched.RemappedMethods} 处。");
+        _assemblyPath = patched.AssemblyPath;
+        _gameTypeName = entry.GameTypeName;
+        report(patched.RemappedFields < 0 ? "已复用兼容缓存" : "已生成兼容缓存");
+        if (smapiPath != null)
+        {
+            report("正在准备独立 SMAPI 实例");
+            _smapi = new PcSmapiHost(_gameRoot, smapiPath, report);
+        }
+    }
+
+    public Game CreateGameRunner()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_assemblyPath == null || _gameTypeName == null) throw new InvalidOperationException("未准备游戏入口。");
+        AssemblyLoadContext.Default.Resolving += ResolvePrivateGameDependency;
+        _registered = true;
+        var gameAssembly = AssemblyLoadContext.Default.LoadFromAssemblyPath(_assemblyPath);
+        var gameType = _runnerType = gameAssembly.GetType(_gameTypeName, throwOnError: true)
+            ?? throw new TypeLoadException("找不到 " + _gameTypeName);
+        if (!typeof(Game).IsAssignableFrom(gameType))
+            throw new TypeLoadException(
+                $"{_gameTypeName} 不是当前 Android MonoGame 的 Game；桌面 ABI 需要重写。");
+
+        // 实验包里逐类检查 CLR 对游戏音频虚方法的加载能力，
+        // 以找出 TypeLoadException: Could not resolve signature 的具体类型。
+        foreach (var audioType in new[]
+        {
+            "StardewValley.Audio.AudioEngineWrapper",
+            "StardewValley.Audio.DummyAudioEngine",
+            "StardewValley.Audio.CueWrapper",
+            "StardewValley.SoundBankWrapper",
+            "StardewValley.DummySoundBank",
+            "StardewValley.Game1"
+        })
+        {
+            try
+            {
+                var target = gameAssembly.GetType(audioType, throwOnError: false);
+                if (target is null)
+                {
+                    global::Android.Util.Log.Warn("SVL.PcAbi", audioType + " 未定义");
+                    continue;
+                }
+                var methods = target.GetMethods(BindingFlags.Instance | BindingFlags.Public |
+                    BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+                global::Android.Util.Log.Info("SVL.PcAbi",
+                    $"{audioType} 方法签名成功解析：{methods.Length}");
+            }
+            catch (Exception ex)
+            {
+                global::Android.Util.Log.Error("SVL.PcAbi",
+                    audioType + " 方法签名加载异常：" + ex);
+            }
+        }
+
+        // 仅创建真实游戏 GameRunner；不执行 Windows Program.Main/Steam/SDL 启动器。
+        // 原版 Program.Main 会设置 GameRunner.instance，随后才调用 Run/Initialize。
+        // 缺少该步骤，Game1 构造器通过 GameRunner.instance.GetNewInstanceID() 会空引用。
+        SvlAndroidExternalContentManager.Activate(_gameContent);
+        SvlPcXact.Mount(_gameContent.ContentDirectory);
+        _activeContentSource = true;
+        var runner = (_smapi != null ? _smapi.CreateRunner() : Activator.CreateInstance(gameType) as Game)
+            ?? throw new InvalidOperationException("无法创建 PC 版 GameRunner 实例。");
+        // GameRunner 原构造器保留 MonoGame 默认 APK ContentManager，只能搜索
+        // APK Assets。运行原版 PC 资源前必须以 SVL 私有 XNB 内容源取代它。
+        runner.Content = new SvlAndroidExternalContentManager(runner.Services, _gameContent);
+        global::Android.Util.Log.Info("SVL.PcHost",
+            $"GameRunner.Content 已重定向到 SVL 私有 PC 资源（{_gameContent.AssetCount} XNB）。");
+        SvlPcGameRunnerBootstrapper.Bind(gameType, runner);
+        _createdRunner = runner;
+        global::Android.Util.Log.Info("SVL.PcHost",
+            "已绑定 GameRunner.instance，准备创建主游戏实例。");
+        return runner;
+    }
+
+    private Assembly? ResolvePrivateGameDependency(AssemblyLoadContext context, AssemblyName request)
+    {
+        var name = request.Name;
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        if (name.Equals("MonoGame.Framework", StringComparison.OrdinalIgnoreCase))
+            return typeof(Game).Assembly;
+
+        // 显式区分 Android 自带 BCL 与游戏私有的 System.Data.HashFunction.*，
+        // 其余不受信任的程序集绝不覆盖 MonoGame、系统库或运行时。
+        if (!SvlPcGameAssemblyResolutionPolicy.CanResolveFromPrivateGameDirectory(name))
+            return null;
+        var candidate = Path.GetFullPath(Path.Combine(_gameRoot, name + ".dll"));
+        if (!candidate.StartsWith(_gameRoot.TrimEnd(Path.DirectorySeparatorChar) +
+                Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            return null;
+        if (!File.Exists(candidate) ||
+            (File.GetAttributes(candidate) & FileAttributes.ReparsePoint) != 0)
+            return null;
+
+        return context.LoadFromAssemblyPath(candidate);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        if (_createdRunner is { } runner)
+        {
+            SvlPcGameRunnerBootstrapper.Unbind(_runnerType!, runner);
+            _createdRunner = null;
+        }
+        _smapi?.Dispose();
+        if (_activeContentSource)
+        {
+            SvlPcXact.Unmount();
+            SvlAndroidExternalContentManager.Deactivate(_gameContent);
+            _activeContentSource = false;
+        }
+        if (!_registered) return;
+        AssemblyLoadContext.Default.Resolving -= ResolvePrivateGameDependency;
+        _registered = false;
+    }
+}

@@ -1,8 +1,26 @@
 <Application xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:converters="using:SVL.Avalonia.Converters"
              x:Class="SVL.Android.MobileApp"
              RequestedThemeVariant="Light">
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceInclude Source="avares://SVL.Avalonia/Resources/Palette.axaml" />
+      </ResourceDictionary.MergedDictionaries>
+      <converters:AssetImageConverter x:Key="AssetImageConverter" />
+      <Transitions x:Key="NoTransitions" />
+    </ResourceDictionary>
+  </Application.Resources>
   <Application.Styles>
     <FluentTheme />
+    <StyleInclude Source="avares://SVL.Avalonia/Resources/Theme.axaml" />
+    <Style Selector="Border.panel"><Setter Property="Padding" Value="8" /></Style>
+    <Style Selector="Border.hintCard"><Setter Property="Padding" Value="8" /></Style>
+    <Style Selector="TextBlock.heroTitle"><Setter Property="FontSize" Value="19" /></Style>
+    <Style Selector="TextBlock.sectionValue"><Setter Property="FontSize" Value="16" /></Style>
+    <Style Selector="Button.nav"><Setter Property="Height" Value="40" /><Setter Property="MinHeight" Value="40" /><Setter Property="Padding" Value="8,0" /></Style>
+    <Style Selector="Button.nav.back"><Setter Property="Height" Value="40" /><Setter Property="MinHeight" Value="40" /></Style>
+    <Style Selector="Button.nav TextBlock"><Setter Property="FontSize" Value="14" /></Style>
   </Application.Styles>
 </Application>
