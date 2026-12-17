@@ -16,6 +16,32 @@ public sealed class AssetImageConverter : IValueConverter
     // recreated (e.g. switching pages). WeakReference allows GC to reclaim bitmaps under
     // memory pressure while keeping hot icons alive across page switches.
     private static readonly ConcurrentDictionary<string, WeakReference<Bitmap?>> BitmapCache = new();
+    // Android frequent navigation must not re-decode every small icon after a GC.
+    // Keep a bounded strong cache; never dispose a Bitmap still owned by a view.
+    private static readonly object HotGate = new();
+    private static readonly Dictionary<string, (Bitmap Bitmap, long Bytes)> HotIcons = new();
+    private static readonly Queue<string> HotOrder = new();
+    private static long HotBytes;
+    private const long HotLimit = 12 * 1024 * 1024;
+
+    private static void KeepMobileIcon(string key, Bitmap bitmap)
+    {
+        if (!OperatingSystem.IsAndroid()) return;
+        var size = bitmap.PixelSize;
+        var bytes = (long)size.Width * size.Height * 4;
+        if (bytes <= 0 || bytes > 512 * 1024) return;
+        lock (HotGate)
+        {
+            if (HotIcons.ContainsKey(key)) return;
+            while (HotOrder.Count > 0 && (HotIcons.Count >= 64 || HotBytes + bytes > HotLimit))
+            {
+                if (HotIcons.Remove(HotOrder.Dequeue(), out var old)) HotBytes -= old.Bytes;
+            }
+            HotIcons[key] = (bitmap, bytes);
+            HotOrder.Enqueue(key);
+            HotBytes += bytes;
+        }
+    }
 
     // Shared on-disk icon cache directory. The ViewModel downloads remote icons here and
     // updates IconSource with the local path; the converter also reads from this directory
@@ -267,6 +293,7 @@ public sealed class AssetImageConverter : IValueConverter
         if (BitmapCache.TryGetValue(key, out var weakRef) &&
             weakRef.TryGetTarget(out var cached) && cached != null)
         {
+            KeepMobileIcon(key, cached);
             return cached;
         }
 
@@ -281,6 +308,7 @@ public sealed class AssetImageConverter : IValueConverter
         }
 
         BitmapCache[key] = new WeakReference<Bitmap?>(bitmap);
+        KeepMobileIcon(key, bitmap);
         return bitmap;
     }
 
@@ -344,6 +372,14 @@ public sealed class AssetImageConverter : IValueConverter
                 if (normalizedPath.StartsWith(normalizedDirectory, StringComparison.OrdinalIgnoreCase))
                 {
                     BitmapCache.TryRemove(cacheKey, out _);
+                    lock (HotGate)
+                    {
+                        if (HotIcons.Remove(cacheKey, out var removed)) HotBytes -= removed.Bytes;
+                        // Keep the bounded queue consistent with explicit invalidation.
+                        var remaining = HotOrder.Where(key => key != cacheKey).ToArray();
+                        HotOrder.Clear();
+                        foreach (var key in remaining) HotOrder.Enqueue(key);
+                    }
                 }
             }
             catch

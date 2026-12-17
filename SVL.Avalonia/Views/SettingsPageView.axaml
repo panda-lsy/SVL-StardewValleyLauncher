@@ -8,85 +8,10 @@
              mc:Ignorable="d"
              x:Class="SVL.Avalonia.Views.SettingsPageView"
              x:DataType="vm:SettingsPageViewModel">
-  <controls:MobileAdaptiveGrid ColumnDefinitions="240,*">
-    <Border Grid.Column="0" Classes="panel mobileScrollableSidebar">
-      <StackPanel x:Name="SettingsSidebarStack" Spacing="8">
-        <StackPanel Orientation="Horizontal" Spacing="8">
-          <Image Source="avares://SVL.Avalonia/Assets/Icons/Junimo2.png" Width="22" Height="22" VerticalAlignment="Center" />
-          <TextBlock Text="{Binding PageTitleText}" Classes="heroTitle" VerticalAlignment="Center" />
-        </StackPanel>
-        <TextBlock x:Name="SettingsSidebarSubtitle" Text="参数与行为配置中心" Opacity="0.75" />
-        <Border x:Name="SettingsNavFrame" Classes="hintCard">
-          <StackPanel x:Name="SettingsNavStack" Spacing="6">
-            <Button x:Name="BasicTabAction" Classes="settingsNav" Classes.selected="{Binding IsBasicTab}" Command="{Binding SelectTabCommand}" CommandParameter="0" Margin="0,0,0,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" MinHeight="36">
-              <StackPanel Orientation="Horizontal" Spacing="8">
-                <controls:ThemeIcon IconName="arrow-right" Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center" />
-                <TextBlock Text="{Binding TabBasicText}" VerticalAlignment="Center" />
-              </StackPanel>
-            </Button>
-            <Button x:Name="DownloadTabAction" Classes="settingsNav" Classes.selected="{Binding IsDownloadTab}" Command="{Binding SelectTabCommand}" CommandParameter="1" Margin="0,0,0,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" MinHeight="36">
-              <StackPanel Orientation="Horizontal" Spacing="8">
-                <controls:ThemeIcon IconName="arrow-right" Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center" />
-                <TextBlock Text="{Binding TabDownloadText}" VerticalAlignment="Center" />
-              </StackPanel>
-            </Button>
-            <Button x:Name="PersonalizationTabAction" Classes="settingsNav" Classes.selected="{Binding IsPersonalizationTab}" Command="{Binding SelectTabCommand}" CommandParameter="2" Margin="0,0,0,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" MinHeight="36">
-              <StackPanel Orientation="Horizontal" Spacing="8">
-                <controls:ThemeIcon IconName="arrow-right" Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center" />
-                <TextBlock Text="{Binding TabPersonalizationText}" VerticalAlignment="Center" />
-              </StackPanel>
-            </Button>
-            <Button x:Name="OtherTabAction" Classes="settingsNav" Classes.selected="{Binding IsOtherTab}" Command="{Binding SelectTabCommand}" CommandParameter="3" Margin="0,0,0,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" MinHeight="36">
-              <StackPanel Orientation="Horizontal" Spacing="8">
-                <controls:ThemeIcon IconName="arrow-right" Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center" />
-                <TextBlock Text="{Binding TabOtherText}" VerticalAlignment="Center" />
-              </StackPanel>
-            </Button>
-            <Button x:Name="AboutTabAction" Classes="settingsNav" Classes.selected="{Binding IsAboutTab}" Command="{Binding SelectTabCommand}" CommandParameter="4" Margin="0,0,0,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" MinHeight="36">
-              <StackPanel Orientation="Horizontal" Spacing="8">
-                <controls:ThemeIcon IconName="arrow-right" Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center" />
-                <TextBlock Text="{Binding TabAboutText}" VerticalAlignment="Center" />
-              </StackPanel>
-            </Button>
-          </StackPanel>
-        </Border>
-      </StackPanel>
-    </Border>
-
-    <Border Grid.Column="1" Classes="panel" Margin="12,0,0,0">
-      <ScrollViewer>
-        <StackPanel x:Name="SettingsContentStack" Spacing="12">
-          <Grid ColumnDefinitions="*,Auto">
-            <TextBlock Text="{Binding PageTitleText}" Classes="heroTitle" />
-            <TextBlock Grid.Column="1" Text="{Binding StatusMessage}" VerticalAlignment="Center" />
-          </Grid>
-
-          <Border x:Name="SettingsPathCard" Classes="hintCard">
-            <StackPanel Spacing="4">
-              <TextBlock Text="{Binding SettingsPath, StringFormat=配置文件: {0}}" Opacity="0.8" TextWrapping="Wrap" />
-              <TextBlock Text="{Binding OperationPathHint}" Opacity="0.7" TextWrapping="Wrap" />
-            </StackPanel>
-          </Border>
-
-          <!-- 顶部操作栏 -->
-          <Border Classes="hintCard" Padding="12,8">
-            <Grid ColumnDefinitions="Auto,Auto,*,Auto">
-              <Button x:Name="SaveSettingsAction" Grid.Column="0" Content="{Binding SaveButtonText}"
-                      Command="{Binding SaveSettingsCommand}"
-                      MinWidth="100" Height="30" Padding="14,0" />
-              <Button x:Name="OpenSettingsAction" Grid.Column="1" Content="打开 JSON"
-                      Command="{Binding OpenSettingsJsonCommand}"
-                      MinWidth="90" Height="30" Padding="14,0" Margin="8,0,0,0" />
-              <TextBlock x:Name="SettingsToolbarStatus" Grid.Column="2" Text="{Binding StatusMessage}"
-                         VerticalAlignment="Center" Opacity="0.75" FontSize="12"
-                         Margin="12,0,12,0" TextWrapping="Wrap" />
-              <Button x:Name="ResetSettingsAction" Grid.Column="3" Content="恢复默认设置"
-                      Command="{Binding ResetSettingsCommand}"
-                      MinWidth="112" Height="30" Padding="12,0" />
-            </Grid>
-          </Border>
-
-          <Border Classes="hintCard" IsVisible="{Binding IsBasicTab}">
+  <UserControl.Resources>
+    <DataTemplate x:Key="SettingsSection0" x:DataType="vm:SettingsPageViewModel">
+      <StackPanel Spacing="12">
+          <Border Classes="hintCard">
             <StackPanel Spacing="8">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <controls:ThemeIcon IconName="cog" Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" />
@@ -126,7 +51,13 @@
             </StackPanel>
           </Border>
 
-          <Border Classes="hintCard" IsVisible="{Binding IsDownloadTab}">
+      </StackPanel>
+    </DataTemplate>
+    <DataTemplate x:Key="SettingsSection1" x:DataType="vm:SettingsPageViewModel">
+      <StackPanel Spacing="12" />
+    </DataTemplate>
+    <DataTemplate x:Key="SettingsDownloadCard0" x:DataType="vm:SettingsPageViewModel">
+          <Border Classes="hintCard">
             <StackPanel Spacing="8">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <controls:ThemeIcon IconName="download" Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" />
@@ -152,8 +83,9 @@
               <TextBlock Text="多线程分片下载可提升大文件速度，任务进度条将按线程分块显示；失败重试支持断点续传。" Opacity="0.68" TextWrapping="Wrap" />
             </StackPanel>
           </Border>
-
-          <Border Classes="hintCard" IsVisible="{Binding IsDownloadTab}">
+    </DataTemplate>
+    <DataTemplate x:Key="SettingsDownloadCard1" x:DataType="vm:SettingsPageViewModel">
+          <Border Classes="hintCard">
             <StackPanel Spacing="8">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <controls:ThemeIcon IconName="download-alt" Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" />
@@ -164,8 +96,9 @@
               <Button Content="另存为并下载" Command="{Binding SaveTakeoverDownloadAsCommand}" HorizontalAlignment="Left" MinWidth="140" Classes="accent" />
             </StackPanel>
           </Border>
-
-          <Border Classes="hintCard" IsVisible="{Binding IsDownloadTab}">
+    </DataTemplate>
+    <DataTemplate x:Key="SettingsDownloadCard2" x:DataType="vm:SettingsPageViewModel">
+          <Border Classes="hintCard">
             <StackPanel Spacing="8">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <controls:ThemeIcon IconName="globe" Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" />
@@ -201,8 +134,9 @@
               <CheckBox Content="Nexus 登录失效提醒" IsChecked="{Binding EnableNexusAuthNotification}" ToolTip.Tip="关闭后下载页将不再提示 Nexus 登录失效" />
             </StackPanel>
           </Border>
-
-          <Border Classes="hintCard" IsVisible="{Binding IsDownloadTab}">
+    </DataTemplate>
+    <DataTemplate x:Key="SettingsDownloadCard3" x:DataType="vm:SettingsPageViewModel">
+          <Border Classes="hintCard">
             <StackPanel Spacing="8">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <controls:ThemeIcon IconName="link" Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" />
@@ -216,8 +150,9 @@
               <Button Content="{Binding NxmRegisterNowButtonText}" Command="{Binding RegisterNxmProtocolNowCommand}" HorizontalAlignment="Left" />
             </StackPanel>
           </Border>
-
-          <Border Classes="hintCard" IsVisible="{Binding IsDownloadTab}">
+    </DataTemplate>
+    <DataTemplate x:Key="SettingsDownloadCard4" x:DataType="vm:SettingsPageViewModel">
+          <Border Classes="hintCard">
             <StackPanel Spacing="8">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <controls:ThemeIcon IconName="archive" Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" />
@@ -295,8 +230,9 @@
               </StackPanel>
             </StackPanel>
           </Border>
-
-          <Border Classes="hintCard" IsVisible="{Binding IsDownloadTab}">
+    </DataTemplate>
+    <DataTemplate x:Key="SettingsDownloadCard5" x:DataType="vm:SettingsPageViewModel">
+          <Border Classes="hintCard">
             <StackPanel Spacing="8">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <controls:ThemeIcon IconName="analytics" Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" />
@@ -318,8 +254,10 @@
               </StackPanel>
             </StackPanel>
           </Border>
-
-          <Border Classes="hintCard" IsVisible="{Binding IsPersonalizationTab}">
+    </DataTemplate>
+    <DataTemplate x:Key="SettingsSection2" x:DataType="vm:SettingsPageViewModel">
+      <StackPanel Spacing="12">
+          <Border Classes="hintCard">
             <StackPanel Spacing="8">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <controls:ThemeIcon IconName="paint-brush" Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" />
@@ -352,7 +290,11 @@
             </StackPanel>
           </Border>
 
-          <Border Classes="hintCard" IsVisible="{Binding IsOtherTab}">
+      </StackPanel>
+    </DataTemplate>
+    <DataTemplate x:Key="SettingsSection3" x:DataType="vm:SettingsPageViewModel">
+      <StackPanel Spacing="12">
+          <Border Classes="hintCard">
             <StackPanel Spacing="8">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <controls:ThemeIcon IconName="ellipses-horizontal" Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" />
@@ -373,7 +315,11 @@
           </Border>
 
           <!-- 作者卡片 -->
-          <Border Classes="hintCard" IsVisible="{Binding IsAboutTab}">
+      </StackPanel>
+    </DataTemplate>
+    <DataTemplate x:Key="SettingsSection4" x:DataType="vm:SettingsPageViewModel">
+      <StackPanel Spacing="12">
+          <Border Classes="hintCard">
             <StackPanel Spacing="8">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <controls:ThemeIcon IconName="info-circle" Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" />
@@ -393,7 +339,7 @@
           </Border>
 
           <!-- 启动器信息卡片 -->
-          <Border Classes="hintCard" IsVisible="{Binding IsAboutTab}">
+          <Border Classes="hintCard">
             <StackPanel Spacing="8">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <Image Source="avares://SVL.Avalonia/Assets/Icons/Junimo.png" Width="14" Height="14" VerticalAlignment="Center" />
@@ -413,7 +359,7 @@
           </Border>
 
           <!-- 更新设置卡片 -->
-          <Border Classes="hintCard" IsVisible="{Binding IsAboutTab}">
+          <Border Classes="hintCard">
             <StackPanel Spacing="8">
               <StackPanel Orientation="Horizontal" Spacing="6">
                 <controls:ThemeIcon IconName="bolt" Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" />
@@ -441,6 +387,89 @@
               <Button Content="{Binding CheckUpdateButtonText}" Command="{Binding CheckLauncherUpdateCommand}" IsEnabled="{Binding CanCheckLauncherUpdate}" HorizontalAlignment="Left" />
             </StackPanel>
           </Border>
+
+      </StackPanel>
+    </DataTemplate>
+  </UserControl.Resources>
+  <controls:MobileAdaptiveGrid ColumnDefinitions="240,*">
+    <Border Grid.Column="0" Classes="panel mobileScrollableSidebar">
+      <StackPanel x:Name="SettingsSidebarStack" Spacing="8">
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <Image Source="avares://SVL.Avalonia/Assets/Icons/Junimo2.png" Width="22" Height="22" VerticalAlignment="Center" />
+          <TextBlock Text="{Binding PageTitleText}" Classes="heroTitle" VerticalAlignment="Center" />
+        </StackPanel>
+        <TextBlock x:Name="SettingsSidebarSubtitle" Text="参数与行为配置中心" Opacity="0.75" />
+        <Border x:Name="SettingsNavFrame" Classes="hintCard">
+          <StackPanel x:Name="SettingsNavStack" Spacing="6">
+            <Button x:Name="BasicTabAction" Classes="settingsNav" Classes.selected="{Binding IsBasicTab}" Command="{Binding SelectTabCommand}" CommandParameter="0" Margin="0,0,0,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" MinHeight="36">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <controls:ThemeIcon IconName="arrow-right" Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding TabBasicText}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+            <Button x:Name="DownloadTabAction" Classes="settingsNav" Classes.selected="{Binding IsDownloadTab}" Command="{Binding SelectTabCommand}" CommandParameter="1" Margin="0,0,0,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" MinHeight="36">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <controls:ThemeIcon IconName="arrow-right" Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding TabDownloadText}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+            <Button x:Name="PersonalizationTabAction" Classes="settingsNav" Classes.selected="{Binding IsPersonalizationTab}" Command="{Binding SelectTabCommand}" CommandParameter="2" Margin="0,0,0,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" MinHeight="36">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <controls:ThemeIcon IconName="arrow-right" Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding TabPersonalizationText}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+            <Button x:Name="OtherTabAction" Classes="settingsNav" Classes.selected="{Binding IsOtherTab}" Command="{Binding SelectTabCommand}" CommandParameter="3" Margin="0,0,0,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" MinHeight="36">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <controls:ThemeIcon IconName="arrow-right" Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding TabOtherText}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+            <Button x:Name="AboutTabAction" Classes="settingsNav" Classes.selected="{Binding IsAboutTab}" Command="{Binding SelectTabCommand}" CommandParameter="4" Margin="0,0,0,4" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" MinHeight="36">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <controls:ThemeIcon IconName="arrow-right" Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center" />
+                <TextBlock Text="{Binding TabAboutText}" VerticalAlignment="Center" />
+              </StackPanel>
+            </Button>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </Border>
+
+    <Border Grid.Column="1" Classes="panel" Margin="12,0,0,0">
+      <ScrollViewer x:Name="SettingsContentScroll">
+        <StackPanel x:Name="SettingsContentStack" Spacing="12">
+          <Grid ColumnDefinitions="*,Auto">
+            <TextBlock Text="{Binding PageTitleText}" Classes="heroTitle" />
+            <TextBlock Grid.Column="1" Text="{Binding StatusMessage}" VerticalAlignment="Center" />
+          </Grid>
+
+          <Border x:Name="SettingsPathCard" Classes="hintCard">
+            <StackPanel Spacing="4">
+              <TextBlock Text="{Binding SettingsPath, StringFormat=配置文件: {0}}" Opacity="0.8" TextWrapping="Wrap" />
+              <TextBlock Text="{Binding OperationPathHint}" Opacity="0.7" TextWrapping="Wrap" />
+            </StackPanel>
+          </Border>
+
+          <!-- 顶部操作栏 -->
+          <Border Classes="hintCard" Padding="12,8">
+            <Grid ColumnDefinitions="Auto,Auto,*,Auto">
+              <Button x:Name="SaveSettingsAction" Grid.Column="0" Content="{Binding SaveButtonText}"
+                      Command="{Binding SaveSettingsCommand}"
+                      MinWidth="100" Height="30" Padding="14,0" />
+              <Button x:Name="OpenSettingsAction" Grid.Column="1" Content="打开 JSON"
+                      Command="{Binding OpenSettingsJsonCommand}"
+                      MinWidth="90" Height="30" Padding="14,0" Margin="8,0,0,0" />
+              <TextBlock x:Name="SettingsToolbarStatus" Grid.Column="2" Text="{Binding StatusMessage}"
+                         VerticalAlignment="Center" Opacity="0.75" FontSize="12"
+                         Margin="12,0,12,0" TextWrapping="Wrap" />
+              <Button x:Name="ResetSettingsAction" Grid.Column="3" Content="恢复默认设置"
+                      Command="{Binding ResetSettingsCommand}"
+                      MinWidth="112" Height="30" Padding="12,0" />
+            </Grid>
+          </Border>
+
+          <Grid x:Name="SettingsSections" />
 
           <Border Classes="hintCard">
             <Grid ColumnDefinitions="*,Auto">

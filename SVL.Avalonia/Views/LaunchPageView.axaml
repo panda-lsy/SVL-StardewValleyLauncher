@@ -31,7 +31,7 @@
         <StackPanel x:Name="InstanceActions" Grid.Row="2" Spacing="12" HorizontalAlignment="Stretch" Margin="20,0,20,20">
           <Button x:Name="LaunchAction" Classes="launchPrimary" Content="{Binding LaunchButtonText}" Command="{Binding LaunchGameCommand}" Height="48" FontSize="15" IsEnabled="{Binding CanLaunchGame}" HorizontalAlignment="Stretch" />
           <Button x:Name="VersionSelectAction" Classes="launchSecondary" Content="{Binding VersionSelectButtonText}" Command="{Binding NavigateToVersionSelectCommand}" Height="42" FontSize="14" HorizontalAlignment="Stretch" />
-          <Button x:Name="ModManageAction" Classes="launchSecondary" Content="{Binding ModManageButtonText}" Command="{Binding OpenModManageCommand}" IsVisible="{Binding ShowModManageButton}" Height="42" FontSize="14" HorizontalAlignment="Stretch" />
+          <Button x:Name="ModManageAction" Classes="launchSecondary" Content="{Binding ModManageButtonText}" Command="{Binding OpenModManageCommand}" IsVisible="{Binding ShowModManageButton}" IsEnabled="{Binding !IsRefreshingMobileInstance}" Height="42" FontSize="14" HorizontalAlignment="Stretch" />
           <Button x:Name="VersionSettingsAction" Classes="launchSecondary" Content="{Binding VersionSettingsButtonText}" Command="{Binding OpenVersionSettingsCommand}" IsEnabled="{Binding CanOpenVersionSettings}" Height="42" FontSize="14" HorizontalAlignment="Stretch" />
         </StackPanel>
       </Grid>
@@ -94,7 +94,7 @@
               <TextBlock Text="{Binding GuideUsageLine1}" TextWrapping="Wrap" />
               <TextBlock Text="{Binding GuideUsageLine2}" TextWrapping="Wrap" />
               <TextBlock Text="{Binding GuideUsageModManageLine}" TextWrapping="Wrap" />
-              <Button Content="{Binding ModManageButtonText}" Command="{Binding OpenModManageCommand}" IsVisible="{Binding ShowModManageButton}" HorizontalAlignment="Left" />
+              <Button Content="{Binding ModManageButtonText}" Command="{Binding OpenModManageCommand}" IsVisible="{Binding ShowModManageButton}" IsEnabled="{Binding !IsRefreshingMobileInstance}" HorizontalAlignment="Left" />
             </StackPanel>
           </Border>
         </StackPanel>

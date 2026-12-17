@@ -143,7 +143,7 @@ public partial class LaunchPageViewModel : ObservableObject
 
     public bool ShowDesktopOnboarding => !HasInstances && ShowDesktopDetails;
 
-    public bool ShowMobileOnboarding => !HasInstances && ShowMobileDetails;
+    public bool ShowMobileOnboarding => !HasInstances && ShowMobileDetails && !IsRefreshingMobileInstance;
 
     public bool ShowNoInstanceIcon => !HasInstances;
 
@@ -151,12 +151,12 @@ public partial class LaunchPageViewModel : ObservableObject
 
     public bool ShowVanillaInstanceIcon => HasInstances && !ShowModManageButton;
 
-    public bool CanOpenVersionSettings => HasInstances;
+    public bool CanOpenVersionSettings => HasInstances && !IsRefreshingMobileInstance;
 
     private bool _pcSupported;
     private bool _pcSmapi;
     private string? _pcLaunchError;
-    public bool CanLaunchGame => HasInstances && !IsLaunching &&
+    public bool CanLaunchGame => HasInstances && !IsLaunching && !IsRefreshingMobileInstance &&
         (PlatformInstalledGames.Current is null || _isAndroidSelected || _pcSupported);
 
     partial void OnActionStatusChanged(string value)
@@ -208,8 +208,7 @@ public partial class LaunchPageViewModel : ObservableObject
         _localizationService.LanguageChanged += ApplyLocalizedTexts;
         _imageResourceService.ResourcesChanged += RefreshInstanceFromLocalEnvironment;
         ApplyLocalizedTexts();
-        RefreshLaunchPreferencesFromSettings();
-        RefreshInstanceFromLocalEnvironment();
+        RefreshFromSettingsAndEnvironment();
         NotifyInstanceFlavorIconVisibilityChanged();
         RefreshStatusBanner();
     }
@@ -230,10 +229,17 @@ public partial class LaunchPageViewModel : ObservableObject
             return;
         }
 
+        if (IsRefreshingMobileInstance)
+        {
+            StatusHeadline = "正在检查当前游戏实例";
+            StatusSubline = "版本确认完成后即可启动游戏。";
+            return;
+        }
+
         if (!HasInstances)
         {
             StatusHeadline = _localizationService.Get("Launch.Status.NoInstanceTitle");
-            StatusSubline = _localizationService.Get("Launch.Status.NoInstanceSubtitle");
+            StatusSubline = _pcLaunchError ?? _localizationService.Get("Launch.Status.NoInstanceSubtitle");
             return;
         }
 
@@ -291,66 +297,47 @@ public partial class LaunchPageViewModel : ObservableObject
 
     public void RefreshFromSettingsAndEnvironment(bool updateStatus = false)
     {
-        RefreshLaunchPreferencesFromSettings();
-        RefreshInstanceFromLocalEnvironment();
+        if (OperatingSystem.IsAndroid() && PlatformInstalledGames.Current is not null)
+        {
+            if (global::Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+                _ = RefreshMobileInstanceAsync(updateStatus);
+            else
+                global::Avalonia.Threading.Dispatcher.UIThread.Post(() => _ = RefreshMobileInstanceAsync(updateStatus));
+            return;
+        }
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var settings = _settingsStore.Load();
+        RefreshLaunchPreferencesFromSettings(settings);
+        if (OperatingSystem.IsAndroid()) MobileNavigationTrace.Stage("launch-preferences", watch.Elapsed.TotalMilliseconds);
+        watch.Restart();
+        RefreshInstanceFromLocalEnvironment(settings);
+        if (OperatingSystem.IsAndroid()) MobileNavigationTrace.Stage("launch-instance-probe", watch.Elapsed.TotalMilliseconds);
         if (updateStatus)
         {
             ActionStatus = Format("Launch.Action.Refreshed", DateTime.Now.ToString("HH:mm:ss"));
         }
     }
 
-    public void RefreshLaunchPreferencesFromSettings()
+    public void RefreshLaunchPreferencesFromSettings() => RefreshLaunchPreferencesFromSettings(_settingsStore.Load());
+
+    private void RefreshLaunchPreferencesFromSettings(AppUserSettings settings)
     {
-        var settings = _settingsStore.Load();
         _preferredLaunchModeToken = NormalizeLaunchModeToken(settings.PreferredLaunchMode);
         PreferredLaunchMode = GetLaunchModeDisplayText(_preferredLaunchModeToken);
         EnableSafeLaunch = settings.EnableSafeLaunch;
         SafeLaunchState = GetSafeLaunchStateText(EnableSafeLaunch);
     }
 
-    private void RefreshInstanceFromLocalEnvironment()
+    private void RefreshInstanceFromLocalEnvironment() => RefreshFromSettingsAndEnvironment();
+
+    private void RefreshInstanceFromLocalEnvironment(AppUserSettings settings)
     {
-        var settings = _settingsStore.Load();
         _isAndroidSelected = false;
         _pcSupported = _pcSmapi = false;
         _pcLaunchError = null;
-        if (PlatformInstalledGames.Current is { } platform &&
-            !string.IsNullOrWhiteSpace(settings.AndroidSelectedPackageName))
+        if (PlatformInstalledGames.Current is { } platform)
         {
-            var game = platform.GetInstalledGames().FirstOrDefault(item =>
-                string.Equals(item.PackageName, settings.AndroidSelectedPackageName, StringComparison.Ordinal));
-            _isAndroidSelected = game is not null;
-            OnPropertyChanged(nameof(CanOpenVersionSettings));
-            if (game is null)
-            {
-                HasInstances = false;
-                _currentGamePath = string.Empty;
-                InstanceName = "未找到所选 Android 游戏";
-                GameVersion = "请在版本选择中刷新";
-                VersionStatus = "未安装或无法访问";
-                ShowModManageButton = false;
-                SetInstanceIconSource(ResolveNoneInstanceIcon());
-                ActionStatus = "所选 Android 游戏已卸载或无法访问，请刷新版本列表。";
-            }
-            else
-            {
-                AndroidInstancePreferences? preferences = null;
-                settings.AndroidInstancePreferences?.TryGetValue(game.PackageName, out preferences);
-                HasInstances = true;
-                _currentGamePath = string.Empty;
-                InstanceName = string.IsNullOrWhiteSpace(preferences?.Name) ? game.DisplayName : preferences.Name;
-                GameVersion = "游戏版本：" + game.Version;
-                VersionStatus = "安卓版 · 原版";
-                PreferredLaunchMode = "Android 原版";
-                ShowModManageButton = false;
-                var customIcon = preferences?.IconSource;
-                SetInstanceIconSource(!string.IsNullOrWhiteSpace(customIcon) &&
-                                      (customIcon.StartsWith("avares://", StringComparison.OrdinalIgnoreCase) || File.Exists(customIcon))
-                    ? customIcon : ResolveDefaultInstanceIcon(false, false));
-                ActionStatus = "已选择系统安装的 Android 游戏。";
-            }
-            OnPropertyChanged(nameof(CanLaunchGame));
-            RefreshStatusBanner();
+            ApplyMobileInstance(ProbeMobileInstance(settings, platform));
             return;
         }
 
@@ -376,24 +363,11 @@ public partial class LaunchPageViewModel : ObservableObject
                                    string.Equals(selectedModeToken, "smapi", StringComparison.OrdinalIgnoreCase) ||
                                    string.Equals(selectedModeToken, "auto", StringComparison.OrdinalIgnoreCase));
             var gameVersion = DetectGameVersion(preferredPath);
-            var smapiVersion = preferredHasSmapi ? DetectSmapiVersion(preferredPath) : "未安装";
-
             ShowModManageButton = preferredHasSmapi;
+            var smapiVersion = preferredHasSmapi ? DetectSmapiVersion(preferredPath) : "未安装";
             VersionStatus = BuildVersionStatusText(selectedIsSmapi, gameVersion, smapiVersion);
             SetInstanceIconSource(ResolveInstanceIconSource(preferredPath, selectedIsSmapi));
             ActionStatus = Format("Launch.Action.LoadedInstance", InstanceName);
-            if (PlatformInstalledGames.Current is { } mobile)
-            {
-                try { _pcSupported = mobile.SupportsPcGame(preferredPath); }
-                catch (Exception ex) { _pcLaunchError = ex.Message; }
-                _pcSmapi = SVL.Core.Platform.Services.PcSmapiInstance.IsInstance(preferredPath);
-                if (!_pcSmapi && selectedModeToken == "smapi") _pcSupported = false;
-                PreferredLaunchMode = _pcSmapi ? "SMAPI · 实验性" : "原版";
-                ShowModManageButton = _pcSupported && _pcSmapi;
-                VersionStatus = _pcSmapi ? $"SMAPI · {gameVersion}" : $"原版 {gameVersion}";
-                OnPropertyChanged(nameof(CanLaunchGame));
-                RefreshStatusBanner();
-            }
             return;
         }
 
@@ -440,12 +414,20 @@ public partial class LaunchPageViewModel : ObservableObject
 
         if (File.Exists(normalized))
         {
-            InstanceIconSource = $"{normalized}?v={DateTime.UtcNow.Ticks}";
+            if (OperatingSystem.IsAndroid())
+            {
+                // A stable file stamp preserves the decoded icon across navigation.
+                // Metadata changes still invalidate the source.
+                var info = new FileInfo(normalized);
+                InstanceIconSource = $"{normalized}?v={info.LastWriteTimeUtc.Ticks}-{info.Length}";
+            }
+            else InstanceIconSource = $"{normalized}?v={DateTime.UtcNow.Ticks}";
             return;
         }
 
         if (string.Equals(InstanceIconSource, normalized, StringComparison.OrdinalIgnoreCase))
         {
+            if (OperatingSystem.IsAndroid()) return;
             InstanceIconSource = string.Empty;
         }
 
@@ -632,7 +614,8 @@ public partial class LaunchPageViewModel : ObservableObject
             var selectedPackage = mobile.AndroidSelectedPackageName;
             if (string.IsNullOrWhiteSpace(selectedPackage))
             {
-                if (_isAndroidSelected || !_pcSupported || mobile.PreferredInstancePath != _currentGamePath)
+                if (_isAndroidSelected || !_pcSupported || mobile.PreferredInstancePath != _currentGamePath ||
+                    (!_pcSmapi && NormalizeLaunchModeToken(mobile.PreferredLaunchMode) == "smapi"))
                 {
                     RefreshFromSettingsAndEnvironment();
                     return;
@@ -653,6 +636,11 @@ public partial class LaunchPageViewModel : ObservableObject
             }
             else
             {
+                if (!_isAndroidSelected || selectedPackage != _selectedAndroidPackage)
+                {
+                    RefreshFromSettingsAndEnvironment();
+                    return;
+                }
                 platform.TryLaunch(selectedPackage, out var message);
                 ActionStatus = message;
             }
@@ -848,7 +836,7 @@ public partial class LaunchPageViewModel : ObservableObject
     [RelayCommand]
     private void OpenModManage()
     {
-        if (!HasInstances || string.IsNullOrWhiteSpace(_currentGamePath))
+        if (IsRefreshingMobileInstance || !HasInstances || string.IsNullOrWhiteSpace(_currentGamePath))
         {
             ActionStatus = Text("Launch.Action.RequireValidInstance");
             return;
@@ -861,7 +849,7 @@ public partial class LaunchPageViewModel : ObservableObject
     [RelayCommand]
     private void OpenVersionSettings()
     {
-        if (!HasInstances)
+        if (!CanOpenVersionSettings)
         {
             ActionStatus = Text("Launch.Action.RequireInstance");
             return;

@@ -1,4 +1,6 @@
 using Avalonia.Headless;
+using Avalonia.Controls;
+using SVL.Avalonia.Views;
 using System.Net;
 using System.Net.Http;
 using System.Text;
@@ -13,6 +15,59 @@ namespace SVL.Migration.Tests;
 [TestClass]
 public sealed class SettingsPersistenceTests
 {
+    [TestMethod]
+    public async Task DownloadSettings_DeferredCardsPauseWhenHiddenAndResumeWithoutDuplicates()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-settings-deferred-");
+        try
+        {
+            var session = HeadlessUnitTestSession.GetOrStartForAssembly(typeof(AvaloniaUiSmokeTests).Assembly);
+            await session.Dispatch(async () =>
+            {
+                var store = new AppUserSettingsStore(root.FullName);
+                var vm = CreateViewModel(store);
+                vm.SelectedTabIndex = 0;
+                var view = new SettingsPageView(deferDownloadCards: true) { DataContext = vm };
+                var window = new Window { Content = view, Width = 1100, Height = 520 };
+                try
+                {
+                    window.Show();
+                    vm.SelectedTabIndex = 1;
+                    var sections = view.FindControl<Grid>("SettingsSections")!;
+                    var panel = sections.Children.OfType<StackPanel>().Single(p => p.IsVisible);
+                    int CountCards() => panel.Children.OfType<Border>().Count();
+                    Assert.AreEqual(0, CountCards(), "首个导航事件不得同步创建重卡片");
+                    Assert.AreEqual(1, panel.Children.OfType<TextBlock>().Count());
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                    while (CountCards() == 0) await Task.Delay(20, timeout.Token);
+                    view.IsVisible = false;
+                    var hiddenCount = CountCards();
+                    await Task.Delay(300, timeout.Token);
+                    Assert.AreEqual(hiddenCount, CountCards());
+                    view.IsVisible = true;
+                    while (CountCards() < 6) await Task.Delay(20, timeout.Token);
+                    Assert.AreEqual(0, panel.Children.OfType<TextBlock>().Count());
+                    vm.SelectedTabIndex = 0;
+                    vm.SelectedTabIndex = 1;
+                    Assert.AreEqual(6, CountCards());
+                    Assert.AreSame(panel, sections.Children.OfType<StackPanel>().Single(p => p.IsVisible));
+                    Assert.IsTrue(vm.FlushPendingSettings());
+
+                    // Desktop builds all six cards immediately using the same templates.
+                    var desktop = new SettingsPageView(deferDownloadCards: false) { DataContext = vm };
+                    window.Content = desktop;
+                    window.UpdateLayout();
+                    var desktopPanel = desktop.FindControl<Grid>("SettingsSections")!.Children
+                        .OfType<StackPanel>().Single(p => p.IsVisible);
+                    Assert.AreEqual(6, desktopPanel.Children.OfType<Border>().Count());
+                }
+                finally { window.Close(); }
+                return true;
+            }, CancellationToken.None);
+        }
+        finally { root.Delete(true); }
+    }
+
     [TestMethod]
     public async Task AutoDownload_ShouldWorkWithoutShowingTheUpdateDialog()
     {

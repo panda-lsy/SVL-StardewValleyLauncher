@@ -15,10 +15,14 @@ public partial class LaunchPageView : UserControl
         }
     }
 
+    private (bool Short, bool Compact)? _lastSizing;
+
     private void ApplyMobileSizing()
     {
         var shortScreen = Bounds.Height > 0 && Bounds.Height < 300;
         var compact = Bounds.Height <= 440;
+        if (_lastSizing == (shortScreen, compact)) return;
+        _lastSizing = (shortScreen, compact);
         LaunchContentStack.Spacing = shortScreen ? 4 : 8;
         var size = shortScreen ? 30d : compact ? 58d : 76d;
         InstanceIconBox.Width = InstanceIconBox.Height = size;
