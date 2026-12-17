@@ -23,4 +23,17 @@ public sealed class PcLaunchFailureTests
         StringAssert.Contains(PcLaunchFailure.Describe(new TimeoutException()), "未收到首帧");
         Assert.AreEqual("Steam Base 缺失", PcLaunchFailure.Describe(new IOException("Steam Base 缺失")));
     }
+
+    [TestMethod]
+    public void RuntimeDetourAndWrappedBusinessExceptions_UnwrapRootCause()
+    {
+        var detourError = new TypeLoadException("MonoMod.RuntimeDetour.Detour failed");
+        var detourDescription = PcLaunchFailure.Describe(detourError);
+        StringAssert.Contains(detourDescription, "Harmony/MonoMod");
+        StringAssert.Contains(detourDescription, "没有回退原版");
+
+        var wrapped = new System.Reflection.TargetInvocationException(
+            new InvalidOperationException("Mod 入口初始化失败"));
+        Assert.AreEqual("Mod 入口初始化失败", PcLaunchFailure.Describe(wrapped));
+    }
 }

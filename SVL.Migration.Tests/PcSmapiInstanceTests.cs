@@ -106,6 +106,120 @@ public sealed class PcSmapiInstanceTests
         finally { root.Delete(true); }
     }
 
+    [TestMethod]
+    public void CorruptAndMissingZip_AreRejectedWithoutTouchingBaseOrExistingInstances()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-smapi-corrupt-");
+        try
+        {
+            var game = CreateBase(root);
+            var existing = Directory.CreateDirectory(Path.Combine(game, "versions", "SMAPI 4.5.2", "Mods"));
+            var sentinel = Path.Combine(existing.FullName, "keep.txt");
+            File.WriteAllText(sentinel, "intact");
+
+            var corruptZip = Path.Combine(root.FullName, "corrupt.zip");
+            File.WriteAllBytes(corruptZip, [0x50, 0x4B, 0x03, 0x04, 0x00, 0xFF, 0x10, 0x20]);
+            Assert.IsFalse(PcSmapiInstance.IsOfficialArchive(corruptZip));
+            Assert.ThrowsException<InvalidDataException>(() => PcSmapiInstance.Install(game, corruptZip));
+
+            var missingZip = Path.Combine(root.FullName, "does-not-exist.zip");
+            Assert.IsFalse(PcSmapiInstance.IsOfficialArchive(missingZip));
+            Assert.ThrowsException<FileNotFoundException>(() => PcSmapiInstance.Install(game, missingZip));
+
+            Assert.AreEqual("intact", File.ReadAllText(sentinel));
+            Assert.AreEqual("base", File.ReadAllText(Path.Combine(game, "Content", "sentinel.txt")));
+            Assert.AreEqual(1, Directory.GetDirectories(Path.Combine(game, "versions")).Length);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [TestMethod]
+    public void InvalidInstanceName_IsRejectedBeforeOpeningZip()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-smapi-badname-");
+        try
+        {
+            var game = CreateBase(root);
+            var nonexistentZip = Path.Combine(root.FullName, "missing.zip");
+            foreach (var invalid in new[] { "", " ", " leading", "trailing ", ".hidden", "../outside", "a:b", "a*b" })
+            {
+                var error = Assert.ThrowsException<InvalidDataException>(
+                    () => PcSmapiInstance.Install(game, nonexistentZip, invalid),
+                    $"名称 '{invalid}' 应在打开 ZIP 前被拒绝。");
+                StringAssert.Contains(error.Message, "实例名称无效");
+            }
+            Assert.IsFalse(Directory.Exists(Path.Combine(game, "versions")));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [TestMethod]
+    public void TryRemoveEmptyStaging_DeletesOnlyEmptyStagingInsideValidInstance()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-smapi-staging-");
+        try
+        {
+            var game = CreateBase(root);
+            var version = Path.Combine(game, "versions", "SMAPI 4.5.2");
+            Directory.CreateDirectory(Path.Combine(version, "smapi-internal"));
+            File.WriteAllText(Path.Combine(version, ".svl-steam-base"), "4.5.2");
+            File.WriteAllText(Path.Combine(version, PcSmapiInstance.Entry), "fixture");
+
+            var emptyStaging = Directory.CreateDirectory(Path.Combine(version, "Mods", "_staging"));
+            Assert.IsTrue(PcSmapiInstance.TryRemoveEmptyStaging(version));
+            Assert.IsFalse(Directory.Exists(emptyStaging.FullName));
+
+            var nonEmptyStaging = Directory.CreateDirectory(Path.Combine(version, "Mods", "_staging"));
+            var transactionFile = Path.Combine(nonEmptyStaging.FullName, "mod.dll");
+            File.WriteAllText(transactionFile, "pending");
+            Assert.IsFalse(PcSmapiInstance.TryRemoveEmptyStaging(version));
+            Assert.IsTrue(File.Exists(transactionFile));
+
+            var nonInstance = Path.Combine(game, "versions", "NotAnInstance");
+            var nonInstanceStaging = Directory.CreateDirectory(Path.Combine(nonInstance, "Mods", "_staging"));
+            Assert.IsFalse(PcSmapiInstance.TryRemoveEmptyStaging(nonInstance));
+            Assert.IsTrue(Directory.Exists(nonInstanceStaging.FullName));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [TestMethod]
+    public void IsInstance_BaseOf_Resolve_EnforceExactLayout()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-smapi-layout-");
+        try
+        {
+            var game = CreateBase(root);
+            var valid = Path.Combine(game, "versions", "ModdedA");
+            Directory.CreateDirectory(Path.Combine(valid, "Mods"));
+            Directory.CreateDirectory(Path.Combine(valid, "smapi-internal"));
+            File.WriteAllText(Path.Combine(valid, ".svl-steam-base"), "4.5.2");
+            File.WriteAllText(Path.Combine(valid, PcSmapiInstance.Entry), "fixture");
+
+            Assert.IsTrue(PcSmapiInstance.IsInstance(valid));
+            Assert.AreEqual(game, PcSmapiInstance.BaseOf(valid));
+            Assert.AreEqual(valid, PcSmapiInstance.Resolve(game, "ModdedA"));
+
+            Assert.ThrowsException<InvalidDataException>(() => PcSmapiInstance.Resolve(game, ""));
+            Assert.ThrowsException<InvalidDataException>(() => PcSmapiInstance.Resolve(game, ".hidden"));
+            Assert.ThrowsException<InvalidDataException>(() => PcSmapiInstance.Resolve(game, "a/b"));
+            Assert.ThrowsException<IOException>(() => PcSmapiInstance.Resolve(game, "Missing"));
+
+            File.Delete(Path.Combine(valid, PcSmapiInstance.Entry));
+            Assert.IsFalse(PcSmapiInstance.IsInstance(valid));
+            Assert.ThrowsException<IOException>(() => PcSmapiInstance.Resolve(game, "ModdedA"));
+
+            var outsideVersions = Path.Combine(game, "other", "ModdedB");
+            Directory.CreateDirectory(Path.Combine(outsideVersions, "Mods"));
+            Directory.CreateDirectory(Path.Combine(outsideVersions, "smapi-internal"));
+            File.WriteAllText(Path.Combine(outsideVersions, ".svl-steam-base"), "4.5.2");
+            File.WriteAllText(Path.Combine(outsideVersions, PcSmapiInstance.Entry), "fixture");
+            Assert.IsFalse(PcSmapiInstance.IsInstance(outsideVersions));
+            Assert.AreEqual(outsideVersions, PcSmapiInstance.BaseOf(outsideVersions));
+        }
+        finally { root.Delete(true); }
+    }
+
     private static string CreateBase(DirectoryInfo root)
     {
         var game = root.CreateSubdirectory("game-steam-test");

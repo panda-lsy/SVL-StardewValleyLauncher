@@ -77,7 +77,8 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                     overlay.Report($"已挂载 {content.AssetCount} 个 XNB 资源");
                     if (!execute) return;
                     loader = new SvlPcManagedEntryLoader(candidate, content);
-                    loader.Prepare(instance, overlay.Report);
+                    loader.Prepare(instance, overlay.Report, () => IsFinishing || IsDestroyed);
+                    if (IsFinishing || IsDestroyed) return;
                     overlay.Report("正在读取触控配置");
                     layout = PcTouchProfiles.Load(AndroidPcSession.ProfilePath(files)).Current;
                 });

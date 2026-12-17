@@ -110,15 +110,23 @@ internal sealed class PcSmapiHost : IDisposable
             ?? throw new MissingFieldException(Core, "Game");
     }
 
-    public Game CreateRunner()
+    // 在后台线程构造 SCore（主要耗时为解析 smapi-internal 元数据与日志器），
+    // 不创建 Game/Surface，避免阻塞 Android UI 线程触发心跳延迟或卡住取消按钮。
+    public void CreateCore()
     {
+        if (_core is not null) return;
         var type = _coreType ?? throw new InvalidOperationException("SMAPI 入口尚未准备。");
         var watch = System.Diagnostics.Stopwatch.StartNew();
         _report("正在构造 SMAPI 核心");
         _core = (IDisposable)Activator.CreateInstance(type, Members, null,
             [Path.Combine(_instance, "Mods"), false, null], null)!;
         _report($"SMAPI 核心构造完成（{watch.Elapsed.TotalSeconds:F1} 秒）");
-        watch.Restart();
+    }
+
+    public Game CreateRunner()
+    {
+        CreateCore();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
         _report("正在初始化 SMAPI 与 Mod");
         _runMethod!.Invoke(_core, null);
         _report($"SMAPI 初始化完成（{watch.Elapsed.TotalSeconds:F1} 秒）");

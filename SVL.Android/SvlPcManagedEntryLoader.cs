@@ -37,7 +37,7 @@ internal sealed class SvlPcManagedEntryLoader : IDisposable
             throw new InvalidOperationException("资源源目录与 SVL 私有游戏版本路径不一致。");
     }
 
-    public void Prepare(string? smapiPath, Action<string> report)
+    public void Prepare(string? smapiPath, Action<string> report, Func<bool>? shouldCancel = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
@@ -65,12 +65,16 @@ internal sealed class SvlPcManagedEntryLoader : IDisposable
             report("正在准备独立 SMAPI 实例");
             _smapi = new PcSmapiHost(_gameRoot, smapiPath, report);
         }
-        // 仅加载和解析托管类型/签名，不创建 Game、图形 Surface 或音频设备。
+        // 在后台线程完成托管类型解析与 SMAPI SCore 构造，仍不创建 Game、图形 Surface 或音频设备。
+        if (shouldCancel?.Invoke() == true) return;
         report("正在解析游戏程序集");
         PrepareRunnerType();
         _smapi?.PrepareEntry();
+        if (shouldCancel?.Invoke() == true) return;
+        _smapi?.CreateCore();
     }
 
+    // 在后台线程提前解析类型与签名；不创建 Game、图形 Surface 或音频设备。
     private void PrepareRunnerType()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);

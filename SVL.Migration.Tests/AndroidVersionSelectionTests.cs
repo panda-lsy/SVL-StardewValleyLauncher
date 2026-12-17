@@ -491,6 +491,52 @@ public sealed class AndroidVersionSelectionTests
         }
     }
 
+    [TestMethod]
+    public async Task DebugModeSetting_FlowsFromSettingsStoreToPcLaunchCall()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-debug-flow-");
+        var previous = PlatformInstalledGames.Current;
+        try
+        {
+            var pc = root.CreateSubdirectory("game-steam-24").FullName;
+            Directory.CreateDirectory(Path.Combine(pc, "Content"));
+            File.WriteAllText(Path.Combine(pc, "Stardew Valley.dll"), "fixture");
+            var version = Path.Combine(pc, "versions", "SMAPI 4.5.2");
+            Directory.CreateDirectory(Path.Combine(version, "Mods"));
+            Directory.CreateDirectory(Path.Combine(version, "smapi-internal"));
+            File.WriteAllText(Path.Combine(version, ".svl-steam-base"), "4.5.2");
+            File.WriteAllText(Path.Combine(version, PcSmapiInstance.Entry), "fixture");
+
+            var platform = new FakePlatform { Steam = pc };
+            PlatformInstalledGames.Current = platform;
+            var config = root.CreateSubdirectory("config").FullName;
+            var store = new AppUserSettingsStore(config);
+            var settings = new AppUserSettings
+            {
+                PreferredInstancePath = version,
+                PreferredLaunchMode = "SMAPI",
+                DebugMode = false
+            };
+            store.Save(settings);
+
+            var locale = new LocalizationService(store);
+            var home = new LaunchPageViewModel(new FakeLocator(), new FakeProcess(), store, locale, new ImageResourceService(locale));
+            await home.LaunchGameCommand.ExecuteAsync(null);
+            Assert.AreEqual((version, true, false), platform.Started);
+
+            settings.DebugMode = true;
+            store.Save(settings);
+            Assert.IsTrue(store.Load().DebugMode);
+            await home.LaunchGameCommand.ExecuteAsync(null);
+            Assert.AreEqual((version, true, true), platform.Started);
+        }
+        finally
+        {
+            PlatformInstalledGames.Current = previous;
+            root.Delete(true);
+        }
+    }
+
     private sealed class FakePlatform : IPlatformInstalledGames
     {
         public string? Steam { get; set; }
