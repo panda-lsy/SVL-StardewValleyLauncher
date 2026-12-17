@@ -365,16 +365,17 @@
     <_SvlAudioTargets>$(MSBuildThisFileFullPath)</_SvlAudioTargets>
   </PropertyGroup>
   <Target Name="SvlPrepareAudioFramework" BeforeTargets="ResolveAssemblyReferences"
-          DependsOnTargets="SvlGenerateAudioFramework">
+          DependsOnTargets="SvlGenerateAudioFramework;SvlGenerateNativeAudioAbi">
     <ItemGroup>
       <Reference Include="MonoGame.Framework" HintPath="$(IntermediateOutputPath)svl-audio/MonoGame.Framework.dll"
                  Private="true" />
+      <FileWrites Include="$(IntermediateOutputPath)svl-audio/MonoGame.Framework.stage1.dll" />
       <FileWrites Include="$(IntermediateOutputPath)svl-audio/MonoGame.Framework.dll" />
     </ItemGroup>
   </Target>
   <Target Name="SvlGenerateAudioFramework" Inputs="$(_SvlOriginalFramework);$(_SvlAudioTargets)"
-          Outputs="$(IntermediateOutputPath)svl-audio/MonoGame.Framework.dll">
+          Outputs="$(IntermediateOutputPath)svl-audio/MonoGame.Framework.stage1.dll">
     <SvlExtendMonoGameAudio Source="$(_SvlOriginalFramework)"
-                            Destination="$(IntermediateOutputPath)svl-audio/MonoGame.Framework.dll" />
+                            Destination="$(IntermediateOutputPath)svl-audio/MonoGame.Framework.stage1.dll" />
   </Target>
 </Project>

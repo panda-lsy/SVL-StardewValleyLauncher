@@ -114,5 +114,6 @@
            Text="A7 v243 asset SHA-256 mismatch: %(_SvlA7V243Hashes.Identity)" />
   </Target>
   <Import Project="Build/SvlMonoGameAudio.targets" />
+  <Import Project="Build/SvlMonoGameNativeAudio.targets" />
   <Import Project="Build/SvlNativeICache.targets" />
 </Project>

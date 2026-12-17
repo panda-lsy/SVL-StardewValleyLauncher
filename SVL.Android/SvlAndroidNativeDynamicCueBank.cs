@@ -169,6 +169,32 @@ internal sealed class SvlAndroidNativeDynamicCueBank : IDisposable
         catch { instance.Dispose(); throw; }
     }
 
+    internal CueDefinition DescribeStockCue(string name)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_entries[name] is not Array rawSounds || rawSounds.Length == 0)
+            throw new KeyNotFoundException($"Cue '{name}' was not found.");
+
+        var trackField = Field(_soundType, "_trackIndex", typeof(int));
+        var bankField = Field(_soundType, "_waveBankIndex", typeof(int));
+        var clipsField = Field(_soundType, "_soundClips", typeof(XactClip[]));
+        var ownerBankField = Field(_soundType, "_soundBank", typeof(SoundBank));
+
+        var definition = new CueDefinition { name = name };
+        for (int i = 0; i < rawSounds.Length; i++)
+        {
+            var raw = rawSounds.GetValue(i)!;
+            definition.sounds.Add(new XactSoundBankSound
+            {
+                soundBank = (SoundBank?)ownerBankField.GetValue(raw),
+                soundClips = (XactClip[]?)clipsField.GetValue(raw),
+                trackIndex = (int)trackField.GetValue(raw)!,
+                waveBankIndex = (int)bankField.GetValue(raw)!
+            });
+        }
+        return definition;
+    }
+
     private sealed class VirtualBank(AudioEngine engine, SvlAndroidNativeDynamicCueBank owner)
         : WaveBank(engine, SvlAndroidNativeCueProbe.MetadataAlias, 0, 16)
     {

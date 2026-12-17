@@ -1,0 +1,841 @@
+<Project>
+  <!-- Extends the build-local MS-PL MonoGame Android assembly with the 30 audio
+       ABI members required by StardewModdingAPI 4.3.2.1 on Android, without
+       modifying the NuGet cache or introducing System.Private.CoreLib refs. -->
+  <UsingTask TaskName="SvlExtendMonoGameNativeAudio" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Source ParameterType="System.String" Required="true" />
+      <Destination ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Reference Include="$(PkgMono_Cecil)/lib/netstandard2.0/Mono.Cecil.dll" />
+      <Using Namespace="Mono.Cecil" />
+      <Using Namespace="Mono.Cecil.Cil" />
+      <Using Namespace="System" />
+      <Using Namespace="System.Collections.Generic" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Linq" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        static void ExpandShortBranches(Mono.Cecil.Cil.MethodBody body)
+        {
+            var map = new Dictionary<Code, OpCode>
+            {
+                { Code.Br_S, OpCodes.Br }, { Code.Brfalse_S, OpCodes.Brfalse }, { Code.Brtrue_S, OpCodes.Brtrue },
+                { Code.Beq_S, OpCodes.Beq }, { Code.Bge_S, OpCodes.Bge }, { Code.Bgt_S, OpCodes.Bgt },
+                { Code.Ble_S, OpCodes.Ble }, { Code.Blt_S, OpCodes.Blt }, { Code.Bne_Un_S, OpCodes.Bne_Un },
+                { Code.Bge_Un_S, OpCodes.Bge_Un }, { Code.Bgt_Un_S, OpCodes.Bgt_Un },
+                { Code.Ble_Un_S, OpCodes.Ble_Un }, { Code.Blt_Un_S, OpCodes.Blt_Un },
+                { Code.Leave_S, OpCodes.Leave }
+            };
+            foreach (var ins in body.Instructions)
+            {
+                if (map.TryGetValue(ins.OpCode.Code, out var longOp))
+                    ins.OpCode = longOp;
+            }
+        }
+
+        using (var module = ModuleDefinition.ReadModule(Source))
+        {
+            if (module.Assembly.Name.Name != "MonoGame.Framework" || module.Assembly.Name.HasPublicKey ||
+                module.Assembly.Name.Version.ToString() != "3.8.5.1")
+                throw new InvalidDataException("Unexpected MonoGame assembly version.");
+
+            const string audioNs = "Microsoft.Xna.Framework.Audio";
+            const string audio = audioNs + ".";
+
+            var sysRuntime = module.AssemblyReferences.Single(r => r.Name == "System.Runtime");
+            var sysCollections = module.AssemblyReferences.Single(r => r.Name == "System.Collections");
+            var sysThreading = module.AssemblyReferences.Single(r => r.Name == "System.Threading");
+
+            var streamType = new TypeReference("System.IO", "Stream", module, sysRuntime, false);
+            var actionType = new TypeReference("System", "Action", module, sysRuntime, false);
+            var actionInvoke = new MethodReference("Invoke", module.TypeSystem.Void, actionType) { HasThis = true };
+
+            var action2Type = new TypeReference("System", "Action`2", module, sysRuntime, false);
+            var a2T1 = new GenericParameter("T1", action2Type);
+            var a2T2 = new GenericParameter("T2", action2Type);
+            action2Type.GenericParameters.Add(a2T1);
+            action2Type.GenericParameters.Add(a2T2);
+
+            var func2Type = new TypeReference("System", "Func`2", module, sysRuntime, false);
+            var f2T1 = new GenericParameter("T", func2Type);
+            var f2TR = new GenericParameter("TResult", func2Type);
+            func2Type.GenericParameters.Add(f2T1);
+            func2Type.GenericParameters.Add(f2TR);
+
+            var func3Type = new TypeReference("System", "Func`3", module, sysRuntime, false);
+            var f3T1 = new GenericParameter("T1", func3Type);
+            var f3T2 = new GenericParameter("T2", func3Type);
+            var f3TR = new GenericParameter("TResult", func3Type);
+            func3Type.GenericParameters.Add(f3T1);
+            func3Type.GenericParameters.Add(f3T2);
+            func3Type.GenericParameters.Add(f3TR);
+
+            var notSupportedType = new TypeReference("System", "NotSupportedException", module, sysRuntime, false);
+            var notSupportedCtor = new MethodReference(".ctor", module.TypeSystem.Void, notSupportedType) { HasThis = true };
+            notSupportedCtor.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+
+            var argOutOfRangeType = new TypeReference("System", "ArgumentOutOfRangeException", module, sysRuntime, false);
+            var argOutOfRangeCtor = new MethodReference(".ctor", module.TypeSystem.Void, argOutOfRangeType) { HasThis = true };
+            argOutOfRangeCtor.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+
+            var listType = new TypeReference("System.Collections.Generic", "List`1", module, sysCollections, false);
+            var listT = new GenericParameter("T", listType);
+            listType.GenericParameters.Add(listT);
+
+            var dictType = new TypeReference("System.Collections.Generic", "Dictionary`2", module, sysCollections, false);
+            var dictK = new GenericParameter("TKey", dictType);
+            var dictV = new GenericParameter("TValue", dictType);
+            dictType.GenericParameters.Add(dictK);
+            dictType.GenericParameters.Add(dictV);
+
+            var interlockedType = new TypeReference("System.Threading", "Interlocked", module, sysThreading, false);
+            var interlockedInc = new MethodReference("Increment", module.TypeSystem.Int32, interlockedType) { HasThis = false };
+            interlockedInc.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Int32)));
+            var interlockedDec = new MethodReference("Decrement", module.TypeSystem.Int32, interlockedType) { HasThis = false };
+            interlockedDec.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Int32)));
+
+            var volatileType = new TypeReference("System.Threading", "Volatile", module, sysThreading, false);
+            var volatileRead = new MethodReference("Read", module.TypeSystem.Int32, volatileType) { HasThis = false };
+            volatileRead.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Int32)));
+
+            var soundEffect = module.GetType(audio + "SoundEffect");
+            var soundEffectInstance = module.GetType(audio + "SoundEffectInstance");
+            var dynamicInstance = module.GetType(audio + "DynamicSoundEffectInstance");
+            var waveBank = module.GetType(audio + "WaveBank");
+            var soundBank = module.GetType(audio + "SoundBank");
+            var audioEngine = module.GetType(audio + "AudioEngine");
+            var xactClip = module.GetType(audio + "XactClip");
+            var clipEvent = module.GetType(audio + "ClipEvent");
+            var playWaveEvent = module.GetType(audio + "PlayWaveEvent");
+            var variationType = module.GetType(audio + "VariationType");
+            var audioChannels = module.GetType(audio + "AudioChannels");
+
+            // 1. Visibility & inheritance for SMAPI facades and XACT internals.
+            soundEffect.IsSealed = false;
+            var getPooled = soundEffect.Methods.Single(m =>
+                m.Name == "GetPooledInstance" && m.Parameters.Count == 1 &&
+                m.Parameters[0].ParameterType.MetadataType == MetadataType.Boolean);
+            getPooled.IsAssembly = false;
+            getPooled.IsPublic = true;
+            getPooled.IsVirtual = true;
+            getPooled.IsNewSlot = true;
+            getPooled.IsFinal = false;
+
+            int pooledCalls = 0;
+            foreach (var m in soundEffect.Methods.Where(m => m.HasBody && m.Name == "Play"))
+            {
+                foreach (var ins in m.Body.Instructions)
+                {
+                    if (ins.OpCode == OpCodes.Call && ins.Operand is MethodReference r &&
+                        r.FullName == getPooled.FullName)
+                    {
+                        ins.OpCode = OpCodes.Callvirt;
+                        pooledCalls++;
+                    }
+                }
+            }
+            if (pooledCalls != 2)
+                throw new InvalidDataException("Unexpected SoundEffect.GetPooledInstance callsites: " + pooledCalls);
+
+            foreach (var t in new[] { variationType, clipEvent, xactClip, playWaveEvent })
+            {
+                t.IsNotPublic = false;
+                t.IsPublic = true;
+            }
+
+            var clipEventsField = xactClip.Fields.Single(f => f.Name == "_events");
+            clipEventsField.Name = "clipEvents";
+            clipEventsField.IsPrivate = false;
+            clipEventsField.IsAssembly = false;
+            clipEventsField.IsPublic = true;
+
+            var variationField = playWaveEvent.Fields.Single(f => f.Name == "_variation");
+            variationField.Name = "variationType";
+            variationField.IsPrivate = false;
+            variationField.IsAssembly = false;
+            variationField.IsPublic = true;
+
+            // 2. SoundEffect reference-counted dependency disposal & FromStream(Stream, bool).
+            var depCountField = new FieldDefinition("_svlDependencyCount", FieldAttributes.Private, module.TypeSystem.Int32);
+            var depPendingField = new FieldDefinition("_svlDisposePending", FieldAttributes.Private, module.TypeSystem.Boolean);
+            soundEffect.Fields.Add(depCountField);
+            soundEffect.Fields.Add(depPendingField);
+
+            var seIsDisposed = soundEffect.Fields.Single(f => f.Name == "_isDisposed" && f.FieldType.MetadataType == MetadataType.Boolean);
+            var seDisposeBool = soundEffect.Methods.Single(m => m.Name == "Dispose" && m.Parameters.Count == 1 &&
+                m.Parameters[0].ParameterType.MetadataType == MetadataType.Boolean);
+            if (seDisposeBool.Body.ExceptionHandlers.Count != 0 ||
+                seDisposeBool.Body.Instructions.Count < 4 ||
+                seDisposeBool.Body.Instructions[1].Operand is not FieldReference disposedRef ||
+                disposedRef.Name != "_isDisposed" ||
+                seDisposeBool.Body.Instructions[2].OpCode != OpCodes.Brtrue_S)
+                throw new InvalidDataException("Unexpected SoundEffect.Dispose(bool) shape.");
+
+            var proceedDispose = seDisposeBool.Body.Instructions[3];
+            var dil = seDisposeBool.Body.GetILProcessor();
+            foreach (var ins in new[]
+            {
+                dil.Create(OpCodes.Ldarg_1),
+                dil.Create(OpCodes.Brfalse, proceedDispose),
+                dil.Create(OpCodes.Ldarg_0),
+                dil.Create(OpCodes.Ldflda, depCountField),
+                dil.Create(OpCodes.Call, volatileRead),
+                dil.Create(OpCodes.Ldc_I4_0),
+                dil.Create(OpCodes.Ble, proceedDispose),
+                dil.Create(OpCodes.Ldarg_0),
+                dil.Create(OpCodes.Ldc_I4_1),
+                dil.Create(OpCodes.Stfld, depPendingField),
+                dil.Create(OpCodes.Ret)
+            })
+            {
+                dil.InsertBefore(proceedDispose, ins);
+            }
+            ExpandShortBranches(seDisposeBool.Body);
+
+            var addDep = new MethodDefinition("AddDependency",
+                MethodAttributes.Public | MethodAttributes.HideBySig, module.TypeSystem.Void);
+            soundEffect.Methods.Add(addDep);
+            var adIl = addDep.Body.GetILProcessor();
+            adIl.Emit(OpCodes.Ldarg_0);
+            adIl.Emit(OpCodes.Ldflda, depCountField);
+            adIl.Emit(OpCodes.Call, interlockedInc);
+            adIl.Emit(OpCodes.Pop);
+            adIl.Emit(OpCodes.Ret);
+
+            var remDep = new MethodDefinition("RemoveDependency",
+                MethodAttributes.Public | MethodAttributes.HideBySig, module.TypeSystem.Void);
+            soundEffect.Methods.Add(remDep);
+            remDep.Body.InitLocals = true;
+            var remNext = new VariableDefinition(module.TypeSystem.Int32);
+            remDep.Body.Variables.Add(remNext);
+            var rdIl = remDep.Body.GetILProcessor();
+            var rdNotNeg = rdIl.Create(OpCodes.Ldarg_0);
+            var rdDone = rdIl.Create(OpCodes.Ret);
+            rdIl.Emit(OpCodes.Ldarg_0);
+            rdIl.Emit(OpCodes.Ldflda, depCountField);
+            rdIl.Emit(OpCodes.Call, interlockedDec);
+            rdIl.Emit(OpCodes.Stloc, remNext);
+            rdIl.Emit(OpCodes.Ldloc, remNext);
+            rdIl.Emit(OpCodes.Ldc_I4_0);
+            rdIl.Emit(OpCodes.Bgt, rdDone);
+            rdIl.Emit(OpCodes.Ldloc, remNext);
+            rdIl.Emit(OpCodes.Ldc_I4_0);
+            rdIl.Emit(OpCodes.Bge, rdNotNeg);
+            rdIl.Emit(OpCodes.Ldarg_0);
+            rdIl.Emit(OpCodes.Ldc_I4_0);
+            rdIl.Emit(OpCodes.Stfld, depCountField);
+            rdIl.Append(rdNotNeg);
+            rdIl.Emit(OpCodes.Ldfld, depPendingField);
+            rdIl.Emit(OpCodes.Brfalse, rdDone);
+            rdIl.Emit(OpCodes.Ldarg_0);
+            rdIl.Emit(OpCodes.Ldfld, seIsDisposed);
+            rdIl.Emit(OpCodes.Brtrue, rdDone);
+            rdIl.Emit(OpCodes.Ldarg_0);
+            rdIl.Emit(OpCodes.Ldc_I4_1);
+            rdIl.Emit(OpCodes.Call, seDisposeBool);
+            rdIl.Append(rdDone);
+
+            var vorbisHandlerType = new GenericInstanceType(func2Type);
+            vorbisHandlerType.GenericArguments.Add(streamType);
+            vorbisHandlerType.GenericArguments.Add(soundEffect);
+            var vorbisHandlerInvoke = new MethodReference("Invoke", f2TR, vorbisHandlerType) { HasThis = true };
+            vorbisHandlerInvoke.Parameters.Add(new ParameterDefinition(f2T1));
+            var vorbisHandlerField = new FieldDefinition("SvlVorbisFromStreamHandler",
+                FieldAttributes.Public | FieldAttributes.Static, vorbisHandlerType);
+            soundEffect.Fields.Add(vorbisHandlerField);
+
+            var fromStream1 = soundEffect.Methods.Single(m =>
+                m.Name == "FromStream" && m.IsStatic && m.Parameters.Count == 1 &&
+                m.Parameters[0].ParameterType.FullName == "System.IO.Stream");
+            var fromStream2 = new MethodDefinition("FromStream",
+                MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, soundEffect);
+            fromStream2.Parameters.Add(new ParameterDefinition("stream", ParameterAttributes.None, streamType));
+            fromStream2.Parameters.Add(new ParameterDefinition("vorbis", ParameterAttributes.None, module.TypeSystem.Boolean));
+            soundEffect.Methods.Add(fromStream2);
+            var fsIl = fromStream2.Body.GetILProcessor();
+            var fsNotVorbis = fsIl.Create(OpCodes.Ldarg_0);
+            var fsNoHandler = fsIl.Create(OpCodes.Pop);
+            fsIl.Emit(OpCodes.Ldarg_1);
+            fsIl.Emit(OpCodes.Brfalse, fsNotVorbis);
+            fsIl.Emit(OpCodes.Ldsfld, vorbisHandlerField);
+            fsIl.Emit(OpCodes.Dup);
+            fsIl.Emit(OpCodes.Brfalse, fsNoHandler);
+            fsIl.Emit(OpCodes.Ldarg_0);
+            fsIl.Emit(OpCodes.Callvirt, vorbisHandlerInvoke);
+            fsIl.Emit(OpCodes.Ret);
+            fsIl.Append(fsNoHandler);
+            fsIl.Emit(OpCodes.Ldstr, "Ogg Vorbis SoundEffect.FromStream requires SvlVorbisFromStreamHandler.");
+            fsIl.Emit(OpCodes.Newobj, notSupportedCtor);
+            fsIl.Emit(OpCodes.Throw);
+            fsIl.Append(fsNotVorbis);
+            fsIl.Emit(OpCodes.Call, fromStream1);
+            fsIl.Emit(OpCodes.Ret);
+
+            // 3. SoundEffectInstance.LoopCount
+            var loopCountField = new FieldDefinition("_svlLoopCount", FieldAttributes.Private, module.TypeSystem.UInt32);
+            soundEffectInstance.Fields.Add(loopCountField);
+            var getLoop = new MethodDefinition("get_LoopCount",
+                MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.HideBySig |
+                MethodAttributes.NewSlot | MethodAttributes.SpecialName, module.TypeSystem.UInt32);
+            soundEffectInstance.Methods.Add(getLoop);
+            var glIl = getLoop.Body.GetILProcessor();
+            glIl.Emit(OpCodes.Ldarg_0);
+            glIl.Emit(OpCodes.Ldfld, loopCountField);
+            glIl.Emit(OpCodes.Ret);
+
+            var setLoop = new MethodDefinition("set_LoopCount",
+                MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.HideBySig |
+                MethodAttributes.NewSlot | MethodAttributes.SpecialName, module.TypeSystem.Void);
+            setLoop.Parameters.Add(new ParameterDefinition("value", ParameterAttributes.None, module.TypeSystem.UInt32));
+            soundEffectInstance.Methods.Add(setLoop);
+            var slIl = setLoop.Body.GetILProcessor();
+            slIl.Emit(OpCodes.Ldarg_0);
+            slIl.Emit(OpCodes.Ldarg_1);
+            slIl.Emit(OpCodes.Stfld, loopCountField);
+            slIl.Emit(OpCodes.Ret);
+
+            soundEffectInstance.Properties.Add(new PropertyDefinition("LoopCount", PropertyAttributes.None, module.TypeSystem.UInt32)
+            {
+                GetMethod = getLoop,
+                SetMethod = setLoop
+            });
+
+            // 4. DynamicSoundEffectInstance.FinishedQueueing()
+            var finishedField = new FieldDefinition("_svlFinishedQueueing", FieldAttributes.Private, module.TypeSystem.Boolean);
+            dynamicInstance.Fields.Add(finishedField);
+
+            var finishedQueueing = new MethodDefinition("FinishedQueueing",
+                MethodAttributes.Public | MethodAttributes.HideBySig, module.TypeSystem.Void);
+            dynamicInstance.Methods.Add(finishedQueueing);
+            var fqIl = finishedQueueing.Body.GetILProcessor();
+            fqIl.Emit(OpCodes.Ldarg_0);
+            fqIl.Emit(OpCodes.Ldc_I4_1);
+            fqIl.Emit(OpCodes.Stfld, finishedField);
+            fqIl.Emit(OpCodes.Ret);
+
+            var checkBufferCount = dynamicInstance.Methods.Single(m => m.Name == "CheckBufferCount" && m.Parameters.Count == 0);
+            if (checkBufferCount.Body.ExceptionHandlers.Count != 0)
+                throw new InvalidDataException("Unexpected CheckBufferCount exception handlers.");
+            var cbcFirst = checkBufferCount.Body.Instructions[0];
+            var cbcIl = checkBufferCount.Body.GetILProcessor();
+            foreach (var ins in new[]
+            {
+                cbcIl.Create(OpCodes.Ldarg_0),
+                cbcIl.Create(OpCodes.Ldfld, finishedField),
+                cbcIl.Create(OpCodes.Brfalse, cbcFirst),
+                cbcIl.Create(OpCodes.Ret)
+            })
+            {
+                cbcIl.InsertBefore(cbcFirst, ins);
+            }
+            ExpandShortBranches(checkBufferCount.Body);
+
+            var dseiPlay = dynamicInstance.Methods.Single(m => m.Name == "Play" && m.Parameters.Count == 0);
+            var dseiStopBool = dynamicInstance.Methods.Single(m => m.Name == "Stop" && m.Parameters.Count == 1 &&
+                m.Parameters[0].ParameterType.MetadataType == MetadataType.Boolean);
+            foreach (var m in new[] { dseiPlay, dseiStopBool })
+            {
+                if (m.Body.ExceptionHandlers.Count != 0)
+                    throw new InvalidDataException("Unexpected DynamicSoundEffectInstance exception handlers: " + m.Name);
+                var first = m.Body.Instructions[0];
+                var mil = m.Body.GetILProcessor();
+                foreach (var ins in new[]
+                {
+                    mil.Create(OpCodes.Ldarg_0),
+                    mil.Create(OpCodes.Ldc_I4_0),
+                    mil.Create(OpCodes.Stfld, finishedField)
+                })
+                {
+                    mil.InsertBefore(first, ins);
+                }
+                ExpandShortBranches(m.Body);
+            }
+
+            // 5. OggStreamSoundEffectInstance : DynamicSoundEffectInstance
+            var objectType = module.TypeSystem.Object;
+            var objCtor = new MethodReference(".ctor", module.TypeSystem.Void, objectType) { HasThis = true };
+            var dseiCtor = dynamicInstance.Methods.Single(m => m.IsConstructor && !m.IsStatic && m.Parameters.Count == 2 &&
+                m.Parameters[0].ParameterType.MetadataType == MetadataType.Int32 &&
+                m.Parameters[1].ParameterType.FullName == audio + "AudioChannels");
+            var oggInstanceType = new TypeDefinition(audioNs, "OggStreamSoundEffectInstance",
+                TypeAttributes.Public | TypeAttributes.AutoLayout | TypeAttributes.AnsiClass |
+                TypeAttributes.Class | TypeAttributes.BeforeFieldInit, dynamicInstance);
+            module.Types.Add(oggInstanceType);
+            var oggCtor = new MethodDefinition(".ctor",
+                MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName,
+                module.TypeSystem.Void);
+            oggCtor.Parameters.Add(new ParameterDefinition("sampleRate", ParameterAttributes.None, module.TypeSystem.Int32));
+            oggCtor.Parameters.Add(new ParameterDefinition("channels", ParameterAttributes.None, audioChannels));
+            oggInstanceType.Methods.Add(oggCtor);
+            var ogIl = oggCtor.Body.GetILProcessor();
+            ogIl.Emit(OpCodes.Ldarg_0);
+            ogIl.Emit(OpCodes.Ldarg_1);
+            ogIl.Emit(OpCodes.Ldarg_2);
+            ogIl.Emit(OpCodes.Call, dseiCtor);
+            ogIl.Emit(OpCodes.Ret);
+
+            // 6. WaveBank.GetSoundEffect(int) & SoundBank.Exists / GetSoundEffect / AddCue / GetCueDefinition
+            var wbSoundsField = waveBank.Fields.Single(f => f.Name == "_sounds" && f.FieldType.IsArray);
+            var wbGetSoundEffect = new MethodDefinition("GetSoundEffect",
+                MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.HideBySig | MethodAttributes.NewSlot,
+                soundEffect);
+            wbGetSoundEffect.Parameters.Add(new ParameterDefinition("trackIndex", ParameterAttributes.None, module.TypeSystem.Int32));
+            waveBank.Methods.Add(wbGetSoundEffect);
+            wbGetSoundEffect.Body.InitLocals = true;
+            var wbArrVar = new VariableDefinition(wbSoundsField.FieldType);
+            wbGetSoundEffect.Body.Variables.Add(wbArrVar);
+            var wbIl = wbGetSoundEffect.Body.GetILProcessor();
+            var wbNull = wbIl.Create(OpCodes.Ldnull);
+            wbIl.Emit(OpCodes.Ldarg_0);
+            wbIl.Emit(OpCodes.Ldfld, wbSoundsField);
+            wbIl.Emit(OpCodes.Stloc, wbArrVar);
+            wbIl.Emit(OpCodes.Ldloc, wbArrVar);
+            wbIl.Emit(OpCodes.Brfalse, wbNull);
+            wbIl.Emit(OpCodes.Ldarg_1);
+            wbIl.Emit(OpCodes.Ldc_I4_0);
+            wbIl.Emit(OpCodes.Blt, wbNull);
+            wbIl.Emit(OpCodes.Ldarg_1);
+            wbIl.Emit(OpCodes.Ldloc, wbArrVar);
+            wbIl.Emit(OpCodes.Ldlen);
+            wbIl.Emit(OpCodes.Conv_I4);
+            wbIl.Emit(OpCodes.Bge, wbNull);
+            wbIl.Emit(OpCodes.Ldloc, wbArrVar);
+            wbIl.Emit(OpCodes.Ldarg_1);
+            wbIl.Emit(OpCodes.Ldelem_Ref);
+            wbIl.Emit(OpCodes.Ret);
+            wbIl.Append(wbNull);
+            wbIl.Emit(OpCodes.Ret);
+
+            var sbSoundsField = soundBank.Fields.Single(f => f.Name == "_sounds");
+            var sbWaveBanksField = soundBank.Fields.Single(f => f.Name == "_waveBanks");
+            var sbWaveBankNamesField = soundBank.Fields.Single(f => f.Name == "_waveBankNames");
+            var sbEngineField = soundBank.Fields.Single(f => f.Name == "_audioengine");
+            var aeWavebanksField = audioEngine.Fields.Single(f => f.Name == "Wavebanks");
+
+            var soundsDictType = (GenericInstanceType)sbSoundsField.FieldType;
+            var dictContainsKey = new MethodReference("ContainsKey", module.TypeSystem.Boolean, soundsDictType) { HasThis = true };
+            dictContainsKey.Parameters.Add(new ParameterDefinition(dictK));
+
+            var sbExists = new MethodDefinition("Exists",
+                MethodAttributes.Public | MethodAttributes.HideBySig, module.TypeSystem.Boolean);
+            sbExists.Parameters.Add(new ParameterDefinition("name", ParameterAttributes.None, module.TypeSystem.String));
+            soundBank.Methods.Add(sbExists);
+            var exIl = sbExists.Body.GetILProcessor();
+            var exFalse = exIl.Create(OpCodes.Ldc_I4_0);
+            exIl.Emit(OpCodes.Ldarg_1);
+            exIl.Emit(OpCodes.Brfalse, exFalse);
+            exIl.Emit(OpCodes.Ldarg_0);
+            exIl.Emit(OpCodes.Ldfld, sbSoundsField);
+            exIl.Emit(OpCodes.Ldarg_1);
+            exIl.Emit(OpCodes.Callvirt, dictContainsKey);
+            exIl.Emit(OpCodes.Ret);
+            exIl.Append(exFalse);
+            exIl.Emit(OpCodes.Ret);
+
+            var wbDictType = (GenericInstanceType)aeWavebanksField.FieldType;
+            var wbTryGetValue = new MethodReference("TryGetValue", module.TypeSystem.Boolean, wbDictType) { HasThis = true };
+            wbTryGetValue.Parameters.Add(new ParameterDefinition(dictK));
+            wbTryGetValue.Parameters.Add(new ParameterDefinition(new ByReferenceType(dictV)));
+
+            var sbGetSoundEffect = new MethodDefinition("GetSoundEffect",
+                MethodAttributes.Public | MethodAttributes.HideBySig, soundEffect);
+            sbGetSoundEffect.Parameters.Add(new ParameterDefinition("waveBankIndex", ParameterAttributes.None, module.TypeSystem.Int32));
+            sbGetSoundEffect.Parameters.Add(new ParameterDefinition("trackIndex", ParameterAttributes.None, module.TypeSystem.Int32));
+            soundBank.Methods.Add(sbGetSoundEffect);
+            sbGetSoundEffect.Body.InitLocals = true;
+            var sbWbVar = new VariableDefinition(waveBank);
+            sbGetSoundEffect.Body.Variables.Add(sbWbVar);
+            var sbIl = sbGetSoundEffect.Body.GetILProcessor();
+            var sbBadArg = sbIl.Create(OpCodes.Ldstr, "waveBankIndex");
+            var sbHaveWb = sbIl.Create(OpCodes.Ldloc, sbWbVar);
+            var sbNull = sbIl.Create(OpCodes.Ldnull);
+            sbIl.Emit(OpCodes.Ldarg_1);
+            sbIl.Emit(OpCodes.Ldc_I4_0);
+            sbIl.Emit(OpCodes.Blt, sbBadArg);
+            sbIl.Emit(OpCodes.Ldarg_1);
+            sbIl.Emit(OpCodes.Ldarg_0);
+            sbIl.Emit(OpCodes.Ldfld, sbWaveBanksField);
+            sbIl.Emit(OpCodes.Ldlen);
+            sbIl.Emit(OpCodes.Conv_I4);
+            sbIl.Emit(OpCodes.Bge, sbBadArg);
+            sbIl.Emit(OpCodes.Ldarg_0);
+            sbIl.Emit(OpCodes.Ldfld, sbWaveBanksField);
+            sbIl.Emit(OpCodes.Ldarg_1);
+            sbIl.Emit(OpCodes.Ldelem_Ref);
+            sbIl.Emit(OpCodes.Stloc, sbWbVar);
+            sbIl.Emit(OpCodes.Ldloc, sbWbVar);
+            sbIl.Emit(OpCodes.Brtrue, sbHaveWb);
+            sbIl.Emit(OpCodes.Ldarg_0);
+            sbIl.Emit(OpCodes.Ldfld, sbEngineField);
+            sbIl.Emit(OpCodes.Ldfld, aeWavebanksField);
+            sbIl.Emit(OpCodes.Ldarg_0);
+            sbIl.Emit(OpCodes.Ldfld, sbWaveBankNamesField);
+            sbIl.Emit(OpCodes.Ldarg_1);
+            sbIl.Emit(OpCodes.Ldelem_Ref);
+            sbIl.Emit(OpCodes.Ldloca, sbWbVar);
+            sbIl.Emit(OpCodes.Callvirt, wbTryGetValue);
+            sbIl.Emit(OpCodes.Brfalse, sbNull);
+            sbIl.Emit(OpCodes.Ldarg_0);
+            sbIl.Emit(OpCodes.Ldfld, sbWaveBanksField);
+            sbIl.Emit(OpCodes.Ldarg_1);
+            sbIl.Emit(OpCodes.Ldloc, sbWbVar);
+            sbIl.Emit(OpCodes.Stelem_Ref);
+            sbIl.Append(sbHaveWb);
+            sbIl.Emit(OpCodes.Ldarg_2);
+            sbIl.Emit(OpCodes.Callvirt, wbGetSoundEffect);
+            sbIl.Emit(OpCodes.Ret);
+            sbIl.Append(sbNull);
+            sbIl.Emit(OpCodes.Ret);
+            sbIl.Append(sbBadArg);
+            sbIl.Emit(OpCodes.Newobj, argOutOfRangeCtor);
+            sbIl.Emit(OpCodes.Throw);
+
+            // 7. PlayWaveVariant + PlayWaveEvent.GetVariants()
+            var pwvType = new TypeDefinition(audioNs, "PlayWaveVariant",
+                TypeAttributes.Public | TypeAttributes.AutoLayout | TypeAttributes.AnsiClass |
+                TypeAttributes.Class | TypeAttributes.BeforeFieldInit, objectType);
+            module.Types.Add(pwvType);
+            var pwvOverride = new FieldDefinition("overrideSoundEffect", FieldAttributes.Public, soundEffect);
+            var pwvSoundBank = new FieldDefinition("soundBank", FieldAttributes.Public, soundBank);
+            var pwvTrack = new FieldDefinition("track", FieldAttributes.Public, module.TypeSystem.Int32);
+            var pwvWaveBank = new FieldDefinition("waveBank", FieldAttributes.Public, module.TypeSystem.Int32);
+            pwvType.Fields.Add(pwvOverride);
+            pwvType.Fields.Add(pwvSoundBank);
+            pwvType.Fields.Add(pwvTrack);
+            pwvType.Fields.Add(pwvWaveBank);
+
+            var pwvCtor = new MethodDefinition(".ctor",
+                MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName,
+                module.TypeSystem.Void);
+            pwvType.Methods.Add(pwvCtor);
+            var pwvcIl = pwvCtor.Body.GetILProcessor();
+            pwvcIl.Emit(OpCodes.Ldarg_0);
+            pwvcIl.Emit(OpCodes.Call, objCtor);
+            pwvcIl.Emit(OpCodes.Ret);
+
+            var pwvGetSe = new MethodDefinition("GetSoundEffect",
+                MethodAttributes.Public | MethodAttributes.HideBySig, soundEffect);
+            pwvType.Methods.Add(pwvGetSe);
+            var pwvgIl = pwvGetSe.Body.GetILProcessor();
+            var pwvCheckSb = pwvgIl.Create(OpCodes.Ldarg_0);
+            var pwvNull = pwvgIl.Create(OpCodes.Ldnull);
+            pwvgIl.Emit(OpCodes.Ldarg_0);
+            pwvgIl.Emit(OpCodes.Ldfld, pwvOverride);
+            pwvgIl.Emit(OpCodes.Brfalse, pwvCheckSb);
+            pwvgIl.Emit(OpCodes.Ldarg_0);
+            pwvgIl.Emit(OpCodes.Ldfld, pwvOverride);
+            pwvgIl.Emit(OpCodes.Ret);
+            pwvgIl.Append(pwvCheckSb);
+            pwvgIl.Emit(OpCodes.Ldfld, pwvSoundBank);
+            pwvgIl.Emit(OpCodes.Brfalse, pwvNull);
+            pwvgIl.Emit(OpCodes.Ldarg_0);
+            pwvgIl.Emit(OpCodes.Ldfld, pwvSoundBank);
+            pwvgIl.Emit(OpCodes.Ldarg_0);
+            pwvgIl.Emit(OpCodes.Ldfld, pwvWaveBank);
+            pwvgIl.Emit(OpCodes.Ldarg_0);
+            pwvgIl.Emit(OpCodes.Ldfld, pwvTrack);
+            pwvgIl.Emit(OpCodes.Callvirt, sbGetSoundEffect);
+            pwvgIl.Emit(OpCodes.Ret);
+            pwvgIl.Append(pwvNull);
+            pwvgIl.Emit(OpCodes.Ret);
+
+            var pwvListType = new GenericInstanceType(listType);
+            pwvListType.GenericArguments.Add(pwvType);
+            var pwvListCtor = new MethodReference(".ctor", module.TypeSystem.Void, pwvListType) { HasThis = true };
+            var pwvListAdd = new MethodReference("Add", module.TypeSystem.Void, pwvListType) { HasThis = true };
+            pwvListAdd.Parameters.Add(new ParameterDefinition(listT));
+
+            var pweVariantsField = new FieldDefinition("_svlVariants", FieldAttributes.Private, pwvListType);
+            playWaveEvent.Fields.Add(pweVariantsField);
+            var pweSoundBank = playWaveEvent.Fields.Single(f => f.Name == "_soundBank");
+            var pweTracks = playWaveEvent.Fields.Single(f => f.Name == "_tracks");
+            var pweWaveBanks = playWaveEvent.Fields.Single(f => f.Name == "_waveBanks");
+
+            var pweGetVariants = new MethodDefinition("GetVariants",
+                MethodAttributes.Public | MethodAttributes.HideBySig, pwvListType);
+            playWaveEvent.Methods.Add(pweGetVariants);
+            pweGetVariants.Body.InitLocals = true;
+            var gvList = new VariableDefinition(pwvListType);
+            var gvCount = new VariableDefinition(module.TypeSystem.Int32);
+            var gvIndex = new VariableDefinition(module.TypeSystem.Int32);
+            var gvItem = new VariableDefinition(pwvType);
+            pweGetVariants.Body.Variables.Add(gvList);
+            pweGetVariants.Body.Variables.Add(gvCount);
+            pweGetVariants.Body.Variables.Add(gvIndex);
+            pweGetVariants.Body.Variables.Add(gvItem);
+            var gvIl = pweGetVariants.Body.GetILProcessor();
+            var gvMakeList = gvIl.Create(OpCodes.Newobj, pwvListCtor);
+            var gvSaveAndRet = gvIl.Create(OpCodes.Ldarg_0);
+            var gvUseWaveLen = gvIl.Create(OpCodes.Ldarg_0);
+            var gvInitLoop = gvIl.Create(OpCodes.Ldc_I4_0);
+            var gvLoopCond = gvIl.Create(OpCodes.Ldloc, gvIndex);
+            var gvLoopBody = gvIl.Create(OpCodes.Newobj, pwvCtor);
+            gvIl.Emit(OpCodes.Ldarg_0);
+            gvIl.Emit(OpCodes.Ldfld, pweVariantsField);
+            gvIl.Emit(OpCodes.Brfalse, gvMakeList);
+            gvIl.Emit(OpCodes.Ldarg_0);
+            gvIl.Emit(OpCodes.Ldfld, pweVariantsField);
+            gvIl.Emit(OpCodes.Ret);
+            gvIl.Append(gvMakeList);
+            gvIl.Emit(OpCodes.Stloc, gvList);
+            gvIl.Emit(OpCodes.Ldarg_0);
+            gvIl.Emit(OpCodes.Ldfld, pweTracks);
+            gvIl.Emit(OpCodes.Brfalse, gvSaveAndRet);
+            gvIl.Emit(OpCodes.Ldarg_0);
+            gvIl.Emit(OpCodes.Ldfld, pweWaveBanks);
+            gvIl.Emit(OpCodes.Brfalse, gvSaveAndRet);
+            gvIl.Emit(OpCodes.Ldarg_0);
+            gvIl.Emit(OpCodes.Ldfld, pweTracks);
+            gvIl.Emit(OpCodes.Ldlen);
+            gvIl.Emit(OpCodes.Conv_I4);
+            gvIl.Emit(OpCodes.Ldarg_0);
+            gvIl.Emit(OpCodes.Ldfld, pweWaveBanks);
+            gvIl.Emit(OpCodes.Ldlen);
+            gvIl.Emit(OpCodes.Conv_I4);
+            gvIl.Emit(OpCodes.Bgt, gvUseWaveLen);
+            gvIl.Emit(OpCodes.Ldarg_0);
+            gvIl.Emit(OpCodes.Ldfld, pweTracks);
+            gvIl.Emit(OpCodes.Ldlen);
+            gvIl.Emit(OpCodes.Conv_I4);
+            gvIl.Emit(OpCodes.Stloc, gvCount);
+            gvIl.Emit(OpCodes.Br, gvInitLoop);
+            gvIl.Append(gvUseWaveLen);
+            gvIl.Emit(OpCodes.Ldfld, pweWaveBanks);
+            gvIl.Emit(OpCodes.Ldlen);
+            gvIl.Emit(OpCodes.Conv_I4);
+            gvIl.Emit(OpCodes.Stloc, gvCount);
+            gvIl.Append(gvInitLoop);
+            gvIl.Emit(OpCodes.Stloc, gvIndex);
+            gvIl.Emit(OpCodes.Br, gvLoopCond);
+            gvIl.Append(gvLoopBody);
+            gvIl.Emit(OpCodes.Stloc, gvItem);
+            gvIl.Emit(OpCodes.Ldloc, gvItem);
+            gvIl.Emit(OpCodes.Ldarg_0);
+            gvIl.Emit(OpCodes.Ldfld, pweSoundBank);
+            gvIl.Emit(OpCodes.Stfld, pwvSoundBank);
+            gvIl.Emit(OpCodes.Ldloc, gvItem);
+            gvIl.Emit(OpCodes.Ldarg_0);
+            gvIl.Emit(OpCodes.Ldfld, pweWaveBanks);
+            gvIl.Emit(OpCodes.Ldloc, gvIndex);
+            gvIl.Emit(OpCodes.Ldelem_I4);
+            gvIl.Emit(OpCodes.Stfld, pwvWaveBank);
+            gvIl.Emit(OpCodes.Ldloc, gvItem);
+            gvIl.Emit(OpCodes.Ldarg_0);
+            gvIl.Emit(OpCodes.Ldfld, pweTracks);
+            gvIl.Emit(OpCodes.Ldloc, gvIndex);
+            gvIl.Emit(OpCodes.Ldelem_I4);
+            gvIl.Emit(OpCodes.Stfld, pwvTrack);
+            gvIl.Emit(OpCodes.Ldloc, gvList);
+            gvIl.Emit(OpCodes.Ldloc, gvItem);
+            gvIl.Emit(OpCodes.Callvirt, pwvListAdd);
+            gvIl.Emit(OpCodes.Ldloc, gvIndex);
+            gvIl.Emit(OpCodes.Ldc_I4_1);
+            gvIl.Emit(OpCodes.Add);
+            gvIl.Emit(OpCodes.Stloc, gvIndex);
+            gvIl.Append(gvLoopCond);
+            gvIl.Emit(OpCodes.Ldloc, gvCount);
+            gvIl.Emit(OpCodes.Blt, gvLoopBody);
+            gvIl.Append(gvSaveAndRet);
+            gvIl.Emit(OpCodes.Ldloc, gvList);
+            gvIl.Emit(OpCodes.Stfld, pweVariantsField);
+            gvIl.Emit(OpCodes.Ldloc, gvList);
+            gvIl.Emit(OpCodes.Ret);
+
+            // 8. XactSoundBankSound
+            var xsbsType = new TypeDefinition(audioNs, "XactSoundBankSound",
+                TypeAttributes.Public | TypeAttributes.AutoLayout | TypeAttributes.AnsiClass |
+                TypeAttributes.Class | TypeAttributes.BeforeFieldInit, objectType);
+            module.Types.Add(xsbsType);
+            var seArrayType = new ArrayType(soundEffect);
+            var clipArrayType = new ArrayType(xactClip);
+            var xsSoundBank = new FieldDefinition("soundBank", FieldAttributes.Public, soundBank);
+            var xsSoundClips = new FieldDefinition("soundClips", FieldAttributes.Public, clipArrayType);
+            var xsTrackIndex = new FieldDefinition("trackIndex", FieldAttributes.Public, module.TypeSystem.Int32);
+            var xsWaveBankIndex = new FieldDefinition("waveBankIndex", FieldAttributes.Public, module.TypeSystem.Int32);
+            var xsEffects = new FieldDefinition("SvlSoundEffects", FieldAttributes.Public, seArrayType);
+            var xsCategoryId = new FieldDefinition("SvlCategoryId", FieldAttributes.Public, module.TypeSystem.Int32);
+            var xsLoop = new FieldDefinition("SvlLoop", FieldAttributes.Public, module.TypeSystem.Boolean);
+            var xsUseReverb = new FieldDefinition("SvlUseReverb", FieldAttributes.Public, module.TypeSystem.Boolean);
+            foreach (var f in new[] { xsSoundBank, xsSoundClips, xsTrackIndex, xsWaveBankIndex, xsEffects, xsCategoryId, xsLoop, xsUseReverb })
+                xsbsType.Fields.Add(f);
+
+            var xsDefaultCtor = new MethodDefinition(".ctor",
+                MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName,
+                module.TypeSystem.Void);
+            xsbsType.Methods.Add(xsDefaultCtor);
+            var xsdcIl = xsDefaultCtor.Body.GetILProcessor();
+            xsdcIl.Emit(OpCodes.Ldarg_0);
+            xsdcIl.Emit(OpCodes.Call, objCtor);
+            xsdcIl.Emit(OpCodes.Ldarg_0);
+            xsdcIl.Emit(OpCodes.Ldc_I4_M1);
+            xsdcIl.Emit(OpCodes.Stfld, xsTrackIndex);
+            xsdcIl.Emit(OpCodes.Ldarg_0);
+            xsdcIl.Emit(OpCodes.Ldc_I4_M1);
+            xsdcIl.Emit(OpCodes.Stfld, xsWaveBankIndex);
+            xsdcIl.Emit(OpCodes.Ret);
+
+            var xsArrCtor = new MethodDefinition(".ctor",
+                MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName,
+                module.TypeSystem.Void);
+            xsArrCtor.Parameters.Add(new ParameterDefinition("soundEffects", ParameterAttributes.None, seArrayType));
+            xsArrCtor.Parameters.Add(new ParameterDefinition("categoryID", ParameterAttributes.None, module.TypeSystem.Int32));
+            xsArrCtor.Parameters.Add(new ParameterDefinition("loop", ParameterAttributes.None, module.TypeSystem.Boolean));
+            xsArrCtor.Parameters.Add(new ParameterDefinition("useReverb", ParameterAttributes.None, module.TypeSystem.Boolean));
+            xsbsType.Methods.Add(xsArrCtor);
+            var xsacIl = xsArrCtor.Body.GetILProcessor();
+            xsacIl.Emit(OpCodes.Ldarg_0);
+            xsacIl.Emit(OpCodes.Call, xsDefaultCtor);
+            xsacIl.Emit(OpCodes.Ldarg_0);
+            xsacIl.Emit(OpCodes.Ldarg_1);
+            xsacIl.Emit(OpCodes.Stfld, xsEffects);
+            xsacIl.Emit(OpCodes.Ldarg_0);
+            xsacIl.Emit(OpCodes.Ldarg_2);
+            xsacIl.Emit(OpCodes.Stfld, xsCategoryId);
+            xsacIl.Emit(OpCodes.Ldarg_0);
+            xsacIl.Emit(OpCodes.Ldarg_3);
+            xsacIl.Emit(OpCodes.Stfld, xsLoop);
+            xsacIl.Emit(OpCodes.Ldarg_0);
+            xsacIl.Emit(OpCodes.Ldarg_S, xsArrCtor.Parameters[3]);
+            xsacIl.Emit(OpCodes.Stfld, xsUseReverb);
+            xsacIl.Emit(OpCodes.Ret);
+
+            // 9. CueDefinition
+            var xsListType = new GenericInstanceType(listType);
+            xsListType.GenericArguments.Add(xsbsType);
+            var xsListCtor = new MethodReference(".ctor", module.TypeSystem.Void, xsListType) { HasThis = true };
+            var xsListClear = new MethodReference("Clear", module.TypeSystem.Void, xsListType) { HasThis = true };
+            var xsListAdd = new MethodReference("Add", module.TypeSystem.Void, xsListType) { HasThis = true };
+            xsListAdd.Parameters.Add(new ParameterDefinition(listT));
+
+            var cueDefType = new TypeDefinition(audioNs, "CueDefinition",
+                TypeAttributes.Public | TypeAttributes.AutoLayout | TypeAttributes.AnsiClass |
+                TypeAttributes.Class | TypeAttributes.BeforeFieldInit, objectType);
+            module.Types.Add(cueDefType);
+            var cdName = new FieldDefinition("name", FieldAttributes.Public, module.TypeSystem.String);
+            var cdOnModified = new FieldDefinition("OnModified", FieldAttributes.Public, actionType);
+            var cdSounds = new FieldDefinition("sounds", FieldAttributes.Public, xsListType);
+            cueDefType.Fields.Add(cdName);
+            cueDefType.Fields.Add(cdOnModified);
+            cueDefType.Fields.Add(cdSounds);
+
+            var cdCtor = new MethodDefinition(".ctor",
+                MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName,
+                module.TypeSystem.Void);
+            cueDefType.Methods.Add(cdCtor);
+            var cdcIl = cdCtor.Body.GetILProcessor();
+            cdcIl.Emit(OpCodes.Ldarg_0);
+            cdcIl.Emit(OpCodes.Call, objCtor);
+            cdcIl.Emit(OpCodes.Ldarg_0);
+            cdcIl.Emit(OpCodes.Newobj, xsListCtor);
+            cdcIl.Emit(OpCodes.Stfld, cdSounds);
+            cdcIl.Emit(OpCodes.Ret);
+
+            var cdSetSound = new MethodDefinition("SetSound",
+                MethodAttributes.Public | MethodAttributes.HideBySig, module.TypeSystem.Void);
+            cdSetSound.Parameters.Add(new ParameterDefinition("soundEffects", ParameterAttributes.None, seArrayType));
+            cdSetSound.Parameters.Add(new ParameterDefinition("categoryID", ParameterAttributes.None, module.TypeSystem.Int32));
+            cdSetSound.Parameters.Add(new ParameterDefinition("loop", ParameterAttributes.None, module.TypeSystem.Boolean));
+            cdSetSound.Parameters.Add(new ParameterDefinition("useReverb", ParameterAttributes.None, module.TypeSystem.Boolean));
+            cueDefType.Methods.Add(cdSetSound);
+            var cdssIl = cdSetSound.Body.GetILProcessor();
+            var cdHaveList = cdssIl.Create(OpCodes.Ldarg_0);
+            var cdDone = cdssIl.Create(OpCodes.Ret);
+            cdssIl.Emit(OpCodes.Ldarg_0);
+            cdssIl.Emit(OpCodes.Ldfld, cdSounds);
+            cdssIl.Emit(OpCodes.Brtrue, cdHaveList);
+            cdssIl.Emit(OpCodes.Ldarg_0);
+            cdssIl.Emit(OpCodes.Newobj, xsListCtor);
+            cdssIl.Emit(OpCodes.Stfld, cdSounds);
+            cdssIl.Append(cdHaveList);
+            cdssIl.Emit(OpCodes.Ldfld, cdSounds);
+            cdssIl.Emit(OpCodes.Callvirt, xsListClear);
+            cdssIl.Emit(OpCodes.Ldarg_0);
+            cdssIl.Emit(OpCodes.Ldfld, cdSounds);
+            cdssIl.Emit(OpCodes.Ldarg_1);
+            cdssIl.Emit(OpCodes.Ldarg_2);
+            cdssIl.Emit(OpCodes.Ldarg_3);
+            cdssIl.Emit(OpCodes.Ldarg_S, cdSetSound.Parameters[3]);
+            cdssIl.Emit(OpCodes.Newobj, xsArrCtor);
+            cdssIl.Emit(OpCodes.Callvirt, xsListAdd);
+            cdssIl.Emit(OpCodes.Ldarg_0);
+            cdssIl.Emit(OpCodes.Ldfld, cdOnModified);
+            cdssIl.Emit(OpCodes.Brfalse, cdDone);
+            cdssIl.Emit(OpCodes.Ldarg_0);
+            cdssIl.Emit(OpCodes.Ldfld, cdOnModified);
+            cdssIl.Emit(OpCodes.Callvirt, actionInvoke);
+            cdssIl.Append(cdDone);
+
+            // 10. SoundBank.AddCue / GetCueDefinition backed by explicit handlers (default throws NotSupportedException)
+            var addCueHandlerType = new GenericInstanceType(action2Type);
+            addCueHandlerType.GenericArguments.Add(soundBank);
+            addCueHandlerType.GenericArguments.Add(cueDefType);
+            var addCueHandlerInvoke = new MethodReference("Invoke", module.TypeSystem.Void, addCueHandlerType) { HasThis = true };
+            addCueHandlerInvoke.Parameters.Add(new ParameterDefinition(a2T1));
+            addCueHandlerInvoke.Parameters.Add(new ParameterDefinition(a2T2));
+            var addCueHandlerField = new FieldDefinition("SvlAddCueHandler",
+                FieldAttributes.Public | FieldAttributes.Static, addCueHandlerType);
+            soundBank.Fields.Add(addCueHandlerField);
+
+            var sbAddCue = new MethodDefinition("AddCue",
+                MethodAttributes.Public | MethodAttributes.HideBySig, module.TypeSystem.Void);
+            sbAddCue.Parameters.Add(new ParameterDefinition("cueDefinition", ParameterAttributes.None, cueDefType));
+            soundBank.Methods.Add(sbAddCue);
+            var sbacIl = sbAddCue.Body.GetILProcessor();
+            var sbacMissing = sbacIl.Create(OpCodes.Pop);
+            sbacIl.Emit(OpCodes.Ldsfld, addCueHandlerField);
+            sbacIl.Emit(OpCodes.Dup);
+            sbacIl.Emit(OpCodes.Brfalse, sbacMissing);
+            sbacIl.Emit(OpCodes.Ldarg_0);
+            sbacIl.Emit(OpCodes.Ldarg_1);
+            sbacIl.Emit(OpCodes.Callvirt, addCueHandlerInvoke);
+            sbacIl.Emit(OpCodes.Ret);
+            sbacIl.Append(sbacMissing);
+            sbacIl.Emit(OpCodes.Ldstr, "SoundBank.AddCue requires SvlAndroidNativeAudioBridge.");
+            sbacIl.Emit(OpCodes.Newobj, notSupportedCtor);
+            sbacIl.Emit(OpCodes.Throw);
+
+            var getCueHandlerType = new GenericInstanceType(func3Type);
+            getCueHandlerType.GenericArguments.Add(soundBank);
+            getCueHandlerType.GenericArguments.Add(module.TypeSystem.String);
+            getCueHandlerType.GenericArguments.Add(cueDefType);
+            var getCueHandlerInvoke = new MethodReference("Invoke", f3TR, getCueHandlerType) { HasThis = true };
+            getCueHandlerInvoke.Parameters.Add(new ParameterDefinition(f3T1));
+            getCueHandlerInvoke.Parameters.Add(new ParameterDefinition(f3T2));
+            var getCueHandlerField = new FieldDefinition("SvlGetCueDefinitionHandler",
+                FieldAttributes.Public | FieldAttributes.Static, getCueHandlerType);
+            soundBank.Fields.Add(getCueHandlerField);
+
+            var sbGetCueDef = new MethodDefinition("GetCueDefinition",
+                MethodAttributes.Public | MethodAttributes.HideBySig, cueDefType);
+            sbGetCueDef.Parameters.Add(new ParameterDefinition("cueName", ParameterAttributes.None, module.TypeSystem.String));
+            soundBank.Methods.Add(sbGetCueDef);
+            var sbgcIl = sbGetCueDef.Body.GetILProcessor();
+            var sbgcMissing = sbgcIl.Create(OpCodes.Pop);
+            sbgcIl.Emit(OpCodes.Ldsfld, getCueHandlerField);
+            sbgcIl.Emit(OpCodes.Dup);
+            sbgcIl.Emit(OpCodes.Brfalse, sbgcMissing);
+            sbgcIl.Emit(OpCodes.Ldarg_0);
+            sbgcIl.Emit(OpCodes.Ldarg_1);
+            sbgcIl.Emit(OpCodes.Callvirt, getCueHandlerInvoke);
+            sbgcIl.Emit(OpCodes.Ret);
+            sbgcIl.Append(sbgcMissing);
+            sbgcIl.Emit(OpCodes.Ldstr, "SoundBank.GetCueDefinition requires SvlAndroidNativeAudioBridge.");
+            sbgcIl.Emit(OpCodes.Newobj, notSupportedCtor);
+            sbgcIl.Emit(OpCodes.Throw);
+
+            Directory.CreateDirectory(Path.GetDirectoryName(Destination));
+            module.Write(Destination, new WriterParameters { DeterministicMvid = true });
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="SvlGenerateNativeAudioAbi"
+          Inputs="$(IntermediateOutputPath)svl-audio/MonoGame.Framework.stage1.dll;$(MSBuildThisFileFullPath)"
+          Outputs="$(IntermediateOutputPath)svl-audio/MonoGame.Framework.dll">
+    <SvlExtendMonoGameNativeAudio Source="$(IntermediateOutputPath)svl-audio/MonoGame.Framework.stage1.dll"
+                                  Destination="$(IntermediateOutputPath)svl-audio/MonoGame.Framework.dll" />
+  </Target>
+</Project>

@@ -19,6 +19,7 @@ internal sealed class SvlAndroidNativeCueProbe : IDisposable
     private readonly List<DynamicSoundEffectInstance> _streams = [];
     private MusicStream? _musicStream;
     private SvlAndroidNativeDynamicCueBank? _dynamicBank;
+    private IDisposable? _audioBridge;
     private readonly List<SoundEffect> _dynamicEffects = [];
     private int _dynamicStage, _dynamicCategory;
     private const string DynamicName = "svl.probe.dynamic";
@@ -104,11 +105,90 @@ internal sealed class SvlAndroidNativeCueProbe : IDisposable
             _opened++;
             _record($"APK dynamic Cue resolved virtual slot {index}");
         });
+        _audioBridge = SvlAndroidNativeAudioBridge.Attach(_sounds!, _dynamicBank);
+        VerifyNativeAudioAbiContract();
         _dynamicCategory = _dynamicBank.GetCategoryIndex("Default");
         _dynamicEffects.Add(LoadDynamicEffect(4));
         _dynamicEffects.Add(LoadDynamicEffect(14));
         _dynamicStage = 1;
         StartDynamicStage();
+    }
+
+    private void VerifyNativeAudioAbiContract()
+    {
+        if (!_sounds!.Exists("coin") || _sounds.Exists("svl.probe.missing"))
+            throw new InvalidOperationException("SoundBank.Exists check failed.");
+        var coinDef = _sounds.GetCueDefinition("coin");
+        if (coinDef.name != "coin" || coinDef.sounds is null || coinDef.sounds.Count == 0)
+            throw new InvalidOperationException("SoundBank.GetCueDefinition(coin) returned empty definition.");
+
+        int verifiedSamples = 0;
+        var first = coinDef.sounds[0];
+        if (first.soundClips is { Length: > 0 })
+        {
+            foreach (var clip in first.soundClips)
+            {
+                if (clip?.clipEvents is null) continue;
+                foreach (var evt in clip.clipEvents)
+                {
+                    if (evt is PlayWaveEvent pwe)
+                    {
+                        _ = pwe.variationType;
+                        var variants = pwe.GetVariants();
+                        if (variants.Count > 0)
+                        {
+                            using var fx = variants[0].GetSoundEffect();
+                            if (fx is null) throw new InvalidOperationException("PlayWaveVariant.GetSoundEffect returned null.");
+                            verifiedSamples++;
+                            break;
+                        }
+                    }
+                }
+                if (verifiedSamples > 0) break;
+            }
+        }
+        if (verifiedSamples == 0 && first.trackIndex >= 0)
+        {
+            using var fx = _sounds.GetSoundEffect(first.waveBankIndex, first.trackIndex);
+            if (fx is null) throw new InvalidOperationException("SoundBank.GetSoundEffect returned null.");
+            verifiedSamples++;
+        }
+        if (verifiedSamples == 0)
+            throw new InvalidOperationException("Could not resolve SoundEffect from CueDefinition.");
+
+        using (var depEffect = new SoundEffect(new byte[160], 8000, AudioChannels.Mono))
+        {
+            depEffect.AddDependency();
+            depEffect.Dispose();
+            if (depEffect.IsDisposed) throw new InvalidOperationException("SoundEffect disposed while dependency active.");
+            depEffect.RemoveDependency();
+            if (!depEffect.IsDisposed) throw new InvalidOperationException("SoundEffect did not dispose on RemoveDependency.");
+        }
+
+        using (var ogg = new OggStreamSoundEffectInstance(22050, AudioChannels.Mono))
+        {
+            ogg.LoopCount = 2u;
+            if (ogg.LoopCount != 2u) throw new InvalidOperationException("SoundEffectInstance.LoopCount mismatch.");
+            ogg.FinishedQueueing();
+        }
+
+        bool vorbisRejected = false;
+        try { _ = SoundEffect.FromStream(Stream.Null, vorbis: true); }
+        catch (NotSupportedException) { vorbisRejected = true; }
+        if (!vorbisRejected) throw new InvalidOperationException("SoundEffect.FromStream(vorbis: true) succeeded without handler.");
+
+        _record("A7.6a native audio ABI contract verified");
+    }
+
+    private SoundEffect? TryLoadShortSoundEffect(int index)
+    {
+        const string name = "XACT/wavebank.xwb";
+        var bank = AndroidNativeWaveBank.ReadIndex(_source, name);
+        if (index < 0 || index >= bank.Tracks.Count) return null;
+        var track = bank.Tracks[index];
+        if (track.Length > 128 * 1024 || track.Length / track.BlockBytes * (long)track.FramesPerBlock > track.Rate * 3L)
+            return null;
+        return LoadDynamicEffect(index);
     }
 
     private SoundEffect LoadDynamicEffect(int index)
@@ -134,9 +214,18 @@ internal sealed class SvlAndroidNativeCueProbe : IDisposable
     {
         _opened = 0;
         _observedPlaying = false;
-        _dynamicBank!.Register(DynamicName, [_dynamicEffects[_dynamicStage - 1]],
-            _dynamicCategory, loop: false, useReverb: false);
-        _cue = _sounds!.GetCue(DynamicName);
+        int modifiedCount = 0;
+        var definition = new CueDefinition
+        {
+            name = DynamicName,
+            OnModified = () => modifiedCount++
+        };
+        definition.SetSound([_dynamicEffects[_dynamicStage - 1]], _dynamicCategory, loop: false, useReverb: false);
+        if (modifiedCount != 1) throw new InvalidOperationException("CueDefinition.OnModified did not fire.");
+        _sounds!.AddCue(definition);
+        if (!_sounds.Exists(DynamicName) || !ReferenceEquals(_sounds.GetCueDefinition(DynamicName), definition))
+            throw new InvalidOperationException("Dynamic CueDefinition registration verification failed.");
+        _cue = _sounds.GetCue(DynamicName);
         _clock.Restart();
         _cue.Play();
         _observedPlaying = _cue.IsPlaying;
@@ -231,6 +320,9 @@ internal sealed class SvlAndroidNativeCueProbe : IDisposable
             streaming = true;
             return owner.OpenTrack(name, bank, index);
         }
+
+        public override SoundEffect? GetSoundEffect(int index) =>
+            name == "XACT/wavebank.xwb" ? owner.TryLoadShortSoundEffect(index) : null;
     }
 
     private sealed class EffectStream : DynamicSoundEffectInstance
@@ -353,6 +445,8 @@ internal sealed class SvlAndroidNativeCueProbe : IDisposable
         finally
         {
             _cue?.Dispose();
+            _audioBridge?.Dispose();
+            _audioBridge = null;
             _dynamicBank?.Dispose();
             _dynamicBank = null;
             foreach (var effect in _dynamicEffects) effect.Dispose();
