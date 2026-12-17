@@ -156,6 +156,7 @@ public partial class LaunchPageViewModel : ObservableObject
     private bool _pcSupported;
     private bool _pcSmapi;
     private string? _pcLaunchError;
+    private string? _pendingLaunchNotice;
     public bool CanLaunchGame => HasInstances && !IsLaunching && !IsRefreshingMobileInstance &&
         (PlatformInstalledGames.Current is null || _isAndroidSelected || _pcSupported);
 
@@ -617,7 +618,7 @@ public partial class LaunchPageViewModel : ObservableObject
                 if (_isAndroidSelected || !_pcSupported || mobile.PreferredInstancePath != _currentGamePath ||
                     (!_pcSmapi && NormalizeLaunchModeToken(mobile.PreferredLaunchMode) == "smapi"))
                 {
-                    RefreshFromSettingsAndEnvironment();
+                    HandleStaleMobileLaunch();
                     return;
                 }
                 IsLaunching = true;
@@ -627,7 +628,12 @@ public partial class LaunchPageViewModel : ObservableObject
                     _pcLaunchError = null;
                     platform.LaunchPcGame(_currentGamePath, _pcSmapi, mobile.DebugMode);
                 }
-                catch (Exception ex) { _pcLaunchError = "启动失败：" + ex.Message; }
+                catch (Exception ex)
+                {
+                    _pcLaunchError = "启动失败：" + ex.Message;
+                    ActionStatus = _pcLaunchError;
+                    NotificationService.Show("启动失败", ex.Message, notificationType: NotificationType.Error);
+                }
                 finally
                 {
                     IsLaunching = false;
@@ -638,7 +644,7 @@ public partial class LaunchPageViewModel : ObservableObject
             {
                 if (!_isAndroidSelected || selectedPackage != _selectedAndroidPackage)
                 {
-                    RefreshFromSettingsAndEnvironment();
+                    HandleStaleMobileLaunch();
                     return;
                 }
                 platform.TryLaunch(selectedPackage, out var message);

@@ -1056,6 +1056,26 @@ public partial class DownloadPageViewModel : ObservableObject
             task.InstalledDirectory = downloaded.GameDirectory;
             SetSteamGameTaskState(task, DownloadTaskState.Installing, "正在登记游戏版本及完成安装");
             SteamMobilePrivateInstallPath = downloaded.GameDirectory;
+            var selectionNotice = string.Empty;
+            if (PlatformInstalledGames.Current is not null)
+            {
+                var mobileSettings = _settingsStore.Load();
+                if (string.IsNullOrWhiteSpace(mobileSettings.PreferredInstancePath) &&
+                    string.IsNullOrWhiteSpace(mobileSettings.AndroidSelectedPackageName))
+                {
+                    mobileSettings.PreferredInstancePath = downloaded.GameDirectory;
+                    mobileSettings.InstanceName = "Steam · Stardew Valley";
+                    mobileSettings.PreferredLaunchMode = "Vanilla";
+                    mobileSettings.AndroidRuntimeMode = "PcVanilla";
+                    _settingsStore.Save(mobileSettings);
+                    selectionNotice = " 已自动选中为当前启动版本（原版）。";
+                }
+                else if (!string.Equals(mobileSettings.PreferredInstancePath, downloaded.GameDirectory, StringComparison.OrdinalIgnoreCase) ||
+                         !string.IsNullOrWhiteSpace(mobileSettings.AndroidSelectedPackageName))
+                {
+                    selectionNotice = " 如需直接运行，请在「版本选择」中切换为 Steam · Stardew Valley（原版）。";
+                }
+            }
             Dispatcher.UIThread.Post(() => InstanceContextChanged?.Invoke());
             if (_steamMobileInstallFolder is { } folder)
             {
@@ -1071,7 +1091,7 @@ public partial class DownloadPageViewModel : ObservableObject
             SteamMobileDownloadSummary = "100% · 安装完成";
             task.Progress = 100;
             terminalState = DownloadTaskState.Completed;
-            SteamMobileStatus = $"已校验并安装 Steam 版本（Manifest {downloaded.ManifestId}）。";
+            SteamMobileStatus = $"已校验并安装 Steam 版本（Manifest {downloaded.ManifestId}）。{selectionNotice}";
             // PC GameHost 稳定性仍需独立验收，下载成功不能开放其正式启动保护。
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested)
@@ -9385,7 +9405,8 @@ public partial class DownloadPageViewModel : ObservableObject
         {
             settings.AndroidSelectedPackageName = string.Empty;
             settings.AndroidRuntimeMode = "PcVanilla";
-            settings.PreferredLaunchMode = "自动";
+            settings.PreferredLaunchMode = SVL.Core.Platform.Services.PcSmapiInstance.IsInstance(gameRootPath)
+                ? "SMAPI" : "Vanilla";
             var selectedName = Path.GetFileName(gameRootPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
             settings.InstanceName = string.IsNullOrWhiteSpace(selectedName) || selectedName.StartsWith("game-", StringComparison.OrdinalIgnoreCase)
                 ? "Stardew Valley" : selectedName;

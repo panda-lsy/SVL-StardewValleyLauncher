@@ -379,12 +379,129 @@ public sealed class AndroidVersionSelectionTests
         }
     }
 
+    [TestMethod]
+    public async Task HomeLaunch_StaleInstance_RefreshesAndSurfacesNotice()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-stale-notice-");
+        var previous = PlatformInstalledGames.Current;
+        try
+        {
+            var pc = root.CreateSubdirectory("game-steam-21").FullName;
+            Directory.CreateDirectory(Path.Combine(pc, "Content"));
+            File.WriteAllText(Path.Combine(pc, "Stardew Valley.dll"), "fixture");
+            var version = Path.Combine(pc, "versions", "Alt");
+            Directory.CreateDirectory(Path.Combine(version, "Mods"));
+            Directory.CreateDirectory(Path.Combine(version, "smapi-internal"));
+            File.WriteAllText(Path.Combine(version, ".svl-steam-base"), "4.5.2");
+            File.WriteAllText(Path.Combine(version, PcSmapiInstance.Entry), "fixture");
+
+            var platform = new FakePlatform { Steam = pc };
+            PlatformInstalledGames.Current = platform;
+            var config = root.CreateSubdirectory("config").FullName;
+            var store = new AppUserSettingsStore(config);
+            store.Save(new AppUserSettings { PreferredInstancePath = pc, PreferredLaunchMode = "Vanilla" });
+            var locale = new LocalizationService(store);
+            var home = new LaunchPageViewModel(new FakeLocator(), new FakeProcess(), store, locale, new ImageResourceService(locale));
+
+            // 外部已切换为独立 SMAPI 实例，但首页尚未刷新。
+            store.Save(new AppUserSettings { PreferredInstancePath = version, PreferredLaunchMode = "SMAPI" });
+            await home.LaunchGameCommand.ExecuteAsync(null);
+            Assert.AreEqual(default, platform.Started, "过期首页不能启动旧目标或未确认的新目标");
+            StringAssert.Contains(home.StatusSubline, "已自动刷新");
+            StringAssert.Contains(home.ActionStatus, "已自动刷新");
+        }
+        finally
+        {
+            PlatformInstalledGames.Current = previous;
+            root.Delete(true);
+        }
+    }
+
+    [TestMethod]
+    public async Task HomeLaunch_PcFailure_SurfacesExceptionInStatusAndActionStatus()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-launch-error-");
+        var previous = PlatformInstalledGames.Current;
+        try
+        {
+            var pc = root.CreateSubdirectory("game-steam-22").FullName;
+            Directory.CreateDirectory(Path.Combine(pc, "Content"));
+            File.WriteAllText(Path.Combine(pc, "Stardew Valley.dll"), "fixture");
+
+            var platform = new FakePlatform { Steam = pc, LaunchError = new IOException("模拟启动异常") };
+            PlatformInstalledGames.Current = platform;
+            var config = root.CreateSubdirectory("config").FullName;
+            var store = new AppUserSettingsStore(config);
+            store.Save(new AppUserSettings { PreferredInstancePath = pc, PreferredLaunchMode = "Vanilla" });
+            var locale = new LocalizationService(store);
+            var home = new LaunchPageViewModel(new FakeLocator(), new FakeProcess(), store, locale, new ImageResourceService(locale));
+
+            await home.LaunchGameCommand.ExecuteAsync(null);
+            StringAssert.Contains(home.StatusSubline, "模拟启动异常");
+            StringAssert.Contains(home.ActionStatus, "模拟启动异常");
+        }
+        finally
+        {
+            PlatformInstalledGames.Current = previous;
+            root.Delete(true);
+        }
+    }
+
+    [TestMethod]
+    public void SaveVersionSettings_MobilePc_RejectsMismatchedLaunchMode()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-mode-guard-");
+        var previous = PlatformInstalledGames.Current;
+        try
+        {
+            var pc = root.CreateSubdirectory("game-steam-23").FullName;
+            Directory.CreateDirectory(Path.Combine(pc, "Content"));
+            File.WriteAllText(Path.Combine(pc, "Stardew Valley.dll"), "fixture");
+            var version = Path.Combine(pc, "versions", "Iso");
+            Directory.CreateDirectory(Path.Combine(version, "Mods"));
+            Directory.CreateDirectory(Path.Combine(version, "smapi-internal"));
+            File.WriteAllText(Path.Combine(version, ".svl-steam-base"), "4.5.2");
+            File.WriteAllText(Path.Combine(version, PcSmapiInstance.Entry), "fixture");
+
+            PlatformInstalledGames.Current = new FakePlatform { Steam = pc };
+            var config = root.CreateSubdirectory("config").FullName;
+            var store = new AppUserSettingsStore(config);
+            store.Save(new AppUserSettings { PreferredInstancePath = pc, PreferredLaunchMode = "Vanilla" });
+            var locale = new LocalizationService(store);
+            var vm = new VersionSettingsPageViewModel(store, new FakeLocator(), locale, new ImageResourceService(locale),
+                new DialogService(), new RemoteCatalogService(store), new SVL.Avalonia.Services.SmapiInstallService(),
+                new SmapiDownloadService(new HttpDownloadService(store), new NxmLinkParser()), new CommunityLocalizationService(store));
+
+            vm.SelectedLaunchMode = "SMAPI";
+            vm.SaveVersionSettingsCommand.Execute(null);
+            Assert.AreEqual("Vanilla", store.Load().PreferredLaunchMode);
+            StringAssert.Contains(vm.Status, "新建 SMAPI 实例");
+
+            store.Save(new AppUserSettings { PreferredInstancePath = version, PreferredLaunchMode = "SMAPI" });
+            vm.ReloadFromSettings();
+            vm.SelectedLaunchMode = "原版";
+            vm.SaveVersionSettingsCommand.Execute(null);
+            Assert.AreEqual("SMAPI", store.Load().PreferredLaunchMode);
+            StringAssert.Contains(vm.Status, "切回 Base");
+        }
+        finally
+        {
+            PlatformInstalledGames.Current = previous;
+            root.Delete(true);
+        }
+    }
+
     private sealed class FakePlatform : IPlatformInstalledGames
     {
         public string? Steam { get; set; }
         public (string Path, bool Smapi, bool Debug) Started { get; private set; }
+        public Exception? LaunchError { get; set; }
         public bool SupportsPcGame(string path) => Steam != null && PcSmapiInstance.BaseOf(path) == Steam;
-        public void LaunchPcGame(string path, bool smapi, bool debug) => Started = (path, smapi, debug);
+        public void LaunchPcGame(string path, bool smapi, bool debug)
+        {
+            if (LaunchError is not null) throw LaunchError;
+            Started = (path, smapi, debug);
+        }
         public List<PlatformInstalledGame> Games { get; } = [];
         public string? StagingRoot { get; set; }
         public string? LastLaunched { get; private set; }

@@ -155,5 +155,24 @@ public partial class LaunchPageViewModel
         OnPropertyChanged(nameof(CanLaunchGame));
         OnPropertyChanged(nameof(CanOpenVersionSettings));
         RefreshStatusBanner();
+        ApplyPendingLaunchNotice();
+    }
+
+    private void HandleStaleMobileLaunch()
+    {
+        const string notice = "所选版本或启动模式已更新，已自动刷新，请确认后再次点击启动。";
+        _pendingLaunchNotice = notice;
+        RefreshFromSettingsAndEnvironment();
+        if (!IsRefreshingMobileInstance) ApplyPendingLaunchNotice();
+        NotificationService.Show("版本已更新", notice, notificationType: NotificationType.Info);
+    }
+
+    private void ApplyPendingLaunchNotice()
+    {
+        var notice = _pendingLaunchNotice;
+        _pendingLaunchNotice = null;
+        if (string.IsNullOrWhiteSpace(notice) || _pcLaunchError is not null) return;
+        ActionStatus = notice;
+        StatusSubline = notice;
     }
 }

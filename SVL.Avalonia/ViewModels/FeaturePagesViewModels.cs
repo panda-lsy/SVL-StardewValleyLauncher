@@ -14760,6 +14760,37 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     private void SaveVersionSettings()
     {
         var settings = _settingsStore.Load();
+        if (Services.PlatformInstalledGames.Current is not null && !IsAndroidModStaging)
+        {
+            var targetPath = ResolveCurrentInstancePath();
+            if (!string.IsNullOrWhiteSpace(targetPath))
+            {
+                var isSmapi = SVL.Core.Platform.Services.PcSmapiInstance.IsInstance(targetPath);
+                var mode = NormalizeLaunchMode(SelectedLaunchMode);
+                if (!isSmapi && mode == "smapi")
+                {
+                    SelectedLaunchMode = "原版";
+                    settings.PreferredLaunchMode = "Vanilla";
+                    settings.EnableSafeLaunch = EnableSafeLaunch;
+                    _settingsStore.Save(settings);
+                    RefreshInstanceRuntimeInfo();
+                    Status = "Steam 原版 Base 不能以 SMAPI 模式启动，请使用「新建 SMAPI 实例」创建的独立版本。";
+                    NotifyInstanceContextChanged();
+                    return;
+                }
+                if (isSmapi && mode == "vanilla")
+                {
+                    SelectedLaunchMode = "SMAPI";
+                    settings.PreferredLaunchMode = "SMAPI";
+                    settings.EnableSafeLaunch = EnableSafeLaunch;
+                    _settingsStore.Save(settings);
+                    RefreshInstanceRuntimeInfo();
+                    Status = "独立 SMAPI 实例不能以原版模式启动，请在「版本选择」中切回 Base。";
+                    NotifyInstanceContextChanged();
+                    return;
+                }
+            }
+        }
         settings.PreferredLaunchMode = SelectedLaunchMode;
         settings.EnableSafeLaunch = EnableSafeLaunch;
         _settingsStore.Save(settings);
