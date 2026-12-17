@@ -65,7 +65,7 @@ internal sealed class PcSmapiHost : IDisposable
 
     private Assembly? Resolve(AssemblyLoadContext context, AssemblyName name)
     {
-#if SVL_A7_PCSMAPI_HARMONY
+#if SVL_A7_PCSMAPI_HARMONY || SVL_PCSMAPI_HARMONY
         Assembly? hostHarmony = name.Name switch
         {
             "0Harmony" => typeof(HarmonyLib.Harmony).Assembly,
@@ -95,7 +95,7 @@ internal sealed class PcSmapiHost : IDisposable
         PcSmapiStatus.Report = _report;
         PcSmapiStatus.BaseDirectory = PcSmapiInstance.BaseOf(_instance);
         PcSmapiStatus.InstanceDirectory = _instance;
-#if SVL_A7_PCSMAPI_HARMONY
+#if SVL_A7_PCSMAPI_HARMONY || SVL_PCSMAPI_HARMONY
         SvlAndroidMonoModSystem.EnsureInstalled(msg => global::Android.Util.Log.Info("SVL.PcHost", msg));
         global::Android.Util.Log.Info("SVL.PcHost",
             $"Host Harmony active: {typeof(HarmonyLib.Harmony).Assembly.GetName().Version}; compiled={System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled}");

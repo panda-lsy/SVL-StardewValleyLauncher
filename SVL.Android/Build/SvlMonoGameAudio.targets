@@ -22,6 +22,10 @@
                 throw new InvalidDataException("Check MonoGame XACT compatibility before changing the framework version.");
 
             const string audio = "Microsoft.Xna.Framework.Audio.";
+            var sysRuntime = module.AssemblyReferences.Single(r => r.Name == "System.Runtime");
+            var argExType = new TypeReference("System", "ArgumentException", module, sysRuntime, false);
+            var argExCtor = new MethodReference(".ctor", module.TypeSystem.Void, argExType) { HasThis = true };
+            argExCtor.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
             var bank = module.GetType(audio + "WaveBank");
             var open = bank.Methods.Single(m => m.Name == "GetSoundEffectInstance" &&
                 m.Parameters.Count == 2 && m.Parameters[1].IsOut && !m.IsVirtual);
@@ -152,7 +156,7 @@
             sil.Emit(OpCodes.Ldarg_0); sil.Emit(OpCodes.Ldarg_2); sil.Emit(OpCodes.Stfld, logicalFields["Height"]);
             sil.Emit(OpCodes.Ret);
             sil.Append(invalid);
-            sil.Emit(OpCodes.Newobj, module.ImportReference(typeof(ArgumentException).GetConstructor(new[] { typeof(string) })));
+            sil.Emit(OpCodes.Newobj, argExCtor);
             sil.Emit(OpCodes.Throw);
 
             // Null source rectangles normally use UV=(1,1). For opted-in
@@ -351,7 +355,7 @@
             cil.Emit(OpCodes.Ldarg_1); cil.Emit(OpCodes.Call, logicalGetters["Height"]);
             cil.Emit(OpCodes.Call, setSize); cil.Emit(OpCodes.Ret);
             cil.Append(badCopy);
-            cil.Emit(OpCodes.Newobj, module.ImportReference(typeof(ArgumentException).GetConstructor(new[] { typeof(string) })));
+            cil.Emit(OpCodes.Newobj, argExCtor);
             cil.Emit(OpCodes.Throw);
 
             Directory.CreateDirectory(Path.GetDirectoryName(Destination));

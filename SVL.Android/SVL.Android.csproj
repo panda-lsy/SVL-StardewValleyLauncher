@@ -47,6 +47,16 @@
                         LogicalName="SVL.Native.Metadata.System.Runtime.ref" />
     </ItemGroup>
   </Target>
+  <!-- Debug previews enable official MIT Harmony 2.4.3 + MonoMod 1.3.6 ARM64 runtime
+       for isolated PC SMAPI 4.5.2 instances. Release remains opt-out until AOT/trimming is verified. -->
+  <PropertyGroup>
+    <SvlEnablePcSmapiHarmony Condition="'$(SvlEnablePcSmapiHarmony)' == '' And '$(Configuration)' == 'Debug'">true</SvlEnablePcSmapiHarmony>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(SvlEnablePcSmapiHarmony)' == 'true'">
+    <DefineConstants>$(DefineConstants);SVL_PCSMAPI_HARMONY</DefineConstants>
+    <UseInterpreter>false</UseInterpreter>
+    <AndroidUseInterpreter>false</AndroidUseInterpreter>
+  </PropertyGroup>
   <!-- Opt-in debug-only synthetic Harmony probe. Never included in ordinary builds. -->
   <PropertyGroup Condition="'$(SvlEnableA7HarmonyProbe)' == 'true' And '$(Configuration)' == 'Debug'">
     <DefineConstants>$(DefineConstants);SVL_A7_HARMONY_PROBE</DefineConstants>
@@ -72,10 +82,17 @@
     <DefineConstants>$(DefineConstants);SVL_A7_NATIVE_LOAD_PROBE</DefineConstants>
     <_SvlA7AuditDir>$(MSBuildProjectDirectory)/../artifacts/android-preview/a7-nuget-audit</_SvlA7AuditDir>
   </PropertyGroup>
+  <ItemGroup Condition="'$(SvlEnablePcSmapiHarmony)' == 'true'">
+    <PackageReference Include="Lib.Harmony.Thin" Version="2.4.3" />
+    <PackageReference Include="MonoMod.Core" Version="1.3.6" ExcludeAssets="build;buildTransitive" />
+    <PackageReference Include="MonoMod.Utils" Version="25.0.14" />
+    <PackageReference Include="MonoMod.Backports" Version="1.1.2" />
+    <PackageReference Include="MonoMod.ILHelpers" Version="1.1.0" />
+  </ItemGroup>
   <ItemGroup Condition="'$(SvlEnableA7HarmonyProbe)' == 'true' And '$(Configuration)' == 'Debug' And '$(SvlA7HarmonyStack)' != 'v243'">
     <Reference Include="0Harmony" HintPath="$(_SvlA7HarmonyPath)" Private="true" />
   </ItemGroup>
-  <ItemGroup Condition="'$(SvlEnableA7HarmonyProbe)' == 'true' And '$(Configuration)' == 'Debug' And '$(SvlA7HarmonyStack)' == 'v243'">
+  <ItemGroup Condition="'$(SvlEnableA7HarmonyProbe)' == 'true' And '$(Configuration)' == 'Debug' And '$(SvlA7HarmonyStack)' == 'v243' And '$(SvlEnablePcSmapiHarmony)' != 'true'">
     <Reference Include="0Harmony" HintPath="$(_SvlA7V243Dir)/0Harmony.dll" Private="true" />
     <Reference Include="MonoMod.Core" HintPath="$(_SvlA7V243Dir)/MonoMod.Core.dll" Private="true" />
     <Reference Include="MonoMod.Utils" HintPath="$(_SvlA7V243Dir)/MonoMod.Utils.dll" Private="true" />
@@ -111,7 +128,7 @@
     </GetFileHash>
     <Error Condition="'$(SvlA7HarmonyStack)' != 'v243' And '%(_SvlA7HarmonyHash.FileHash)' != '4B5F44764316C833A3B1D184BA6F1DF275C86A181CC595EC403A01049D1D6FB5'"
            Text="A7 Harmony candidate SHA-256 mismatch." />
-    <ItemGroup Condition="'$(SvlA7HarmonyStack)' == 'v243'">
+    <ItemGroup Condition="'$(SvlA7HarmonyStack)' == 'v243' And '$(SvlEnablePcSmapiHarmony)' != 'true'">
       <_SvlA7V243Expected Include="$(_SvlA7V243Dir)/0Harmony.dll" Sha256="6A006C8FF125B44FE02BA1A57A7E4225CA5115E3E7A893275A795932C178F8DD" />
       <_SvlA7V243Expected Include="$(_SvlA7V243Dir)/MonoMod.Core.dll" Sha256="E8825F6974D496F4E158D2B02D79E49B04261705B806829C604B1DD867C55D15" />
       <_SvlA7V243Expected Include="$(_SvlA7V243Dir)/MonoMod.Utils.dll" Sha256="987ADECB948EE6D6D0D82BA588F8BA41E7C3D38A0EFCC46A5A14A4343333EF29" />
@@ -119,12 +136,12 @@
       <_SvlA7V243Expected Include="$(_SvlA7V243Dir)/MonoMod.ILHelpers.dll" Sha256="FDD0E3538340FD78B8F521E62B8CAC1EBB7683AC1F27F6AAEDFC1044B14BF4BB" />
       <_SvlA7V243Expected Include="$(_SvlA7V243Dir)/MonoMod.Iced.dll" Sha256="6F6355BCF21159073C777F36B51F3EDAE7177502B530B8EBA97DAF32F00C239E" />
     </ItemGroup>
-    <Error Condition="'$(SvlA7HarmonyStack)' == 'v243' And !Exists('%(_SvlA7V243Expected.Identity)')"
+    <Error Condition="'$(SvlA7HarmonyStack)' == 'v243' And '$(SvlEnablePcSmapiHarmony)' != 'true' And !Exists('%(_SvlA7V243Expected.Identity)')"
            Text="Verified A7 v243 asset missing: %(_SvlA7V243Expected.Identity)" />
-    <GetFileHash Condition="'$(SvlA7HarmonyStack)' == 'v243'" Files="@(_SvlA7V243Expected)" Algorithm="SHA256">
+    <GetFileHash Condition="'$(SvlA7HarmonyStack)' == 'v243' And '$(SvlEnablePcSmapiHarmony)' != 'true'" Files="@(_SvlA7V243Expected)" Algorithm="SHA256">
       <Output TaskParameter="Items" ItemName="_SvlA7V243Hashes" />
     </GetFileHash>
-    <Error Condition="'$(SvlA7HarmonyStack)' == 'v243' And '%(_SvlA7V243Hashes.FileHash)' != '%(_SvlA7V243Hashes.Sha256)'"
+    <Error Condition="'$(SvlA7HarmonyStack)' == 'v243' And '$(SvlEnablePcSmapiHarmony)' != 'true' And '%(_SvlA7V243Hashes.FileHash)' != '%(_SvlA7V243Hashes.Sha256)'"
            Text="A7 v243 asset SHA-256 mismatch: %(_SvlA7V243Hashes.Identity)" />
     <ItemGroup Condition="'$(SvlEnableA7NativeLoadProbe)' == 'true'">
       <_SvlA7NativeLoadExpected Include="$(_SvlA7AuditDir)/candidates/Newtonsoft.Json.dll" Sha256="22C649F75FCE5BE7C7CCDA8880473B634EF69ECF33F5D1AB8AD892CAF47D5A07" />

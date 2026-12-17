@@ -3,7 +3,7 @@
        from local MIT/public-domain C source for MonoMod/Harmony on Android.
        Paths using $(IntermediateOutputPath) are evaluated inside targets so SDK
        output path inference has already run. -->
-  <PropertyGroup Condition="'$(SvlEnableA7HarmonyProbe)' == 'true' And '$(Configuration)' == 'Debug' And '$(SvlA7HarmonyStack)' == 'v243'">
+  <PropertyGroup Condition="'$(SvlEnablePcSmapiHarmony)' == 'true' Or ('$(SvlEnableA7HarmonyProbe)' == 'true' And '$(Configuration)' == 'Debug' And '$(SvlA7HarmonyStack)' == 'v243')">
     <_SvlICacheSource>$(MSBuildProjectDirectory)/native/svl_icache.c</_SvlICacheSource>
     <_SvlNdkRoot Condition="'$(AndroidNdkDirectory)' != ''">$(AndroidNdkDirectory)</_SvlNdkRoot>
     <_SvlNdkRoot Condition="'$(_SvlNdkRoot)' == '' And '$(AndroidSdkDirectory)' != '' And Exists('$(AndroidSdkDirectory)/ndk/28.2.13676358')">$(AndroidSdkDirectory)/ndk/28.2.13676358</_SvlNdkRoot>
@@ -16,7 +16,7 @@
 
   <Target Name="SvlAttachNativeICache" BeforeTargets="AssignTargetPaths;ResolveAssemblyReferences"
           DependsOnTargets="SvlBuildNativeICache"
-          Condition="'$(SvlEnableA7HarmonyProbe)' == 'true' And '$(Configuration)' == 'Debug' And '$(SvlA7HarmonyStack)' == 'v243'">
+          Condition="'$(SvlEnablePcSmapiHarmony)' == 'true' Or ('$(SvlEnableA7HarmonyProbe)' == 'true' And '$(Configuration)' == 'Debug' And '$(SvlA7HarmonyStack)' == 'v243')">
     <ItemGroup>
       <AndroidNativeLibrary Include="$(IntermediateOutputPath)svl-icache/arm64-v8a/libsvl_icache.so" Abi="arm64-v8a" />
       <FileWrites Include="$(IntermediateOutputPath)svl-icache/arm64-v8a/libsvl_icache.so" />
@@ -25,7 +25,7 @@
 
   <Target Name="SvlBuildNativeICache" Inputs="$(_SvlICacheSource);$(MSBuildThisFileFullPath)"
           Outputs="$(IntermediateOutputPath)svl-icache/arm64-v8a/libsvl_icache.so"
-          Condition="'$(SvlEnableA7HarmonyProbe)' == 'true' And '$(Configuration)' == 'Debug' And '$(SvlA7HarmonyStack)' == 'v243'">
+          Condition="'$(SvlEnablePcSmapiHarmony)' == 'true' Or ('$(SvlEnableA7HarmonyProbe)' == 'true' And '$(Configuration)' == 'Debug' And '$(SvlA7HarmonyStack)' == 'v243')">
     <Error Condition="!Exists('$(_SvlICacheSource)')"
            Text="Native icache source missing: $(_SvlICacheSource)" />
     <Error Condition="!Exists('$(_SvlNdkClang)')"

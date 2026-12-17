@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'SVL.Android/**'
+      - 'SVL.Avalonia/**'
       - 'SVL.Core.Platform/**'
       - 'SVL.Avalonia/Assets/Icons/icon.png'
       - '.github/workflows/package-android-preview.yml'
@@ -34,7 +35,7 @@ jobs:
         with:
           packages: 'platform-tools'
       - name: Install Android build tools
-        run: sdkmanager 'platforms;android-36' 'build-tools;36.1.0'
+        run: sdkmanager 'platforms;android-36' 'build-tools;36.1.0' 'ndk;28.2.13676358'
       - name: Install .NET Android workload
         run: dotnet workload install android --skip-manifest-update
       - name: Publish preview

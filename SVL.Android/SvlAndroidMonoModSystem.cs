@@ -1,4 +1,4 @@
-#if SVL_A7_HARMONY_V243
+#if SVL_A7_HARMONY_V243 || SVL_PCSMAPI_HARMONY
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
