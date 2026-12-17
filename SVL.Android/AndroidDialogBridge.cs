@@ -7,6 +7,10 @@ using SVL.Avalonia.ViewModels;
 using global::Android.App;
 using global::Android.Content;
 using global::Android.Text;
+using ColorStateList = global::Android.Content.Res.ColorStateList;
+using Color = global::Android.Graphics.Color;
+using global::Android.Graphics.Drawables;
+using global::Android.Views;
 using global::Android.Widget;
 
 namespace SVL.Android;
@@ -22,7 +26,7 @@ internal sealed class AndroidDialogBridge : IPlatformDialogBridge
         var result = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         ShowOnUiThread(activity =>
         {
-            var builder = new AlertDialog.Builder(activity);
+            var builder = CreateBuilder(activity);
             builder.SetTitle(title);
             builder.SetMessage(message);
             builder.SetPositiveButton("确认", (_, _) => result.TrySetResult(true));
@@ -30,7 +34,7 @@ internal sealed class AndroidDialogBridge : IPlatformDialogBridge
             var dialog = builder.Create() ?? throw new InvalidOperationException("无法创建确认对话框。");
             dialog.CancelEvent += (_, _) => result.TrySetResult(false);
             dialog.DismissEvent += (_, _) => result.TrySetResult(false);
-            dialog.Show();
+            ShowResponsive(dialog, activity);
         }, result);
         return result.Task;
     }
@@ -42,8 +46,9 @@ internal sealed class AndroidDialogBridge : IPlatformDialogBridge
         {
             var input = new EditText(activity) { Text = defaultValue };
             input.SetSingleLine(true);
-            input.SetPadding(32, 20, 32, 20);
-            var builder = new AlertDialog.Builder(activity);
+            input.SetPadding(Dp(activity, 16), Dp(activity, 10), Dp(activity, 16), Dp(activity, 10));
+            input.TextSize = 16;
+            var builder = CreateBuilder(activity);
             builder.SetTitle(title);
             builder.SetMessage(message);
             builder.SetView(input);
@@ -52,7 +57,7 @@ internal sealed class AndroidDialogBridge : IPlatformDialogBridge
             var dialog = builder.Create() ?? throw new InvalidOperationException("无法创建输入对话框。");
             dialog.CancelEvent += (_, _) => result.TrySetResult(null);
             dialog.DismissEvent += (_, _) => result.TrySetResult(null);
-            dialog.Show();
+            ShowResponsive(dialog, activity);
         }, result);
         return result.Task;
     }
@@ -62,14 +67,14 @@ internal sealed class AndroidDialogBridge : IPlatformDialogBridge
         var result = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         ShowOnUiThread(activity =>
         {
-            var builder = new AlertDialog.Builder(activity);
+            var builder = CreateBuilder(activity);
             builder.SetTitle(title);
             builder.SetMessage(message);
             builder.SetPositiveButton("确定", (_, _) => result.TrySetResult(true));
             var dialog = builder.Create() ?? throw new InvalidOperationException("无法创建消息对话框。");
             dialog.CancelEvent += (_, _) => result.TrySetResult(true);
             dialog.DismissEvent += (_, _) => result.TrySetResult(true);
-            dialog.Show();
+            ShowResponsive(dialog, activity);
         }, result);
         return result.Task;
     }
@@ -108,15 +113,15 @@ internal sealed class AndroidDialogBridge : IPlatformDialogBridge
             ShowOnUiThread(activity =>
             {
                 var status = new TextView(activity) { Text = "正在检查并复制游戏目录…" };
-                status.SetPadding(32, 24, 32, 24);
-                var builder = new AlertDialog.Builder(activity);
+                status.SetPadding(Dp(activity, 20), Dp(activity, 14), Dp(activity, 20), Dp(activity, 14));
+                var builder = CreateBuilder(activity);
                 builder.SetTitle("正在导入游戏");
                 builder.SetView(status);
                 builder.SetNegativeButton("取消", (_, _) => cancel.Cancel());
                 var dialog = builder.Create() ?? throw new InvalidOperationException("无法创建进度对话框。");
                 dialog.SetCanceledOnTouchOutside(false);
                 dialog.CancelEvent += (_, _) => cancel.Cancel();
-                dialog.Show();
+                ShowResponsive(dialog, activity);
                 ready.TrySetResult((dialog, status));
             }, ready);
             var ui = await ready.Task;
@@ -150,8 +155,9 @@ internal sealed class AndroidDialogBridge : IPlatformDialogBridge
         ShowOnUiThread(activity =>
         {
             var layout = new LinearLayout(activity) { Orientation = Orientation.Vertical };
-            layout.SetPadding(32, 16, 32, 8);
-            var status = new TextView(activity);
+            layout.SetPadding(Dp(activity, 20), Dp(activity, 12), Dp(activity, 20), Dp(activity, 8));
+            var status = new TextView(activity) { TextSize = 14 };
+            status.SetPadding(0, 0, 0, Dp(activity, 10));
             var oauth = new global::Android.Widget.Button(activity) { Text = "浏览器授权登录" };
             var callback = new EditText(activity) { Hint = "回调未成功时粘贴完整回调地址" };
             callback.SetSingleLine(true);
@@ -164,16 +170,19 @@ internal sealed class AndroidDialogBridge : IPlatformDialogBridge
             };
             key.SetSingleLine(true);
             var validate = new global::Android.Widget.Button(activity) { Text = "验证 API Key" };
+            var getKey = new global::Android.Widget.Button(activity) { Text = "打开 Nexus API Key 管理页" };
+            getKey.Click += (_, _) => model.OpenApiKeyPageCommand.Execute(null);
             layout.AddView(status);
             layout.AddView(oauth);
             layout.AddView(callback);
             layout.AddView(submit);
             layout.AddView(key);
             layout.AddView(validate);
+            layout.AddView(getKey);
 
             var scroll = new global::Android.Widget.ScrollView(activity);
             scroll.AddView(layout);
-            var builder = new AlertDialog.Builder(activity);
+            var builder = CreateBuilder(activity);
             builder.SetTitle("Nexus Mods 登录");
             builder.SetView(scroll);
             builder.SetNegativeButton("关闭", (_, _) => completion.TrySetResult(null));
@@ -183,6 +192,9 @@ internal sealed class AndroidDialogBridge : IPlatformDialogBridge
             {
                 status.Text = model.StatusMessage + "\n" + model.OauthStatusMessage;
                 validate.Enabled = !model.IsBusy;
+                oauth.Enabled = !model.IsBusy;
+                // 手动回调恰恰需要在 OAuth 正在等待时可提交。
+                submit.Enabled = model.ShowManualOAuthCallback;
             }
             System.ComponentModel.PropertyChangedEventHandler changed = (_, _) =>
                 activity.RunOnUiThread(UpdateStatus);
@@ -211,7 +223,7 @@ internal sealed class AndroidDialogBridge : IPlatformDialogBridge
                 model.RequestClose -= closed;
                 completion.TrySetResult(null);
             };
-            dialog.Show();
+            ShowResponsive(dialog, activity);
             UpdateStatus();
             _ = model.InitializeAsync();
         }, completion);
@@ -230,8 +242,14 @@ internal sealed class AndroidDialogBridge : IPlatformDialogBridge
             var index = Array.FindIndex(choices, x =>
                 string.Equals(x.TargetPath, selectedPath, StringComparison.OrdinalIgnoreCase));
             if (index < 0 && choices.Length > 0) index = 0;
-            var builder = new AlertDialog.Builder(activity);
-            builder.SetTitle(string.IsNullOrWhiteSpace(message) ? title : title + "\n" + message);
+            var builder = CreateBuilder(activity);
+            builder.SetTitle(title);
+            if (!string.IsNullOrWhiteSpace(message) && choices.Length > 0)
+            {
+                var header = new TextView(activity) { Text = title + "\n\n" + message, TextSize = 16 };
+                header.SetPadding(Dp(activity, 24), Dp(activity, 16), Dp(activity, 24), Dp(activity, 8));
+                builder.SetCustomTitle(header);
+            }
             if (choices.Length == 0) builder.SetMessage("没有可选择的版本。");
             if (choices.Length > 0)
                 builder.SetSingleChoiceItems(choices.Select(x => x.DisplayName + "\n" + x.TargetPath).ToArray(),
@@ -246,7 +264,7 @@ internal sealed class AndroidDialogBridge : IPlatformDialogBridge
                 new(ModInstallTargetDialogAction.Cancel)));
             var dialog = builder.Create() ?? throw new InvalidOperationException("无法创建版本选择对话框。");
             dialog.DismissEvent += (_, _) => completion.TrySetResult(new(ModInstallTargetDialogAction.Cancel));
-            dialog.Show();
+            ShowResponsive(dialog, activity);
         }, completion);
         return completion.Task;
     }
@@ -382,6 +400,79 @@ internal sealed class AndroidDialogBridge : IPlatformDialogBridge
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
         return uriText;
+    }
+
+    private static AlertDialog.Builder CreateBuilder(Activity activity)
+    {
+        var color = new Color(MobileLaunchTheme.Current(activity).Surface);
+        // Android 本身负责对话框控件状态、滚动项及系统触控反馈的深浅适配。
+        var dark = (color.R * 299 + color.G * 587 + color.B * 114) < 128000;
+        return new AlertDialog.Builder(activity, dark
+            ? global::Android.Resource.Style.ThemeMaterialDialogAlert
+            : global::Android.Resource.Style.ThemeMaterialLightDialogAlert);
+    }
+
+    private static int Dp(Context activity, int value) =>
+        (int)Math.Round(value * (activity.Resources?.DisplayMetrics?.Density ?? 1f));
+
+    // 原生对话框保留 Android 的键盘、无障碍和返回键行为。
+    // 横屏使用有上限的居中宽度，避免按整块屏幕比例拉伸。
+    private static void ShowResponsive(AlertDialog dialog, Activity activity)
+    {
+        var theme = MobileLaunchTheme.Current(activity);
+        dialog.Show();
+        if (dialog.Window is { } window)
+        {
+            var metrics = activity.Resources?.DisplayMetrics;
+            var available = metrics?.WidthPixels ?? Dp(activity, 640);
+            window.SetLayout(Math.Min(Dp(activity, 640), Math.Max(Dp(activity, 240), available - Dp(activity, 48))),
+                global::Android.Views.ViewGroup.LayoutParams.WrapContent);
+            window.SetSoftInputMode(global::Android.Views.SoftInput.AdjustResize);
+            var background = new GradientDrawable();
+            background.SetColor(theme.Surface);
+            background.SetCornerRadius(Dp(activity, 20));
+            background.SetStroke(Dp(activity, 1), new Color(theme.Border));
+            window.SetBackgroundDrawable(background);
+            if (window.DecorView is { } decor) ApplyTheme(decor, theme);
+        }
+        foreach (var which in new[] { (int)DialogButtonType.Positive, (int)DialogButtonType.Negative, (int)DialogButtonType.Neutral })
+        {
+            var button = dialog.GetButton(which);
+            if (button is null) continue;
+            button.SetMinHeight(Dp(activity, 48));
+            button.SetAllCaps(false);
+            button.SetTextColor(new Color(which == (int)DialogButtonType.Positive ? theme.Accent : theme.Text));
+        }
+        var message = dialog.FindViewById<TextView>(global::Android.Resource.Id.Message);
+        if (message is not null)
+        {
+            message.TextSize = 16;
+            message.SetLineSpacing(Dp(activity, 3), 1f);
+        }
+    }
+
+    private static void ApplyTheme(global::Android.Views.View view, MobileLaunchTheme theme)
+    {
+        // 不替换原生点击/焦点反馈、单选控件和滚动区域的结构。
+        if (view is TextView text)
+        {
+            text.SetTextColor(new Color(theme.Text));
+            text.SetHintTextColor(new Color(theme.Muted));
+        }
+        if (view is EditText edit)
+            edit.BackgroundTintList = ColorStateList.ValueOf(new Color(theme.Accent));
+        if (view is CompoundButton check)
+            check.ButtonTintList = ColorStateList.ValueOf(new Color(theme.Accent));
+        if (view is CheckedTextView choice)
+            choice.CheckMarkTintList = ColorStateList.ValueOf(new Color(theme.Accent));
+        if (view is global::Android.Widget.Button button)
+        {
+            button.SetMinHeight(Dp(view.Context!, 48));
+            button.SetAllCaps(false);
+        }
+        if (view is ViewGroup group)
+            for (var i = 0; i < group.ChildCount; i++)
+                if (group.GetChildAt(i) is { } child) ApplyTheme(child, theme);
     }
 
     private static void ShowOnUiThread<T>(Action<MainActivity> display,

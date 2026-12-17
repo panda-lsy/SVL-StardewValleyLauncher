@@ -164,11 +164,7 @@ public partial class NexusLoginDialogViewModel : ObservableObject
     {
         try
         {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = "https://next.nexusmods.com/settings/api-keys",
-                UseShellExecute = true
-            });
+            _openOAuthBrowser("https://next.nexusmods.com/settings/api-keys");
         }
         catch (Exception ex)
         {

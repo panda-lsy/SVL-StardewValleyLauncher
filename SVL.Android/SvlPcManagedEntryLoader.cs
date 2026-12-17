@@ -65,9 +65,13 @@ internal sealed class SvlPcManagedEntryLoader : IDisposable
             report("正在准备独立 SMAPI 实例");
             _smapi = new PcSmapiHost(_gameRoot, smapiPath, report);
         }
+        // 仅加载和解析托管类型/签名，不创建 Game、图形 Surface 或音频设备。
+        report("正在解析游戏程序集");
+        PrepareRunnerType();
+        _smapi?.PrepareEntry();
     }
 
-    public Game CreateGameRunner()
+    private void PrepareRunnerType()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_assemblyPath == null || _gameTypeName == null) throw new InvalidOperationException("未准备游戏入口。");
@@ -112,6 +116,12 @@ internal sealed class SvlPcManagedEntryLoader : IDisposable
             }
         }
 
+    }
+
+    public Game CreateGameRunner()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var gameType = _runnerType ?? throw new InvalidOperationException("游戏程序集尚未准备。");
         // 仅创建真实游戏 GameRunner；不执行 Windows Program.Main/Steam/SDL 启动器。
         // 原版 Program.Main 会设置 GameRunner.instance，随后才调用 Run/Initialize。
         // 缺少该步骤，Game1 构造器通过 GameRunner.instance.GetNewInstanceID() 会空引用。

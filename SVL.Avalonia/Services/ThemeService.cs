@@ -148,7 +148,7 @@ public static class ThemeService
             var themes = GetAvailableThemes();
             foreach (var t in themes)
             {
-                if (t.Style == _currentStyle && t.Scheme == _currentScheme)
+                if (t.Style == _currentStyle && (t.Scheme == null || t.Scheme == _currentScheme))
                 {
                     ReapplyThemeAccent(t);
                     break;
@@ -166,7 +166,7 @@ public static class ThemeService
             var themes = GetAvailableThemes();
             foreach (var t in themes)
             {
-                if (t.Style == _currentStyle && t.Scheme == _currentScheme)
+                if (t.Style == _currentStyle && (t.Scheme == null || t.Scheme == _currentScheme))
                 {
                     ApplyThemeResources(t.Colors);
                     break;
@@ -859,7 +859,7 @@ public static class ThemeService
         ThemeInfo? target = null;
         foreach (var t in themes)
         {
-            if (t.Style == _currentStyle && t.Scheme == _currentScheme)
+            if (t.Style == _currentStyle && (t.Scheme == null || t.Scheme == _currentScheme))
             {
                 target = t;
                 break;

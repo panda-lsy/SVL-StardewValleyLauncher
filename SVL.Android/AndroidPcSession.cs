@@ -40,6 +40,7 @@ internal static class AndroidPcSession
         intent.PutExtra(PcGameHostProbeActivity.ExtraDebug, debug);
         intent.PutExtra(PcGameHostProbeActivity.ExtraSmapi, smapi);
         if (smapi) intent.PutExtra(PcGameHostProbeActivity.ExtraVersion, version);
+        MobileLaunchTheme.Attach(intent);
         activity.StartActivity(intent);
     }
 }

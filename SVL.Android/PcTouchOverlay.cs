@@ -93,7 +93,8 @@ internal sealed class PcTouchOverlay : View
         if ((movement & PcMovement.Down) != 0) _pressed.Add(Keys.S);
         if ((movement & PcMovement.Right) != 0) _pressed.Add(Keys.D);
         SvlPcAndroidKeyboardBridge.SetKeys(_pressed, _buttons);
-        Invalidate();
+        // Coalesce high-frequency touch move events into the next display frame.
+        PostInvalidateOnAnimation();
     }
 
     public override bool OnTouchEvent(MotionEvent? e)

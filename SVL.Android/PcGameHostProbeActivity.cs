@@ -35,6 +35,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
     private PcCharacterInput? _characterInput;
     private bool _resumed;
     private Action? _pendingStart;
+    private PcLaunchOverlay? _launchOverlay;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
@@ -44,7 +45,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         var version = Intent?.GetStringExtra(ExtraVersion);
         var execute = Intent?.GetBooleanExtra(ExtraTryGameRunner, false) == true;
         var root = new global::Android.Widget.FrameLayout(this);
-        var overlay = new PcLaunchOverlay(this, smapi, Intent?.GetBooleanExtra(ExtraDebug, false) == true);
+        var overlay = _launchOverlay = new PcLaunchOverlay(this, smapi, Intent?.GetBooleanExtra(ExtraDebug, false) == true);
         root.AddView(overlay, new ViewGroup.LayoutParams(-1, -1));
         SetContentView(root);
         MainActivity.EnableImmersiveLandscape(Window);
@@ -52,10 +53,11 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         var files = FilesDir!.AbsolutePath;
         root.Post(async () =>
         {
+            SvlPcManagedEntryLoader? loader = null;
             try
             {
                 SvlPcGameContentSource? content = null;
-                SvlPcManagedEntryLoader? loader = null;
+                PcTouchLayout? layout = null;
                 await Task.Run(() =>
                 {
                     if (!execute && string.IsNullOrEmpty(directory)) return;
@@ -68,21 +70,36 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                     if (execute && !AndroidPcSession.IsSteamGame(files, candidate))
                         throw new IOException("Steam Base 缺失或已移动，请重新选择版本。");
                     var instance = smapi ? PcSmapiInstance.Resolve(candidate, version) : null;
+                    if (instance is not null && PcSmapiInstance.TryRemoveEmptyStaging(instance))
+                        overlay.Report("已清理历史空 Mod 暂存目录");
                     overlay.Report("正在挂载 Base 游戏资源");
                     content = new SvlPcGameContentSource(candidate);
                     overlay.Report($"已挂载 {content.AssetCount} 个 XNB 资源");
                     if (!execute) return;
                     loader = new SvlPcManagedEntryLoader(candidate, content);
                     loader.Prepare(instance, overlay.Report);
+                    overlay.Report("正在读取触控配置");
+                    layout = PcTouchProfiles.Load(AndroidPcSession.ProfilePath(files)).Current;
                 });
                 if (IsFinishing || IsDestroyed) { loader?.Dispose(); return; }
                 _entryLoader = loader;
-                void Start() => StartGame(root, overlay, content);
+                void Start()
+                {
+                    overlay.Report("正在初始化游戏与音频");
+                    // 先把新阶段交给 UI，再进入必须在主线程执行的 Game 构造。
+                    root.PostDelayed(() =>
+                    {
+                        if (IsFinishing || IsDestroyed) return;
+                        if (!_resumed) { _pendingStart = Start; return; }
+                        StartGame(root, overlay, content, layout);
+                    }, 32);
+                }
                 if (_resumed) Start();
                 else _pendingStart = Start;
             }
             catch (Exception ex)
             {
+                if (_entryLoader != loader) loader?.Dispose();
                 ShowFailure(overlay, ex);
             }
         });
@@ -92,14 +109,16 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
     {
         base.OnResume();
         _resumed = true;
+        _launchOverlay?.SetForeground(true);
         var start = _pendingStart;
         _pendingStart = null;
         start?.Invoke();
     }
 
     private void StartGame(global::Android.Widget.FrameLayout root, PcLaunchOverlay overlay,
-        SvlPcGameContentSource? content)
+        SvlPcGameContentSource? content, PcTouchLayout? preparedLayout)
     {
+        if (IsFinishing || IsDestroyed) return;
         try
         {
             overlay.Report("正在初始化游戏与音频");
@@ -110,7 +129,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
             root.AddView(surface, 0, new ViewGroup.LayoutParams(-1, -1));
             if (_entryLoader != null)
             {
-                var layout = PcTouchProfiles.Load(AndroidPcSession.ProfilePath(FilesDir!.AbsolutePath)).Current;
+                var layout = preparedLayout ?? throw new InvalidOperationException("触控配置尚未准备。");
                 _controls = new PcTouchOverlay(this, _game, layout);
                 _characterInput = PcCharacterInput.Attach(_game, this, _controls);
                 root.AddView(_controls, 1, new ViewGroup.LayoutParams(-1, -1));
@@ -136,8 +155,13 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         for (var i = 0; i < 180; i++)
         {
             await Task.Delay(500);
-            if (IsFinishing || IsDestroyed || !frame.Visible) return;
+            if (IsFinishing || IsDestroyed || frame.HasDrawn) return;
             if (rendering?.Exception is { } error) { ShowFailure(overlay, error); return; }
+            if (rendering?.IsCanceled == true && _resumed)
+            {
+                ShowFailure(overlay, new InvalidOperationException("游戏渲染任务在首帧前取消。"));
+                return;
+            }
             if (!_resumed) i--;
         }
         ShowFailure(overlay, new TimeoutException("90 秒内未收到游戏首帧，请检查版本和 Mod。"));
@@ -157,11 +181,37 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
 
     private sealed class FirstFrame(Game game, PcLaunchOverlay overlay) : DrawableGameComponent(game)
     {
+        public bool HasDrawn { get; private set; }
+        private readonly List<double> _intervals = new(720);
+        private long _first, _last;
         public override void Draw(GameTime gameTime)
         {
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (!HasDrawn)
+            {
+                HasDrawn = true;
+                _first = now;
+                overlay.Report("游戏首帧已绘制");
+                overlay.Complete();
+            }
+
+            // A short post-start sample only; no changes to GameTime or fixed simulation step.
+            var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(_first, now).TotalSeconds;
+            if (elapsed < 3) return;
+            if (_last != 0) _intervals.Add(System.Diagnostics.Stopwatch.GetElapsedTime(_last, now).TotalMilliseconds);
+            _last = now;
+            if (elapsed < 13 && _intervals.Count < 1440) return;
             Visible = false;
-            overlay.Report("游戏首帧已绘制");
-            overlay.Complete();
+            var result = "game Draw callback pacing (not GPU presented FPS) " +
+                FrameIntervalSummary.FromMilliseconds(_intervals, 1000d / 60).Format();
+            global::Android.Util.Log.Info("SVL.FramePacing", result);
+            var cache = global::Android.App.Application.Context.CacheDir?.AbsolutePath;
+            if (cache is not null)
+                _ = Task.Run(() =>
+                {
+                    try { File.WriteAllText(Path.Combine(cache, "game-frame-pacing.txt"), result); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                });
         }
     }
 
@@ -175,6 +225,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
     protected override void OnPause()
     {
         _resumed = false;
+        _launchOverlay?.SetForeground(false);
         _controls?.ResetInput();
         base.OnPause();
     }
@@ -193,6 +244,8 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
     protected override void OnDestroy()
     {
         _pendingStart = null;
+        _launchOverlay?.StopMonitoring();
+        _launchOverlay = null;
         _characterInput?.CloseEditor();
         SvlPcAndroidMouseBridge.Reset();
         SvlPcAndroidKeyboardBridge.Reset();

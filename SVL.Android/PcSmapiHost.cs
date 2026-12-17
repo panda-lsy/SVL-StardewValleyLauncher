@@ -48,6 +48,9 @@ internal sealed class PcSmapiHost : IDisposable
     private readonly Action<string> _report;
     private readonly byte[] _entry;
     private IDisposable? _core;
+    private Type? _coreType;
+    private MethodInfo? _runMethod;
+    private FieldInfo? _gameField;
 
     public PcSmapiHost(string gameRoot, string instance, Action<string> report)
     {
@@ -71,20 +74,36 @@ internal sealed class PcSmapiHost : IDisposable
         return context.LoadFromAssemblyPath(path);
     }
 
-    public Game CreateRunner()
+    // 先解析固定版本入口及成员；不执行静态构造器、Mod 或游戏对象构造。
+    public void PrepareEntry()
     {
-        _report("正在启动 SMAPI 4.5.2");
+        _report("正在解析 SMAPI 入口程序集");
         PcSmapiStatus.Report = _report;
         PcSmapiStatus.BaseDirectory = PcSmapiInstance.BaseOf(_instance);
         PcSmapiStatus.InstanceDirectory = _instance;
         AssemblyLoadContext.Default.Resolving += Resolve;
         using var input = new MemoryStream(_entry, writable: false);
         var assembly = AssemblyLoadContext.Default.LoadFromStream(input);
-        var type = assembly.GetType(Core, true)!;
+        _coreType = assembly.GetType(Core, true)!;
+        _runMethod = _coreType.GetMethod("RunInteractively", Members)
+            ?? throw new MissingMethodException(Core, "RunInteractively");
+        _gameField = _coreType.GetField("Game", Members)
+            ?? throw new MissingFieldException(Core, "Game");
+    }
+
+    public Game CreateRunner()
+    {
+        var type = _coreType ?? throw new InvalidOperationException("SMAPI 入口尚未准备。");
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        _report("正在构造 SMAPI 核心");
         _core = (IDisposable)Activator.CreateInstance(type, Members, null,
             [Path.Combine(_instance, "Mods"), false, null], null)!;
-        type.GetMethod("RunInteractively", Members)!.Invoke(_core, null);
-        var runner = type.GetField("Game", Members)!.GetValue(_core) as Game
+        _report($"SMAPI 核心构造完成（{watch.Elapsed.TotalSeconds:F1} 秒）");
+        watch.Restart();
+        _report("正在初始化 SMAPI 与 Mod");
+        _runMethod!.Invoke(_core, null);
+        _report($"SMAPI 初始化完成（{watch.Elapsed.TotalSeconds:F1} 秒）");
+        var runner = _gameField!.GetValue(_core) as Game
             ?? throw new InvalidOperationException("SMAPI 未建立游戏实例。");
         _report("已创建 SMAPI 游戏入口");
         return runner;
