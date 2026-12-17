@@ -67,6 +67,11 @@
   <PropertyGroup Condition="'$(SvlEnableA7PcSmapiHarmony)' == 'true' And '$(Configuration)' == 'Debug' And '$(SvlA7HarmonyStack)' == 'v243'">
     <DefineConstants>$(DefineConstants);SVL_A7_PCSMAPI_HARMONY</DefineConstants>
   </PropertyGroup>
+  <!-- Opt-in debug-only switch for isolated read-only native SMAPI/game load diagnostics. -->
+  <PropertyGroup Condition="'$(SvlEnableA7NativeLoadProbe)' == 'true' And '$(Configuration)' == 'Debug' And '$(SvlA7HarmonyStack)' == 'v243'">
+    <DefineConstants>$(DefineConstants);SVL_A7_NATIVE_LOAD_PROBE</DefineConstants>
+    <_SvlA7AuditDir>$(MSBuildProjectDirectory)/../artifacts/android-preview/a7-nuget-audit</_SvlA7AuditDir>
+  </PropertyGroup>
   <ItemGroup Condition="'$(SvlEnableA7HarmonyProbe)' == 'true' And '$(Configuration)' == 'Debug' And '$(SvlA7HarmonyStack)' != 'v243'">
     <Reference Include="0Harmony" HintPath="$(_SvlA7HarmonyPath)" Private="true" />
   </ItemGroup>
@@ -78,8 +83,13 @@
     <Reference Include="MonoMod.ILHelpers" HintPath="$(_SvlA7V243Dir)/MonoMod.ILHelpers.dll" Private="true" />
     <Reference Include="MonoMod.Iced" HintPath="$(_SvlA7V243Dir)/MonoMod.Iced.dll" Private="true" />
   </ItemGroup>
+  <ItemGroup Condition="'$(SvlEnableA7NativeLoadProbe)' == 'true' And '$(Configuration)' == 'Debug' And '$(SvlA7HarmonyStack)' == 'v243'">
+    <Reference Include="Newtonsoft.Json" HintPath="$(_SvlA7AuditDir)/candidates/Newtonsoft.Json.dll" Private="true" />
+    <Reference Include="Newtonsoft.Json.Bson" HintPath="$(_SvlA7AuditDir)/candidates/Newtonsoft.Json.Bson.dll" Private="true" />
+    <Reference Include="Microsoft.Extensions.DependencyInjection.Abstractions" HintPath="$(_SvlA7AuditDir)/host-candidates/Microsoft.Extensions.DependencyInjection.Abstractions.dll" Private="true" />
+  </ItemGroup>
   <Target Name="SvlVerifyA7HarmonyProbe" BeforeTargets="ResolveAssemblyReferences"
-          Condition="'$(SvlEnableA7HarmonyProbe)' == 'true' Or '$(SvlA7DisableInterpreter)' == 'true' Or '$(SvlA7HarmonyStack)' != '' Or '$(SvlEnableA7PcSmapiHarmony)' != ''">
+          Condition="'$(SvlEnableA7HarmonyProbe)' == 'true' Or '$(SvlA7DisableInterpreter)' == 'true' Or '$(SvlA7HarmonyStack)' != '' Or '$(SvlEnableA7PcSmapiHarmony)' != '' Or '$(SvlEnableA7NativeLoadProbe)' != ''">
     <Error Condition="'$(Configuration)' != 'Debug'" Text="A7 Harmony probe is Debug-only." />
     <Error Condition="'$(SvlA7DisableInterpreter)' == 'true' And '$(SvlEnableA7HarmonyProbe)' != 'true'"
            Text="SvlA7DisableInterpreter requires SvlEnableA7HarmonyProbe=true." />
@@ -91,6 +101,10 @@
            Text="SvlEnableA7PcSmapiHarmony requires SvlA7HarmonyStack=v243." />
     <Error Condition="'$(SvlEnableA7PcSmapiHarmony)' != '' And '$(SvlEnableA7PcSmapiHarmony)' != 'true' And '$(SvlEnableA7PcSmapiHarmony)' != 'false'"
            Text="Unsupported SvlEnableA7PcSmapiHarmony value." />
+    <Error Condition="'$(SvlEnableA7NativeLoadProbe)' == 'true' And '$(SvlA7HarmonyStack)' != 'v243'"
+           Text="SvlEnableA7NativeLoadProbe requires SvlA7HarmonyStack=v243." />
+    <Error Condition="'$(SvlEnableA7NativeLoadProbe)' != '' And '$(SvlEnableA7NativeLoadProbe)' != 'true' And '$(SvlEnableA7NativeLoadProbe)' != 'false'"
+           Text="Unsupported SvlEnableA7NativeLoadProbe value." />
     <Error Condition="'$(SvlA7HarmonyStack)' != 'v243' And !Exists('$(_SvlA7HarmonyPath)')" Text="Verified A7 Harmony candidate missing." />
     <GetFileHash Condition="'$(SvlA7HarmonyStack)' != 'v243'" Files="$(_SvlA7HarmonyPath)" Algorithm="SHA256">
       <Output TaskParameter="Items" ItemName="_SvlA7HarmonyHash" />
@@ -112,6 +126,18 @@
     </GetFileHash>
     <Error Condition="'$(SvlA7HarmonyStack)' == 'v243' And '%(_SvlA7V243Hashes.FileHash)' != '%(_SvlA7V243Hashes.Sha256)'"
            Text="A7 v243 asset SHA-256 mismatch: %(_SvlA7V243Hashes.Identity)" />
+    <ItemGroup Condition="'$(SvlEnableA7NativeLoadProbe)' == 'true'">
+      <_SvlA7NativeLoadExpected Include="$(_SvlA7AuditDir)/candidates/Newtonsoft.Json.dll" Sha256="22C649F75FCE5BE7C7CCDA8880473B634EF69ECF33F5D1AB8AD892CAF47D5A07" />
+      <_SvlA7NativeLoadExpected Include="$(_SvlA7AuditDir)/candidates/Newtonsoft.Json.Bson.dll" Sha256="F3C56166D7F90296BBE6B03F64335623C3165ED25948288F1F316FA74DD8327F" />
+      <_SvlA7NativeLoadExpected Include="$(_SvlA7AuditDir)/host-candidates/Microsoft.Extensions.DependencyInjection.Abstractions.dll" Sha256="8EB026FB7D26716A08E7886C5133ABF9130ECC722AFB33BC66E44156B06F0A8A" />
+    </ItemGroup>
+    <Error Condition="'$(SvlEnableA7NativeLoadProbe)' == 'true' And !Exists('%(_SvlA7NativeLoadExpected.Identity)')"
+           Text="Verified A7 native load asset missing: %(_SvlA7NativeLoadExpected.Identity)" />
+    <GetFileHash Condition="'$(SvlEnableA7NativeLoadProbe)' == 'true'" Files="@(_SvlA7NativeLoadExpected)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_SvlA7NativeLoadHashes" />
+    </GetFileHash>
+    <Error Condition="'$(SvlEnableA7NativeLoadProbe)' == 'true' And '%(_SvlA7NativeLoadHashes.FileHash)' != '%(_SvlA7NativeLoadHashes.Sha256)'"
+           Text="A7 native load asset SHA-256 mismatch: %(_SvlA7NativeLoadHashes.Identity)" />
   </Target>
   <Import Project="Build/SvlMonoGameAudio.targets" />
   <Import Project="Build/SvlMonoGameNativeAudio.targets" />

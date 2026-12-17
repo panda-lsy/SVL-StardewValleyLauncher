@@ -348,6 +348,7 @@ public sealed class AndroidGameAssemblyStoreInspectorTests
             Assert.AreEqual("BmFont.dll", result[0].FileName);
             CollectionAssert.AreEqual(bm, File.ReadAllBytes(Path.Combine(scratch, "BmFont.dll")));
             Assert.AreEqual(1, Directory.GetFiles(scratch).Length);
+            Assert.IsTrue(AndroidSmapiApkDependencies.IsAllowed("xTile.dll"));
             Assert.IsFalse(AndroidSmapiApkDependencies.IsAllowed("System.Runtime.dll"));
         });
     }

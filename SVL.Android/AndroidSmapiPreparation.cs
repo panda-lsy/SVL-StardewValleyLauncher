@@ -195,38 +195,42 @@ internal sealed class AndroidSmapiPreparation(AppUserSettingsStore settings) : I
     private static string Fingerprint(string[] paths) => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
         System.Text.Encoding.UTF8.GetBytes(string.Join("\\0", paths))));
 
-    internal static AndroidGameContentSource OpenProbeContent(string? packageName, long build, string? fingerprint,
+    internal static string[] ResolveVerifiedApkPaths(string? packageName, long build, string? fingerprint,
         CancellationToken token)
     {
         if (packageName is not ("com.chucklefish.stardewvalley" or "com.chucklefish.stardewvalleysamsung"))
             throw new InvalidDataException("无效的 Android 游戏包名。");
         var manager = global::Android.App.Application.Context.PackageManager
-            ?? throw new IOException("Android 包管理服务不可用。");
-        string[] ResolvePaths()
-        {
-            token.ThrowIfCancellationRequested();
-            using var package = manager.GetPackageInfo(packageName, PackageInfoFlags.MetaData);
-            using var info = package?.ApplicationInfo;
-            if (package is null || info is null || string.IsNullOrWhiteSpace(info.SourceDir))
-                throw new IOException("游戏 APK 不可用。");
+            ?? throw new IOException("Android 包管理服务暂不可用。");
+        token.ThrowIfCancellationRequested();
+        using var package = manager.GetPackageInfo(packageName, PackageInfoFlags.MetaData);
+        using var info = package?.ApplicationInfo;
+        if (package is null || info is null || string.IsNullOrWhiteSpace(info.SourceDir))
+            throw new IOException("游戏 APK 不可用。");
 #pragma warning disable CS0618
-            var currentBuild = OperatingSystem.IsAndroidVersionAtLeast(28) ? package.LongVersionCode : package.VersionCode;
+        var currentBuild = OperatingSystem.IsAndroidVersionAtLeast(28) ? package.LongVersionCode : package.VersionCode;
 #pragma warning restore CS0618
-            var paths = new[] { info.SourceDir }.Concat(info.SplitSourceDirs ?? [])
-                .Where(path => !string.IsNullOrWhiteSpace(path)).Distinct(StringComparer.Ordinal).ToArray();
-            if (currentBuild != build || Fingerprint(paths) != fingerprint)
-                throw new IOException("游戏构建已变化，请重新打开诊断。");
-            return paths;
-        }
-        var source = new AndroidGameContentSource(ResolvePaths(), token);
-        try { ResolvePaths(); return source; }
+        var paths = new[] { info.SourceDir }.Concat(info.SplitSourceDirs ?? [])
+            .Where(path => !string.IsNullOrWhiteSpace(path)).Distinct(StringComparer.Ordinal).ToArray();
+        if (currentBuild != build || Fingerprint(paths) != fingerprint)
+            throw new IOException("游戏构建已变化，请重新打开诊断。");
+        return paths;
+    }
+
+    internal static AndroidGameContentSource OpenProbeContent(string? packageName, long build, string? fingerprint,
+        CancellationToken token)
+    {
+        var source = new AndroidGameContentSource(ResolveVerifiedApkPaths(packageName, build, fingerprint, token), token);
+        try { ResolveVerifiedApkPaths(packageName, build, fingerprint, token); return source; }
         catch { source.Dispose(); throw; }
     }
 
-    private static string RuntimeRoot(InstalledGame game) =>
+    internal static string RuntimeRoot(string packageName, long build) =>
         Path.Combine(global::Android.App.Application.Context.FilesDir?.AbsolutePath
-            ?? throw new IOException("Android 应用存储暂不可用。"), "android-native", "smapi", game.PackageName,
-            game.BuildCode.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            ?? throw new IOException("Android 应用存储暂不可用。"), "android-native", "smapi", packageName,
+            build.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+    private static string RuntimeRoot(InstalledGame game) => RuntimeRoot(game.PackageName, game.BuildCode);
 
     private static string FormatPrepared(AndroidSmapiRuntimeInfo prepared) =>
         $"SMAPI {prepared.Version} 和 3 个游戏程序集已准备，检测到 {prepared.ContentCount} 个 XNB 资源。";

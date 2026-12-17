@@ -59,6 +59,9 @@ public sealed class AndroidNativeHostProbeActivity : AndroidGameActivity
         var dynamicCue = new Button(this) { Text = "动态 Cue" };
         dynamicCue.Click += (_, _) => _game?.RequestDynamicCue();
         bar.AddView(dynamicCue);
+        var package = Intent?.GetStringExtra("svl.native.package");
+        var build = Intent?.GetLongExtra("svl.native.build", -1) ?? -1;
+        var fingerprint = Intent?.GetStringExtra("svl.native.fingerprint");
 #if SVL_A7_HARMONY_PROBE
         var harmonyProbe = new Button(this) { Text = "A7 Hook" };
         harmonyProbe.Click += (_, _) =>
@@ -68,14 +71,38 @@ public sealed class AndroidNativeHostProbeActivity : AndroidGameActivity
         };
         bar.AddView(harmonyProbe);
 #endif
+#if SVL_A7_NATIVE_LOAD_PROBE
+        var nativeLoadProbe = new Button(this) { Text = "A7.6 加载" };
+        nativeLoadProbe.Click += async (_, _) =>
+        {
+            nativeLoadProbe.Enabled = false;
+            try
+            {
+                var content = _content;
+                if (content is null)
+                {
+                    Record("A7.6b content not mounted yet");
+                    return;
+                }
+                var reportPath = Path.Combine(CacheDir!.AbsolutePath, "android-native-load-probe.txt");
+                await Task.Run(() => SvlAndroidNativeLoadProbe.Run(
+                    package, build, fingerprint, content.RawAssetCount, reportPath, Record, _lifetime.Token),
+                    _lifetime.Token);
+            }
+            catch (System.OperationCanceledException) { }
+            catch (Exception ex) { Record("A7.6b native load probe failure " + ex.GetType().Name + ": " + ex.Message); }
+            finally
+            {
+                if (!IsDestroyed) nativeLoadProbe.Enabled = true;
+            }
+        };
+        bar.AddView(nativeLoadProbe);
+#endif
         var close = new Button(this) { Text = "结束诊断" };
         close.Click += (_, _) => Finish();
         bar.AddView(close);
         root.AddView(bar, new FrameLayout.LayoutParams(-1, -2, GravityFlags.Top));
         SetContentView(root);
-        var package = Intent?.GetStringExtra("svl.native.package");
-        var build = Intent?.GetLongExtra("svl.native.build", -1) ?? -1;
-        var fingerprint = Intent?.GetStringExtra("svl.native.fingerprint");
         root.Post(async () =>
         {
             if (IsFinishing || IsDestroyed || _started) return;

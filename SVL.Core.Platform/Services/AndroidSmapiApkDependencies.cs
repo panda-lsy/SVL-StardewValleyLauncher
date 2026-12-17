@@ -20,7 +20,7 @@ public static class AndroidSmapiApkDependencies
     {
         "BmFont.dll", "Lidgren.Network.dll", "System.Data.HashFunction.Interfaces.dll",
         "System.Data.HashFunction.Core.dll", "System.Data.HashFunction.xxHash.dll", "Newtonsoft.Json.dll", "Newtonsoft.Json.Bson.dll",
-        "SkiaSharp.dll", "CPExtBmFont.dll", "0Harmony.dll", "MonoMod.Utils.dll",
+        "SkiaSharp.dll", "CPExtBmFont.dll", "xTile.dll", "0Harmony.dll", "MonoMod.Utils.dll",
         "MonoMod.RuntimeDetour.dll", "MonoMod.Common.dll"
     };
 
