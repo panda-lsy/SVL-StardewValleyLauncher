@@ -11,6 +11,30 @@ namespace SVL.Migration.Tests;
 [TestClass]
 public sealed class AndroidSmapiBundleTests
 {
+    [TestMethod]
+    public async Task OptionalRealAndroidRelease_ValidatesWithoutExecutingCode()
+    {
+        var path = Environment.GetEnvironmentVariable("SVL_TEST_ANDROID_SMAPI_ZIP");
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            Assert.Inconclusive("Set SVL_TEST_ANDROID_SMAPI_ZIP to a downloaded upstream ZIP.");
+        var root = Directory.CreateTempSubdirectory("svl-android-upstream-");
+        try
+        {
+            await using var zip = File.OpenRead(path!);
+            var result = await AndroidSmapiBundle.PrepareAsync(zip, root.FullName);
+            Assert.IsTrue(result.Version.Major >= 4);
+            Assert.IsTrue(File.Exists(Path.Combine(result.Directory, "StardewModdingAPI.dll")));
+            Assert.IsTrue(File.Exists(Path.Combine(result.Directory, "smapi-internal", "config.json")));
+            Console.WriteLine($"Android SMAPI version={result.Version}, build={result.BuildCode}, files={result.FileCount}");
+            var audit = SVL.Core.Platform.Services.AndroidSmapiHostDependencyAudit.Inspect(result.Directory);
+            Assert.IsTrue(audit.Assemblies.Any(item => item.Name == "StardewModdingAPI"));
+            Assert.IsTrue(audit.ExternalAssemblyNames.Count > 0);
+            Assert.AreEqual(0, audit.UnreadableAssemblies.Count);
+            Console.WriteLine(audit.ToDiagnosticText());
+        }
+        finally { root.Delete(true); }
+    }
+
     [DataTestMethod]
     [DataRow("")]
     [DataRow("SMAPI-Android-4.3.2.5/")]
@@ -83,12 +107,15 @@ public sealed class AndroidSmapiBundleTests
         return bytes;
     }
 
-    internal static byte[] CreateAssembly(bool includeAndroidMarker, string name = "StardewModdingAPI")
+    internal static byte[] CreateAssembly(bool includeAndroidMarker, string name = "StardewModdingAPI", params string[] references)
     {
         var metadata = new MetadataBuilder();
         metadata.AddModule(0, metadata.GetOrAddString(name + ".dll"), metadata.GetOrAddGuid(Guid.NewGuid()), default, default);
         metadata.AddAssembly(metadata.GetOrAddString(name), new Version("4.3.2.0"),
             default, default, default, default);
+        foreach (var reference in references)
+            metadata.AddAssemblyReference(metadata.GetOrAddString(reference), new Version("4.3.2.0"),
+                default, default, default, default);
         metadata.AddTypeDefinition(TypeAttributes.NotPublic, default, metadata.GetOrAddString("<Module>"),
             default, MetadataTokens.FieldDefinitionHandle(1), MetadataTokens.MethodDefinitionHandle(1));
         metadata.AddTypeDefinition(TypeAttributes.NotPublic, metadata.GetOrAddString("StardewModdingAPI"), metadata.GetOrAddString("EarlyConstants"),

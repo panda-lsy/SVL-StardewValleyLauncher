@@ -57,7 +57,8 @@ public static class AndroidGameAssemblyStoreInspector
         InspectInstalledArchives(paths, abi, null, cancellationToken);
 
     internal static AndroidGameAssemblyStorePreflight InspectInstalledArchives(
-        IReadOnlyList<string> paths, string abi, Action<string, byte[]>? extract, CancellationToken cancellationToken)
+        IReadOnlyList<string> paths, string abi, Action<string, byte[]>? extract, CancellationToken cancellationToken,
+        Func<string, string?>? selectAssembly = null)
     {
         ArgumentNullException.ThrowIfNull(paths);
         ArgumentException.ThrowIfNullOrWhiteSpace(abi);
@@ -113,7 +114,7 @@ public static class AndroidGameAssemblyStoreInspector
                             if (entryAbi != abi) continue;
                             if (storeNames is not null)
                                 throw new InvalidDataException("同一 ABI 有多个 AssemblyStore，无法确定游戏程序集来源。");
-                            (storeNames, storeLayout) = ReadStoreNames(entry, architecture, extract, cancellationToken);
+                            (storeNames, storeLayout) = ReadStoreNames(entry, architecture, extract, cancellationToken, selectAssembly);
                         }
                         else if (entryAbi == abi && library.StartsWith("lib_", StringComparison.Ordinal) &&
                                  library.EndsWith(".dll.so", StringComparison.OrdinalIgnoreCase))
@@ -201,7 +202,7 @@ public static class AndroidGameAssemblyStoreInspector
     }
 
     private static (string[], AndroidGameAssemblyLayout) ReadStoreNames(ZipArchiveEntry entry, AndroidAbi abi,
-        Action<string, byte[]>? extract, CancellationToken token)
+        Action<string, byte[]>? extract, CancellationToken token, Func<string, string?>? selectAssembly)
     {
         if (entry.Length > MaxStoreBytes)
             throw new InvalidDataException("AssemblyStore 超过预检大小上限。");
@@ -297,7 +298,7 @@ public static class AndroidGameAssemblyStoreInspector
             foreach (var row in Enumerable.Range(0, names.Length).OrderBy(i => images[i].Offset))
             {
                 if (ignored[row]) continue;
-                var name = AndroidSmapiRuntime.CanonicalName(names[row]);
+                var name = selectAssembly is null ? AndroidSmapiRuntime.CanonicalName(names[row]) : selectAssembly(names[row]);
                 if (name is null) continue;
                 var image = images[row];
                 if (image.Length > AndroidSmapiRuntime.MaxImageBytes)

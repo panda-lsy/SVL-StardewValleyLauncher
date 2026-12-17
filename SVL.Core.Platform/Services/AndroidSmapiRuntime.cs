@@ -86,7 +86,7 @@ public static class AndroidSmapiRuntime
         return new(path, version, build, contentCount);
     }
 
-    private static byte[] DecodeAndVerify(string name, byte[] image)
+    internal static byte[] DecodeAndVerify(string name, byte[] image, bool gameAssembly = true)
     {
         if (image.AsSpan().StartsWith("XALZ"u8))
         {
@@ -103,7 +103,9 @@ public static class AndroidSmapiRuntime
             using var pe = new PEReader(new MemoryStream(image, writable: false));
             if (!pe.HasMetadata) throw new BadImageFormatException();
             var metadata = pe.GetMetadataReader();
-            if (!metadata.IsAssembly || CanonicalName(metadata.GetString(metadata.GetAssemblyDefinition().Name) + ".dll") != name)
+            if (!metadata.IsAssembly || !string.Equals(gameAssembly
+                ? CanonicalName(metadata.GetString(metadata.GetAssemblyDefinition().Name) + ".dll")
+                : metadata.GetString(metadata.GetAssemblyDefinition().Name) + ".dll", name, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"游戏程序集身份不匹配：{name}");
             return image;
         }

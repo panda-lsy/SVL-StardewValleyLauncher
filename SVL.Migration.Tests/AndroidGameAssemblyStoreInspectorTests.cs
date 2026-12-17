@@ -282,6 +282,114 @@ public sealed class AndroidGameAssemblyStoreInspectorTests
     }
 
     [TestMethod]
+    public void NativeTitleContentPath_RejectsTraversalBeforeNormalization()
+    {
+        Assert.IsTrue(AndroidGameContentSource.TryGetTitleContentPath("Content/XACT/FarmerSounds.xgs", out var raw));
+        Assert.AreEqual("XACT/FarmerSounds.xgs", raw);
+        Assert.IsTrue(AndroidGameContentSource.TryGetTitleContentPath(@"content\Maps\Farm.xnb", out var map));
+        Assert.AreEqual("Maps/Farm.xnb", map);
+        Assert.IsFalse(AndroidGameContentSource.TryGetTitleContentPath("host/asset.bin", out _));
+        foreach (var path in new[] { "Content/../Save", "Content//Maps/Farm.xnb",
+                     "/Content/XACT/FarmerSounds.xgs", @"C:\Content\Maps\Farm.xnb", "Content/./Maps/Farm.xnb" })
+            Assert.ThrowsException<ArgumentException>(() => AndroidGameContentSource.TryGetTitleContentPath(path, out _));
+    }
+
+    [TestMethod]
+    public void NativeContent_ExposesBoundedReadOnlyRawAndXnbStreams()
+    {
+        WithDirectory(directory =>
+        {
+            var raw = new byte[] { 1, 2, 3 };
+            var apk = MakeApk(directory, "content.apk",
+                ("assets/Content/Maps/Farm.xnb", [88, 78, 66, 97, 5, 0, 10, 0, 0, 0]),
+                ("assets/Content/Audio/example.bin", raw), ("assets/Other/file.bin", [4]));
+            using var source = new AndroidGameContentSource([apk]);
+            Assert.AreEqual(1, source.Count);
+            Assert.AreEqual(2, source.RawAssetCount);
+            Assert.AreEqual(1, source.NonXnbAssetCount);
+            using var audio = source.OpenAsset("Audio/example.bin");
+            Assert.IsTrue(audio.CanSeek);
+            Assert.IsFalse(audio.CanWrite);
+            using var buffer = new MemoryStream();
+            audio.CopyTo(buffer);
+            CollectionAssert.AreEqual(raw, buffer.ToArray());
+            using var map = source.OpenAsset("Maps/Farm.xnb");
+            Assert.AreEqual(0L, map.Position);
+            Assert.AreEqual(88, map.ReadByte());
+            Assert.ThrowsException<ArgumentException>(() => source.OpenAsset("../Other/file.bin"));
+            Assert.ThrowsException<ArgumentException>(() => source.OpenAsset("C:/file.bin"));
+            Assert.ThrowsException<FileNotFoundException>(() => source.OpenAsset("Other/file.bin"));
+        });
+    }
+
+    [TestMethod]
+    public void NativeContent_RejectsDuplicateRawPathsAcrossSplits()
+    {
+        WithDirectory(directory =>
+        {
+            var first = MakeApk(directory, "first.apk", ("assets/Content/Audio/example.bin", [1]));
+            var second = MakeApk(directory, "second.apk", ("assets/Content/audio/EXAMPLE.BIN", [2]));
+            Assert.ThrowsException<InvalidDataException>(() => new AndroidGameContentSource([first, second]));
+        });
+    }
+
+    [TestMethod]
+    public void SelectiveDependencies_ExtractsOnlyAllowedAndReferencedIdentity()
+    {
+        WithDirectory(directory =>
+        {
+            var scratch = Directory.CreateDirectory(Path.Combine(directory, "scratch")).FullName;
+            var bm = AndroidSmapiBundleTests.CreateAssembly(false, "BmFont");
+            var apk = MakeApk(directory, "base.apk", (Arm64Store, CreateStore(
+                images: [bm, [0], [0], [0]],
+                customNames: ["BmFont.dll", "System.Runtime.dll", "LicensingServiceHelper.dll", "Lidgren.Network.dll"])));
+            var result = AndroidSmapiApkDependencies.Extract([apk], ["BmFont", "System.Runtime", "LicensingServiceHelper"], scratch);
+            Assert.AreEqual(1, result.Count);
+            Assert.AreEqual("BmFont.dll", result[0].FileName);
+            CollectionAssert.AreEqual(bm, File.ReadAllBytes(Path.Combine(scratch, "BmFont.dll")));
+            Assert.AreEqual(1, Directory.GetFiles(scratch).Length);
+            Assert.IsFalse(AndroidSmapiApkDependencies.IsAllowed("System.Runtime.dll"));
+        });
+    }
+
+    [TestMethod]
+    public void SelectiveClosure_FollowsAllowedEdgesTerminatesCyclesAndReportsMissing()
+    {
+        WithDirectory(directory =>
+        {
+            var scratch = Directory.CreateDirectory(Path.Combine(directory, "scratch")).FullName;
+            var root = Directory.CreateDirectory(Path.Combine(directory, "root")).FullName;
+            File.WriteAllBytes(Path.Combine(root, "Root.dll"), AndroidSmapiBundleTests.CreateAssembly(false, "Root", "BmFont"));
+            var apk = MakeApk(directory, "closure.apk", (Arm64Store, CreateStore(
+                images: [AndroidSmapiBundleTests.CreateAssembly(false, "BmFont", "System.Data.HashFunction.Core", "System.Runtime"),
+                    AndroidSmapiBundleTests.CreateAssembly(false, "System.Data.HashFunction.Core", "BmFont", "Lidgren.Network"), [0]],
+                customNames: ["BmFont.dll", "System.Data.HashFunction.Core.dll", "System.Runtime.dll"])));
+            var report = AndroidSmapiHostDependencyAudit.Inspect(root);
+            var closure = AndroidSmapiApkDependencies.ExtractClosure([apk], report, scratch);
+            Assert.AreEqual(3, closure.ScanRounds);
+            CollectionAssert.AreEqual(new[] { "BmFont.dll", "System.Data.HashFunction.Core.dll" },
+                closure.Extracted.Select(item => item.FileName).ToArray());
+            CollectionAssert.AreEqual(new[] { "Lidgren.Network.dll" }, closure.MissingAllowedFiles.ToArray());
+            Assert.IsTrue(closure.Audit.ExternalAssemblyNames.Contains("System.Runtime"));
+            Assert.IsFalse(File.Exists(Path.Combine(scratch, "System.Runtime.dll")));
+            Assert.AreEqual(1, Directory.GetFiles(root).Length);
+            Assert.ThrowsException<InvalidDataException>(() =>
+                AndroidSmapiApkDependencies.ExtractClosure([apk], report, scratch));
+        });
+    }
+
+    [TestMethod]
+    public void SelectiveClosure_HonorsCancellation()
+    {
+        WithDirectory(directory =>
+        {
+            var report = AndroidSmapiHostDependencyAudit.Inspect(directory);
+            Assert.ThrowsException<OperationCanceledException>(() =>
+                AndroidSmapiApkDependencies.ExtractClosure([], report, directory, new CancellationToken(true)));
+        });
+    }
+
+    [TestMethod]
     public void V3IgnoredGameAssemblyIsNotAvailableEvenWhenListedByName()
     {
         WithDirectory(directory =>
@@ -302,9 +410,9 @@ public sealed class AndroidGameAssemblyStoreInspectorTests
         });
     }
 
-    private static byte[] CreateStore(bool elf64 = true, byte[][]? images = null, bool v3 = false)
+    private static byte[] CreateStore(bool elf64 = true, byte[][]? images = null, bool v3 = false, string[]? customNames = null)
     {
-        var names = AssemblyNames.ToArray();
+        var names = customNames?.ToArray() ?? AssemblyNames.ToArray();
         if (!elf64) names[0] = "Stardew Valley.dll";
         var encoded = names.Select(Encoding.UTF8.GetBytes).ToArray();
         var indexSize = ((elf64 ? 12 : 8) + (v3 ? 1 : 0)) * 2 * names.Length;
