@@ -30,6 +30,14 @@ internal sealed class AndroidInstalledGames : IPlatformInstalledGames
         return PcSmapiInstance.Install(path, zipPath);
     });
 
+    public Task<string> InstallNamedPcSmapiAsync(string path, string zipPath, string instanceName,
+        CancellationToken cancellationToken) => Task.Run(() =>
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!IsSteamBase(path)) throw new IOException("请先选择有效的 Steam Base。");
+        return PcSmapiInstance.Install(path, zipPath, instanceName);
+    }, cancellationToken);
+
     public void LaunchPcGame(string path, bool smapi, bool debug)
     {
         if (!SupportsPcGame(path)) throw new IOException("请选择 SVL 在手机上安装的 Steam 电脑版。");

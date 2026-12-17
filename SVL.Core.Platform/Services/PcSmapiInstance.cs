@@ -43,9 +43,29 @@ public static class PcSmapiInstance
         return path;
     }
 
-    public static string Install(string gameRoot, string zipPath)
+    // 旧版安装器可能遗留空 _staging；仅处理已验证的实例，不删除任何事务备份。
+    public static bool TryRemoveEmptyStaging(string instance)
     {
-        if (!Regular(gameRoot, true) || !Regular(Path.Combine(gameRoot, "Content"), true) ||
+        if (!IsInstance(instance)) return false;
+        var path = Path.Combine(instance, "Mods", "_staging");
+        try
+        {
+            if (!Directory.Exists(path) || !Regular(path, true)) return false;
+            Directory.Delete(path, recursive: false);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    public static string Install(string gameRoot, string zipPath, string? instanceName = null)
+    {
+        if (instanceName is not null && (string.IsNullOrWhiteSpace(instanceName) ||
+            instanceName != instanceName.Trim() || instanceName.StartsWith('.') ||
+            instanceName.IndexOfAny(['/', '\\', ':', '\0', '<', '>', '"', '|', '?', '*']) >= 0))
+            throw new InvalidDataException("实例名称无效。");
+        if (!Directory.Exists(gameRoot) || !Directory.Exists(Path.Combine(gameRoot, "Content")) ||
+            !File.Exists(Path.Combine(gameRoot, "Stardew Valley.dll")) ||
+            !Regular(gameRoot, true) || !Regular(Path.Combine(gameRoot, "Content"), true) ||
             !Regular(Path.Combine(gameRoot, "Stardew Valley.dll"), false))
             throw new IOException("需要已安装的 Steam Base。");
         using var file = File.OpenRead(zipPath);
@@ -78,16 +98,34 @@ public static class PcSmapiInstance
             File.WriteAllText(Path.Combine(stage.FullName, "smapi-internal", "config.user.json"),
                 """{"CheckForUpdates":false,"CheckContentIntegrity":false,"ListenForConsoleInput":false,"FixHarmony":false,"ConsoleColorScheme":"DarkBackground"}""");
             File.WriteAllText(Path.Combine(stage.FullName, Marker), Version);
-            var targetName = "SMAPI " + Version;
+            var targetName = instanceName ?? "SMAPI " + Version;
             var path = Path.Combine(versions, targetName);
-            for (var i = 2; Directory.Exists(path) || File.Exists(path); i++)
-                path = Path.Combine(versions, $"{targetName} ({i})");
+            if (instanceName is not null && (Directory.Exists(path) || File.Exists(path)))
+                throw new IOException("实例名称已存在，请使用其他名称。");
+            if (instanceName is null)
+                for (var i = 2; Directory.Exists(path) || File.Exists(path); i++)
+                    path = Path.Combine(versions, $"{targetName} ({i})");
             Directory.Move(stage.FullName, path);
             return path;
         }
         finally
         {
             if (Directory.Exists(stage.FullName)) Directory.Delete(stage.FullName, true);
+        }
+    }
+
+    public static bool IsOfficialArchive(string zipPath)
+    {
+        try
+        {
+            using var file = File.OpenRead(zipPath);
+            if (file.Length > MaxZip) return false;
+            using var payload = ReadPayload(file, true);
+            return Convert.ToHexString(SHA256.HashData(payload)) == PayloadHash;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            return false;
         }
     }
 

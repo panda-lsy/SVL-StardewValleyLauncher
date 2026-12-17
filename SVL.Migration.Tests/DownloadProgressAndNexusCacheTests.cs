@@ -18,6 +18,36 @@ namespace SVL.Migration.Tests;
 public sealed class DownloadProgressAndNexusCacheTests
 {
     [TestMethod]
+    public void SteamGameTask_InterruptedRecordCannotEnterModQueue()
+    {
+        var task = new DownloadTaskItem
+        {
+            TaskKind = DownloadTaskKind.SteamGame,
+            TaskAction = DownloadTaskAction.SaveOnly,
+            Name = "Steam game test",
+            Progress = 42,
+            CanCancel = true
+        };
+        task.SetState(DownloadTaskState.Downloading, "正在下载");
+        var normalize = typeof(DownloadPageViewModel).GetMethod("NormalizeRecoveredTaskState",
+            BindingFlags.Static | BindingFlags.NonPublic)!;
+        normalize.Invoke(null, [task]);
+        Assert.AreEqual(DownloadTaskState.Failed, task.TaskState);
+        Assert.AreEqual(42, task.Progress);
+        Assert.IsFalse(task.CanCancel);
+        Assert.IsFalse(task.CanRetry);
+        task.SetState(DownloadTaskState.Pending, "等待");
+        var isPending = typeof(DownloadPageViewModel).GetMethod("IsPendingTask",
+            BindingFlags.Static | BindingFlags.NonPublic)!;
+        Assert.IsFalse((bool)isPending.Invoke(null, [task])!);
+        task.SetState(DownloadTaskState.Cancelled, "已暂停");
+        Assert.AreEqual("已暂停", task.DisplayStatusText);
+        var page = new TaskStatusPageViewModel();
+        page.SetCurrentTask(task);
+        Assert.AreEqual("暂停下载", page.SelectedTaskCancelText);
+    }
+
+    [TestMethod]
     public void TaskStatus_ShouldExposeFullTargetAndInstalledPaths()
     {
         var targetPath = Path.Combine("D:\\Applications", "Stardew Valley", "versions", "Target Base");
@@ -72,6 +102,28 @@ public sealed class DownloadProgressAndNexusCacheTests
         Assert.AreEqual(99, DownloadProgressCalculator.ToDisplayPercent(99.6, 996, 1000));
         Assert.AreEqual(99, DownloadProgressCalculator.ToDisplayPercent(100, 999, 1000));
         Assert.AreEqual(100, DownloadProgressCalculator.ToDisplayPercent(100, 1000, 1000));
+    }
+
+    [TestMethod]
+    public void MobileSmapiDownload_ReportsBytesWithoutClaimingInstallationComplete()
+    {
+        var method = typeof(ModpackInstallService).GetMethod("DescribeMobileSmapiDownload",
+            BindingFlags.Static | BindingFlags.NonPublic)!;
+        ModpackInstallProgress Describe(DownloadProgressSnapshot snapshot) =>
+            (ModpackInstallProgress)method.Invoke(null, new object[] { "4.5.2", snapshot })!;
+
+        var unknown = Describe(new DownloadProgressSnapshot(0, 1048576, 0, 0));
+        Assert.AreEqual(-1, unknown.SubProgress);
+        Assert.AreEqual(8, unknown.Percent);
+        StringAssert.Contains(unknown.SubProgressText, "MiB");
+
+        var half = Describe(new DownloadProgressSnapshot(50, 1048576, 2097152, 524288));
+        Assert.AreEqual(50, half.SubProgress);
+        StringAssert.Contains(half.SubProgressText, "MiB/s");
+
+        var completed = Describe(new DownloadProgressSnapshot(100, 2097152, 2097152, 0, IsComplete: true));
+        Assert.AreEqual(99, completed.SubProgress);
+        Assert.AreEqual(8, completed.Percent);
     }
 
     [TestMethod]

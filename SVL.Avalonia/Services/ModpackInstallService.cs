@@ -196,6 +196,10 @@ public sealed class ModpackInstallService
         }
         instanceName = instanceName.Trim();
 
+        if (OperatingSystem.IsAndroid() && (string.IsNullOrWhiteSpace(targetGamePath) ||
+            PlatformInstalledGames.Current?.SupportsPcGame(targetGamePath) != true || updateExisting))
+            return ModpackInstallResult.Failed("手机版整合包仅支持在已安装的 Steam PC Base 下创建新实例，暂不覆盖已有实例。");
+
         var gamePath = ResolveTargetGamePath(targetGamePath);
         if (string.IsNullOrWhiteSpace(gamePath))
         {
@@ -651,7 +655,7 @@ public sealed class ModpackInstallService
         }
         catch (OperationCanceledException)
         {
-            if (!updateExisting)
+            if (!updateExisting && !OperatingSystem.IsAndroid())
             {
                 CleanupVersionDirectory(gamePath, instanceName);
             }
@@ -660,7 +664,7 @@ public sealed class ModpackInstallService
         }
         catch (Exception ex)
         {
-            if (!updateExisting)
+            if (!updateExisting && !OperatingSystem.IsAndroid())
             {
                 CleanupVersionDirectory(gamePath, instanceName);
             }
@@ -712,6 +716,10 @@ public sealed class ModpackInstallService
         }
         instanceName = instanceName.Trim();
 
+        if (OperatingSystem.IsAndroid() && (string.IsNullOrWhiteSpace(targetGamePath) ||
+            PlatformInstalledGames.Current?.SupportsPcGame(targetGamePath) != true || updateExisting))
+            return ModpackInstallResult.Failed("手机版整合包仅支持在已安装的 Steam PC Base 下创建新实例，暂不覆盖已有实例。");
+
         var gamePath = ResolveTargetGamePath(targetGamePath);
         if (string.IsNullOrWhiteSpace(gamePath))
         {
@@ -756,6 +764,19 @@ public sealed class ModpackInstallService
             manifest.Files ??= [];
 
             onProgress?.Invoke(new ModpackInstallProgress { Percent = 5, StepText = $"manifest 解析完成: {manifest.Files.Count} 个文件" });
+
+            // Android 的共享 Base 不支持桌面游戏根目录覆盖。
+            if (OperatingSystem.IsAndroid())
+            {
+                var overrideName = string.IsNullOrWhiteSpace(manifest.Overrides) ? "overrides" : manifest.Overrides;
+                if (overrideName.Contains('/') || overrideName.Contains('\\') || overrideName is "." or "..")
+                    return ModpackInstallResult.Failed("不支持的 Android 整合包覆盖目录。");
+                var mobileOverrides = FindDirectoryByNameIgnoreCase(packageRoot, overrideName);
+                if (mobileOverrides is not null && Directory.Exists(mobileOverrides) &&
+                    Directory.EnumerateFileSystemEntries(mobileOverrides).Any(p =>
+                        !Directory.Exists(p) || Path.GetFileName(p) != "Mods"))
+                    return ModpackInstallResult.Failed("手机版整合包仅支持 overrides/Mods，不允许覆盖游戏或 SMAPI 运行文件。");
+            }
 
             // ===== 阶段 2: 安装 SMAPI =====
             onProgress?.Invoke(new ModpackInstallProgress { Percent = 8, StepText = "安装 SMAPI" });
@@ -960,6 +981,9 @@ public sealed class ModpackInstallService
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var relative = Path.GetRelativePath(overridesDir, entry);
+                    if (OperatingSystem.IsAndroid() && relative != "Mods" &&
+                        !relative.StartsWith("Mods" + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                        throw new InvalidDataException("手机版整合包不允许覆盖 SMAPI 运行文件。");
                     var target = Path.Combine(runtimePath, relative);
                     if (Directory.Exists(entry))
                     {
@@ -1024,7 +1048,7 @@ public sealed class ModpackInstallService
         }
         catch (OperationCanceledException)
         {
-            if (!updateExisting)
+            if (!updateExisting && !OperatingSystem.IsAndroid())
             {
                 CleanupVersionDirectory(gamePath, instanceName);
             }
@@ -1033,7 +1057,7 @@ public sealed class ModpackInstallService
         }
         catch (Exception ex)
         {
-            if (!updateExisting)
+            if (!updateExisting && !OperatingSystem.IsAndroid())
             {
                 CleanupVersionDirectory(gamePath, instanceName);
             }
@@ -2443,6 +2467,7 @@ public sealed class ModpackInstallService
                 }
             }
             catch { }
+            RemoveEmptyModStagingRoot(modsPath);
         }
     }
 
@@ -2596,7 +2621,10 @@ public sealed class ModpackInstallService
         CancellationToken ct,
         bool allowCurrentInstance = false)
     {
-        var resolveLock = GetSmapiResolveLock(gamePath, preferredVersion);
+        // Android 所有兼容版本请求最终使用同一个固定官方包路径。
+        var resolveLock = GetSmapiResolveLock(gamePath, OperatingSystem.IsAndroid()
+            ? "android-pc-" + SVL.Core.Platform.Services.PcSmapiInstance.Version
+            : preferredVersion);
         await resolveLock.WaitAsync(ct);
         try
         {
@@ -2633,7 +2661,7 @@ public sealed class ModpackInstallService
             ? null
             : progress => onProgress(new CollectionInstallProgress
             {
-                Percent = progress.Percent,
+                Percent = OperatingSystem.IsAndroid() ? Math.Max(12, progress.Percent) : progress.Percent,
                 StepText = progress.StepText,
                 SubProgress = progress.SubProgress,
                 SubProgressText = progress.SubProgressText
@@ -2778,6 +2806,23 @@ public sealed class ModpackInstallService
         return SmapiResolveLocks.GetOrAdd(key, static _ => new SemaphoreSlim(1, 1));
     }
 
+    internal static ModpackInstallProgress DescribeMobileSmapiDownload(string version, DownloadProgressSnapshot snapshot)
+    {
+        var downloaded = Math.Max(0, snapshot.DownloadedBytes);
+        var total = Math.Max(0, snapshot.TotalBytes);
+        var summary = $"{downloaded / 1048576d:F2} MiB";
+        if (total > 0) summary += $" / {total / 1048576d:F2} MiB";
+        if (double.IsFinite(snapshot.BytesPerSecond) && snapshot.BytesPerSecond > 0)
+            summary += $" · {snapshot.BytesPerSecond / 1048576d:F2} MiB/s";
+        return new ModpackInstallProgress
+        {
+            Percent = 8,
+            StepText = $"下载 Android 已适配的 SMAPI {version} 官方安装包",
+            SubProgress = total > 0 ? Math.Min(99, DownloadProgressCalculator.ToDisplayPercent(snapshot)) : -1,
+            SubProgressText = summary
+        };
+    }
+
     private async Task<string?> ResolveSmapiZipCoreAsync(
         string? preferredVersion,
         string instanceName,
@@ -2786,6 +2831,53 @@ public sealed class ModpackInstallService
         CancellationToken ct,
         bool allowCurrentInstance = false)
     {
+        if (OperatingSystem.IsAndroid())
+        {
+            var supported = SVL.Core.Platform.Services.PcSmapiInstance.Version;
+            if (!string.IsNullOrWhiteSpace(preferredVersion) &&
+                !IsCompatibleSmapiVersion(preferredVersion, supported))
+            {
+                onProgress?.Invoke(new ModpackInstallProgress { StepText = "该整合包要求的 SMAPI 版本尚未适配 Android。" });
+                return null;
+            }
+            var mobileCache = Path.Combine(Path.GetTempPath(), "SVL", "android-pc-smapi");
+            Directory.CreateDirectory(mobileCache);
+            // 禁止用桌面已安装运行时重新打包冒充官方安装包；平台安装时复验载荷哈希。
+            var path = Path.Combine(mobileCache, $"SMAPI-{supported}.zip");
+            ct.ThrowIfCancellationRequested();
+            if (SVL.Core.Platform.Services.PcSmapiInstance.IsOfficialArchive(path))
+            {
+                onProgress?.Invoke(new ModpackInstallProgress
+                {
+                    Percent = 8, StepText = "已校验官方 SMAPI 安装包缓存", SubProgress = 100,
+                    SubProgressText = "无需重复下载"
+                });
+                return path;
+            }
+            foreach (var suffix in new[] { "-installer-double-zipped.zip", "-installer.zip" })
+            {
+                ct.ThrowIfCancellationRequested();
+                var url = $"https://github.com/Pathoschild/SMAPI/releases/download/{supported}/SMAPI-{supported}{suffix}";
+                try
+                {
+                    onProgress?.Invoke(DescribeMobileSmapiDownload(supported, default));
+                    await _httpDownloadService.DownloadAsync(url, path,
+                        snapshot => onProgress?.Invoke(DescribeMobileSmapiDownload(supported, snapshot)), ct,
+                        cacheValidator: SVL.Core.Platform.Services.PcSmapiInstance.IsOfficialArchive);
+                    ct.ThrowIfCancellationRequested();
+                    onProgress?.Invoke(new ModpackInstallProgress
+                    {
+                        Percent = 8, StepText = "正在校验官方 SMAPI 安装包", SubProgress = 99
+                    });
+                    if (SVL.Core.Platform.Services.PcSmapiInstance.IsOfficialArchive(path)) return path;
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception) { /* alternate official asset name */ }
+                if (File.Exists(path)) File.Delete(path);
+            }
+            return null;
+        }
+
         var tempDir = Path.Combine(Path.GetTempPath(), "SVL", "smapi");
         Directory.CreateDirectory(tempDir);
 
@@ -7387,11 +7479,12 @@ public sealed class ModpackInstallService
     }
 
     /// <summary>保存实例记录到 InstanceRegistryStore。</summary>
-    private static void SaveInstanceRecord(string instanceName, string runtimePath)
+    private void SaveInstanceRecord(string instanceName, string runtimePath)
     {
         try
         {
-            var store = new InstanceRegistryStore();
+            var store = new InstanceRegistryStore(OperatingSystem.IsAndroid()
+                ? Path.GetDirectoryName(_settingsStore.GetSettingsPath()) : null);
             // 实例名只在同一个路径下唯一；不同 Base 允许拥有同名整合包。
             // 必须在注册表内部原子 Upsert，避免并行安装的读-改-写互相覆盖。
             store.UpsertManualInstance(instanceName, runtimePath);
@@ -7605,7 +7698,20 @@ public sealed class ModpackInstallService
                 // 暂存清理失败不影响已经完成的替换；启动/刷新时的临时目录清理
                 // 会再次处理遗留目录。
             }
+            RemoveEmptyModStagingRoot(modsPath);
         }
+    }
+
+    // 不递归删除：并发事务或回滚留下的备份必须保留。
+    internal static void RemoveEmptyModStagingRoot(string modsPath)
+    {
+        try
+        {
+            var root = Path.Combine(modsPath, "_staging");
+            if (Directory.Exists(root) && (File.GetAttributes(root) & FileAttributes.ReparsePoint) == 0)
+                Directory.Delete(root, recursive: false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 }
 

@@ -197,6 +197,10 @@ public sealed class CollectionInstallService
         }
         instanceName = instanceName.Trim();
 
+        if (OperatingSystem.IsAndroid() && (string.IsNullOrWhiteSpace(gameBasePath) ||
+            PlatformInstalledGames.Current?.SupportsPcGame(gameBasePath) != true || updateExisting))
+            return CollectionInstallResult.Failed("手机版 Collection 仅支持在已安装的 Steam PC Base 下创建新实例，暂不覆盖已有实例。");
+
         var gamePath = !string.IsNullOrWhiteSpace(gameBasePath)
             ? InstanceRuntimePathResolver.ResolveBasePath(gameBasePath)
             : ResolveGamePath();
@@ -305,7 +309,7 @@ public sealed class CollectionInstallService
         catch (OperationCanceledException)
         {
             // 更新已有实例时，取消只应保留原目录；仅清理本次新建的半成品。
-            if (!updateExisting)
+            if (!updateExisting && !OperatingSystem.IsAndroid())
             {
                 CleanupVersionDirectory(gamePath, instanceName);
             }
@@ -386,6 +390,10 @@ public sealed class CollectionInstallService
         }
         instanceName = instanceName.Trim();
 
+        if (OperatingSystem.IsAndroid() && (string.IsNullOrWhiteSpace(gameBasePath) ||
+            PlatformInstalledGames.Current?.SupportsPcGame(gameBasePath) != true || updateExisting))
+            return CollectionInstallResult.Failed("手机版 Collection 仅支持在已安装的 Steam PC Base 下创建新实例，暂不覆盖已有实例。");
+
         var gamePath = !string.IsNullOrWhiteSpace(gameBasePath)
             ? InstanceRuntimePathResolver.ResolveBasePath(gameBasePath)
             : ResolveGamePath();
@@ -418,7 +426,7 @@ public sealed class CollectionInstallService
         }
         catch (OperationCanceledException)
         {
-            if (!updateExisting)
+            if (!updateExisting && !OperatingSystem.IsAndroid())
             {
                 CleanupVersionDirectory(gamePath, instanceName);
             }
@@ -1848,25 +1856,13 @@ public sealed class CollectionInstallService
         }
     }
 
-    private static void SaveInstanceRecord(string instanceName, string runtimePath)
+    private void SaveInstanceRecord(string instanceName, string runtimePath)
     {
         try
         {
-            var store = new InstanceRegistryStore();
-            var records = store.LoadManualInstances();
-            // 实例名只在同一个路径下唯一；不同 Base 允许拥有同名 Collection。
-            var existingIndex = records.FindIndex(r =>
-                string.Equals(r.Path, runtimePath, StringComparison.OrdinalIgnoreCase));
-            var record = new ManualInstanceRecord { Name = instanceName, Path = runtimePath };
-            if (existingIndex >= 0)
-            {
-                records[existingIndex] = record;
-            }
-            else
-            {
-                records.Add(record);
-            }
-            store.SaveManualInstances(records);
+            var store = new InstanceRegistryStore(OperatingSystem.IsAndroid()
+                ? Path.GetDirectoryName(_settingsStore.GetSettingsPath()) : null);
+            store.UpsertManualInstance(instanceName, runtimePath);
         }
         catch { }
     }

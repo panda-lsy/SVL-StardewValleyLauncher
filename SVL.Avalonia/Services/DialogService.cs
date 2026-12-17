@@ -482,22 +482,22 @@ public sealed class DialogService
                     await bridge.ShowMessageAsync(title, detection.ErrorMessage ?? "无法识别整合包类型。");
                     return null;
                 }
-                if (OperatingSystem.IsAndroid())
-                {
-                    await bridge.ShowMessageAsync(title,
-                        "已识别整合包。Android 的 SMAPI 运行宿主和整合包安装尚未完成，暂时无法安装；所选文件不会被修改。");
-                    return null;
-                }
                 var options = (pathEntries ?? [])
                     .Where(x => !string.IsNullOrWhiteSpace(x.GamePath))
+                    .Where(x => !OperatingSystem.IsAndroid() ||
+                        PlatformInstalledGames.Current?.SupportsPcGame(x.GamePath) == true)
                     .Select(x => (x.DisplayName, TargetPath: x.GamePath)).ToArray();
                 if (options.Length == 0)
                 {
-                    await bridge.ShowMessageAsync(title, "请先导入并选择一个游戏版本。");
+                    await bridge.ShowMessageAsync(title, OperatingSystem.IsAndroid()
+                        ? "请先安装 Steam PC Base。原生 Android 游戏暂不支持整合包安装。"
+                        : "请先导入并选择一个游戏版本。");
                     return null;
                 }
                 var target = await bridge.ShowModInstallTargetDialogAsync(options, "选择安装路径",
-                    preferredPath, "选择整合包的目标游戏路径。Android SMAPI 运行宿主仍在开发。");
+                    preferredPath, OperatingSystem.IsAndroid()
+                        ? "为整合包新建 Steam PC SMAPI 4.5.2 实例。Mod 兼容性为实验性，不保证可运行。"
+                        : "选择整合包的目标游戏路径。");
                 if (target.Action != ModInstallTargetDialogAction.Confirm ||
                     string.IsNullOrWhiteSpace(target.SelectedPath)) return null;
                 var name = await bridge.ShowInputAsync(title, "输入版本实例名称",

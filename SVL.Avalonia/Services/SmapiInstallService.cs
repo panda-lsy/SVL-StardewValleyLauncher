@@ -21,6 +21,8 @@ public sealed class SmapiInstallService : ISmapiInstallService
         Func<string, string, CancellationToken, Task>? zipExtractor = null,
         bool updateExisting = false)
     {
+        if (OperatingSystem.IsAndroid())
+            return InstallMobileAsync(zipFilePath, gameBasePath, instanceName, updateExisting, cancellationToken);
         // 默认注入 SharpCompress 解压器，支持 Deflate64 压缩
         var effectiveExtractor = zipExtractor ?? ZipExtractor.ExtractToDirectoryAsync;
         return _inner.InstallFromZipAsync(
@@ -31,6 +33,22 @@ public sealed class SmapiInstallService : ISmapiInstallService
             logger,
             effectiveExtractor,
             updateExisting);
+    }
+    private static async Task<SmapiInstallResult> InstallMobileAsync(
+        string zip, string gameBasePath, string instanceName, bool updateExisting, CancellationToken ct)
+    {
+        try
+        {
+            if (updateExisting)
+                return SmapiInstallResult.Failed("手机版暂不覆盖已有实例，请新建独立实例。");
+            var platform = PlatformInstalledGames.Current;
+            if (platform is null || !platform.SupportsPcGame(gameBasePath))
+                return SmapiInstallResult.Failed("手机版整合包仅支持已安装的 Steam PC Base。");
+            var path = await platform.InstallNamedPcSmapiAsync(gameBasePath, zip, instanceName, ct);
+            return SmapiInstallResult.Success(path, path);
+        }
+        catch (OperationCanceledException) { return SmapiInstallResult.Cancelled("已取消安装"); }
+        catch (Exception ex) { return SmapiInstallResult.Failed(ex.GetBaseException().Message); }
     }
 }
 

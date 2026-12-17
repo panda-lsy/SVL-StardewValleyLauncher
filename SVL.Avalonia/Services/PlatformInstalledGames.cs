@@ -10,6 +10,8 @@ public interface IPlatformInstalledGames
     bool SupportsPcGame(string path) => false;
     Task<string> InstallPcSmapiAsync(string path, string zipPath) =>
         throw new NotSupportedException("当前平台不支持 Steam 轻量实例。");
+    Task<string> InstallNamedPcSmapiAsync(string path, string zipPath, string instanceName, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("当前平台不支持整合包轻量实例。");
     void LaunchPcGame(string path, bool smapi, bool debug) =>
         throw new NotSupportedException("当前平台没有电脑版运行宿主。");
     /// <summary>已安装游戏对应的启动器私有暂存目录；不可用时不得回退到其他实例。</summary>
