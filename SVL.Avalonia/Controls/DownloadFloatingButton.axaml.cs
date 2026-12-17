@@ -3,6 +3,8 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
+using Avalonia.VisualTree;
+using SVL.Avalonia.Services;
 using System;
 using System.Windows.Input;
 
@@ -70,6 +72,19 @@ public partial class DownloadFloatingButton : UserControl
         if (change.Property == PendingTaskCountProperty)
         {
             HasPendingTasks = PendingTaskCount > 0;
+            if (PendingTaskCount > 0 && this.IsAttachedToVisualTree() &&
+                change.OldValue is int oldCount && oldCount != PendingTaskCount &&
+                this.FindControl<Border>("CountBadge") is { } badge)
+            {
+                MotionHelper.AnimatePop(badge, 1.30d, 1.0d, 220);
+            }
+        }
+        else if (change.Property == IsVisibleProperty &&
+                 IsVisible &&
+                 change.OldValue is false &&
+                 this.IsAttachedToVisualTree())
+        {
+            MotionHelper.AnimatePop(this, 0.72d, 1.05d, 220);
         }
     }
 

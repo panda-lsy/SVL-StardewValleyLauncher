@@ -97,7 +97,7 @@
                                 Opacity="{Binding FavoriteIconOpacity}" />
           </Button>
 
-          <controls:ThemeIcon Grid.Column="3" IconName="arrow-right" Width="18" Height="18"
+          <controls:ThemeIcon Grid.Column="3" Classes="cardArrow" IconName="arrow-right" Width="18" Height="18"
                               Stretch="Uniform" VerticalAlignment="Center" Margin="8,0,12,0" />
         </Grid>
       </Border>
@@ -164,6 +164,8 @@
                   BorderThickness="2"
                   CornerRadius="6"
                   Padding="12,10"
+                  BoxShadow="0 1 4 0 #0D000000"
+                  Transitions="{DynamicResource CardMotionTransitions}"
                   Cursor="{DynamicResource Svl.Cursor.Hand}">
             <ContentPresenter Content="{TemplateBinding Content}"
                               ContentTemplate="{TemplateBinding ContentTemplate}"
@@ -181,6 +183,7 @@
     <Style Selector="ListBox.pathList ListBoxItem:selected /template/ Border#PathEntryBorder">
       <Setter Property="Background" Value="{DynamicResource CardHighlightBg}" />
       <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+      <Setter Property="BoxShadow" Value="0 3 10 0 #1A000000" />
     </Style>
 
     <!-- ContextMenu 的实际面板由 FluentTheme 创建为 MenuFlyoutPresenter。
@@ -233,17 +236,31 @@
       <Setter Property="BorderBrush" Value="{DynamicResource PanelBorderBrush}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="CornerRadius" Value="8" />
+      <Setter Property="BoxShadow" Value="0 2 6 0 #10000000" />
+      <Setter Property="Transitions" Value="{DynamicResource CardMotionTransitions}" />
     </Style>
 
     <Style Selector="Border.instanceCardFrame:pointerover">
       <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
       <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+      <Setter Property="BoxShadow" Value="0 5 14 0 #1A000000" />
     </Style>
 
     <Style Selector="Border.instanceCardFrame.selected">
       <Setter Property="Background" Value="{DynamicResource CardHighlightBg}" />
       <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
       <Setter Property="BorderThickness" Value="2" />
+      <Setter Property="BoxShadow" Value="0 4 14 0 #1F000000" />
+    </Style>
+
+    <Style Selector="Border.instanceCardFrame controls|ThemeIcon.cardArrow">
+      <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
+      <Setter Property="RenderTransform" Value="none" />
+      <Setter Property="Transitions" Value="{DynamicResource ButtonMotionTransitions}" />
+    </Style>
+
+    <Style Selector="Border.instanceCardFrame:pointerover controls|ThemeIcon.cardArrow">
+      <Setter Property="RenderTransform" Value="translateX(3px)" />
     </Style>
 
     <Style Selector="Button.instanceCardBody">

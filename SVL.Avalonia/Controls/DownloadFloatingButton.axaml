@@ -4,28 +4,38 @@
 						 x:Class="SVL.Avalonia.Controls.DownloadFloatingButton"
 						 x:Name="Root">
 	<Grid Width="60" Height="60">
-		<Button x:Name="FloatingBtn"
-						Width="56"
-						Height="56"
-						HorizontalAlignment="Center"
-						VerticalAlignment="Center"
-						Background="{DynamicResource AccentBrush}"
-						Foreground="{DynamicResource TextOnAccentBrush}"
-						BorderThickness="0"
-						CornerRadius="28"
-						Padding="0"
-						Command="{Binding OpenQueueCommand, ElementName=Root}"
-						CommandParameter="{Binding PendingTaskCount, ElementName=Root}">
-			<controls:ThemeIcon IconName="download-alt" Width="24" Height="24" Stretch="Uniform" />
-		</Button>
+		<Border Width="56"
+				Height="56"
+				CornerRadius="28"
+				HorizontalAlignment="Center"
+				VerticalAlignment="Center"
+				BoxShadow="0 6 16 0 #40000000">
+			<Button x:Name="FloatingBtn"
+					Width="56"
+					Height="56"
+					HorizontalAlignment="Center"
+					VerticalAlignment="Center"
+					Background="{DynamicResource AccentBrush}"
+					Foreground="{DynamicResource TextOnAccentBrush}"
+					BorderThickness="0"
+					CornerRadius="28"
+					Padding="0"
+					Transitions="{DynamicResource FloatingFabTransitions}"
+					Command="{Binding OpenQueueCommand, ElementName=Root}"
+					CommandParameter="{Binding PendingTaskCount, ElementName=Root}">
+				<controls:ThemeIcon IconName="download-alt" Width="24" Height="24" Stretch="Uniform" />
+			</Button>
+		</Border>
 
-		<Border Width="20"
+		<Border x:Name="CountBadge"
+					Width="20"
 					Height="20"
 					Background="{DynamicResource NotificationErrorBackground}"
 					CornerRadius="10"
 					HorizontalAlignment="Right"
 					VerticalAlignment="Top"
 					Margin="0,0,0,0"
+					Transitions="{DynamicResource BadgePopTransitions}"
 					IsVisible="{Binding HasPendingTasks, ElementName=Root}">
 			<TextBlock Text="{Binding PendingTaskCount, ElementName=Root}"
 						 FontSize="11"

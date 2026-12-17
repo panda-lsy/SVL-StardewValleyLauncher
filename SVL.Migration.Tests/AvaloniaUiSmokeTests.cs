@@ -279,6 +279,14 @@ public sealed class AvaloniaUiSmokeTests
                         0,
                         ((Transitions)resources["ModRowTransitions"]!).Count,
                         "关闭动画后 Mod 行不应继续保留过渡动画");
+                    Assert.AreEqual(
+                        0,
+                        ((Transitions)resources["ButtonMotionTransitions"]!).Count,
+                        "关闭动画后按钮微动效不应继续保留过渡动画");
+                    Assert.AreEqual(
+                        0,
+                        ((Transitions)resources["IndicatorSlideTransitions"]!).Count,
+                        "关闭动画后导航滑动指示器不应继续保留过渡动画");
 
                     ThemeService.SetAnimationsEnabled(true);
 
@@ -290,6 +298,12 @@ public sealed class AvaloniaUiSmokeTests
                         2,
                         ((Transitions)resources["ModRowTransitions"]!).Count,
                         "重新开启动画后应恢复 Mod 行的背景和边框过渡");
+                    Assert.IsTrue(
+                        ((Transitions)resources["ButtonMotionTransitions"]!).Count > 0,
+                        "重新开启动画后应恢复按钮微动效过渡");
+                    Assert.IsTrue(
+                        ((Transitions)resources["IndicatorSlideTransitions"]!).Count > 0,
+                        "重新开启动画后应恢复导航滑动指示器过渡");
                 }
                 finally
                 {

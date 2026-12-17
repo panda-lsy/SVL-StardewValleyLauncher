@@ -13,6 +13,12 @@
     <Style Selector="UserControl">
       <Setter Property="Background" Value="Transparent" />
     </Style>
+    <Style Selector="Border.navIndicator">
+      <Setter Property="Transitions" Value="{DynamicResource IndicatorSlideTransitions}" />
+    </Style>
+    <Style Selector="Border.navIndicator.instant">
+      <Setter Property="Transitions" Value="{DynamicResource NoTransitions}" />
+    </Style>
   </UserControl.Styles>
 
   <UserControl.DataTemplates>
@@ -73,49 +79,77 @@
                   Stroke="White" StrokeThickness="2" StrokeLineCap="Round"
                   HorizontalAlignment="Center" VerticalAlignment="Center" />
           </Button>
-          <Image Source="avares://SVL.Avalonia/Assets/Icons/Junimo.png" Width="22" Height="22" VerticalAlignment="Center" IsVisible="{Binding ShowBrandIdentity}" />
+          <Image x:Name="BrandJunimo" Source="avares://SVL.Avalonia/Assets/Icons/Junimo.png" Width="22" Height="22"
+                 VerticalAlignment="Center" IsVisible="{Binding ShowBrandIdentity}"
+                 PointerPressed="BrandJunimo_PointerPressed" Cursor="Hand" />
           <TextBlock Text="{Binding LauncherAppNameText}" Classes="brand" Foreground="White" IsVisible="{Binding ShowBrandIdentity}" />
           <TextBlock Text="{Binding ResourceDetailsHeaderTitle}" Classes="brand" Foreground="White" VerticalAlignment="Center" IsVisible="{Binding ShowResourceDetailHeaderTitle}" />
         </StackPanel>
 
-        <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8">
-          <Button Classes="nav" Classes.selected="{Binding IsLaunchPage}" Command="{Binding NavigateToLaunchCommand}">
-            <TextBlock Text="{Binding NavLaunchText}" VerticalAlignment="Center" />
-          </Button>
-          <Button Classes="nav" Classes.selected="{Binding IsDownloadPage}" Command="{Binding NavigateToDownloadCommand}">
-            <TextBlock Text="{Binding NavDownloadText}" VerticalAlignment="Center" />
-          </Button>
-          <Button Classes="nav" Classes.selected="{Binding IsTasksPage}" Command="{Binding NavigateToTasksCommand}">
-            <Grid>
-              <TextBlock Text="{Binding NavTasksText}" VerticalAlignment="Center" />
-              <Ellipse Width="7"
-                       Height="7"
-                       Fill="#FFEF5350"
-                       Stroke="White"
-                       StrokeThickness="0.8"
-                       HorizontalAlignment="Right"
-                       VerticalAlignment="Top"
-                       Margin="0,-2,-2,0"
-                       IsVisible="{Binding ShowTaskNavNotification}" />
-              <Ellipse Width="7"
-                       Height="7"
-                       Fill="#FFE0B85A"
-                       Stroke="#FFF8F2DE"
-                       StrokeThickness="0.8"
-                       HorizontalAlignment="Right"
-                       VerticalAlignment="Top"
-                       Margin="0,-2,-2,0"
-                       IsVisible="{Binding ShowTaskNavSoftHint}" />
-            </Grid>
-          </Button>
-          <Button Classes="nav" IsVisible="{Binding HasKeymapPage}" Classes.selected="{Binding IsKeymapPage}"
-                  Command="{Binding NavigateToKeymapCommand}">
-            <TextBlock Text="键位" VerticalAlignment="Center" />
-          </Button>
-          <Button Classes="nav" Classes.selected="{Binding IsSettingsPage}" Command="{Binding NavigateToSettingsCommand}">
-            <TextBlock Text="{Binding NavSettingsText}" VerticalAlignment="Center" />
-          </Button>
-        </StackPanel>
+        <Grid x:Name="NavHostGrid" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center">
+          <Border x:Name="NavActivePill"
+                  Classes="navIndicator"
+                  IsHitTestVisible="False"
+                  HorizontalAlignment="Left"
+                  VerticalAlignment="Center"
+                  Height="32"
+                  Width="0"
+                  CornerRadius="8"
+                  Background="#2EFFFFFF"
+                  Opacity="0" />
+          <Border x:Name="NavActiveIndicator"
+                  Classes="navIndicator"
+                  IsHitTestVisible="False"
+                  HorizontalAlignment="Left"
+                  VerticalAlignment="Bottom"
+                  Height="3"
+                  Width="0"
+                  CornerRadius="2"
+                  Background="White"
+                  Margin="0,0,0,2"
+                  Opacity="0"
+                  BoxShadow="0 0 8 0 #99FFFFFF" />
+          <StackPanel x:Name="NavButtonsPanel" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="8">
+            <Button x:Name="NavLaunchBtn" Classes="nav" Classes.selected="{Binding IsLaunchPage}" Command="{Binding NavigateToLaunchCommand}">
+              <TextBlock Text="{Binding NavLaunchText}" VerticalAlignment="Center" />
+            </Button>
+            <Button x:Name="NavDownloadBtn" Classes="nav" Classes.selected="{Binding IsDownloadPage}" Command="{Binding NavigateToDownloadCommand}">
+              <TextBlock Text="{Binding NavDownloadText}" VerticalAlignment="Center" />
+            </Button>
+            <Button x:Name="NavTasksBtn" Classes="nav" Classes.selected="{Binding IsTasksPage}" Command="{Binding NavigateToTasksCommand}">
+              <Grid>
+                <TextBlock Text="{Binding NavTasksText}" VerticalAlignment="Center" />
+                <Ellipse Width="7"
+                         Height="7"
+                         Fill="#FFEF5350"
+                         Stroke="White"
+                         StrokeThickness="0.8"
+                         HorizontalAlignment="Right"
+                         VerticalAlignment="Top"
+                         Margin="0,-2,-2,0"
+                         IsVisible="{Binding ShowTaskNavNotification}" />
+                <Ellipse x:Name="TaskNavSoftHintDot"
+                         Classes="navPulseDot"
+                         Width="7"
+                         Height="7"
+                         Fill="#FFE0B85A"
+                         Stroke="#FFF8F2DE"
+                         StrokeThickness="0.8"
+                         HorizontalAlignment="Right"
+                         VerticalAlignment="Top"
+                         Margin="0,-2,-2,0"
+                         IsVisible="{Binding ShowTaskNavSoftHint}" />
+              </Grid>
+            </Button>
+            <Button x:Name="NavKeymapBtn" Classes="nav" IsVisible="{Binding HasKeymapPage}" Classes.selected="{Binding IsKeymapPage}"
+                    Command="{Binding NavigateToKeymapCommand}">
+              <TextBlock Text="键位" VerticalAlignment="Center" />
+            </Button>
+            <Button x:Name="NavSettingsBtn" Classes="nav" Classes.selected="{Binding IsSettingsPage}" Command="{Binding NavigateToSettingsCommand}">
+              <TextBlock Text="{Binding NavSettingsText}" VerticalAlignment="Center" />
+            </Button>
+          </StackPanel>
+        </Grid>
 
         <Grid Grid.Column="2" Width="120" Height="48" RowDefinitions="48" ColumnDefinitions="40,40,40"
               HorizontalAlignment="Right" VerticalAlignment="Center" IsVisible="{Binding ShowWindowControlButtons}">

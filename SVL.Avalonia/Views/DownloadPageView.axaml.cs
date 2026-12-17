@@ -1,14 +1,20 @@
+using System.ComponentModel;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Platform;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
+using SVL.Avalonia.Services;
+using SVL.Avalonia.ViewModels;
 
 namespace SVL.Avalonia.Views;
 
 public partial class DownloadPageView : UserControl
 {
+    private DownloadPageViewModel? _boundVm;
+
     public DownloadPageView()
     {
         InitializeComponent();
@@ -17,6 +23,11 @@ public partial class DownloadPageView : UserControl
             SizeChanged += (_, _) => ApplyMobileSizing();
             ApplyMobileSizing();
         }
+
+        DataContextChanged += (_, _) =>
+        {
+            if (this.IsAttachedToVisualTree()) BindCategoryMotion();
+        };
     }
 
     private IInputPane? _mobileInputPane;
@@ -25,6 +36,7 @@ public partial class DownloadPageView : UserControl
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
+        BindCategoryMotion();
         if (OperatingSystem.IsAndroid() && TopLevel.GetTopLevel(this)?.InputPane is { } pane)
         {
             _mobileInputPane = pane;
@@ -34,11 +46,42 @@ public partial class DownloadPageView : UserControl
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        UnbindCategoryMotion();
         if (_mobileInputPane is { } pane) pane.StateChanged -= OnMobileInputPaneStateChanged;
         _mobileInputPane = null;
         _focusedSteamInput = null;
         DownloadBodyScroll.Margin = default;
         base.OnDetachedFromVisualTree(e);
+    }
+
+    private void BindCategoryMotion()
+    {
+        var vm = DataContext as DownloadPageViewModel;
+        if (ReferenceEquals(vm, _boundVm)) return;
+        UnbindCategoryMotion();
+        _boundVm = vm;
+        if (_boundVm is not null)
+            _boundVm.PropertyChanged += OnDownloadVmPropertyChanged;
+    }
+
+    private void UnbindCategoryMotion()
+    {
+        if (_boundVm is not null)
+            _boundVm.PropertyChanged -= OnDownloadVmPropertyChanged;
+        _boundVm = null;
+        MotionHelper.Reset(DownloadBodyScroll);
+    }
+
+    private void OnDownloadVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(DownloadPageViewModel.SelectedCategory))
+            return;
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (this.IsAttachedToVisualTree() && DownloadBodyScroll.IsVisible)
+                MotionHelper.AnimateEnter(DownloadBodyScroll, offsetX: 0d, offsetY: 8d, startOpacity: 0.45d, durationMs: 180);
+        }, DispatcherPriority.Loaded);
     }
 
     private void OnSteamMobileInputFocused(object? sender, GotFocusEventArgs e)

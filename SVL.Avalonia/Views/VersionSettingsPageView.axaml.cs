@@ -1,13 +1,21 @@
+using System.ComponentModel;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
+using Avalonia.VisualTree;
+using SVL.Avalonia.Services;
 using SVL.Avalonia.ViewModels;
 
 namespace SVL.Avalonia.Views;
 
 public partial class VersionSettingsPageView : UserControl
 {
+    private VersionSettingsPageViewModel? _boundVm;
+    private string? _lastSection;
+
     public VersionSettingsPageView()
     {
         InitializeComponent();
@@ -16,6 +24,49 @@ public partial class VersionSettingsPageView : UserControl
             SizeChanged += (_, _) => ApplyMobileSizing();
             ApplyMobileSizing();
         }
+
+        AttachedToVisualTree += (_, _) => BindVm();
+        DetachedFromVisualTree += (_, _) => UnbindVm();
+        DataContextChanged += (_, _) =>
+        {
+            if (this.IsAttachedToVisualTree()) BindVm();
+        };
+    }
+
+    private void BindVm()
+    {
+        var vm = DataContext as VersionSettingsPageViewModel;
+        if (ReferenceEquals(vm, _boundVm)) return;
+        UnbindVm();
+        _boundVm = vm;
+        if (_boundVm is not null)
+        {
+            _lastSection = _boundVm.SelectedSection;
+            _boundVm.PropertyChanged += OnVmPropertyChanged;
+        }
+    }
+
+    private void UnbindVm()
+    {
+        if (_boundVm is not null)
+            _boundVm.PropertyChanged -= OnVmPropertyChanged;
+        _boundVm = null;
+        MotionHelper.Reset(VersionBody);
+    }
+
+    private void OnVmPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (_boundVm is null || e.PropertyName != nameof(VersionSettingsPageViewModel.SelectedSection))
+            return;
+        if (string.Equals(_lastSection, _boundVm.SelectedSection, StringComparison.Ordinal))
+            return;
+
+        _lastSection = _boundVm.SelectedSection;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (this.IsAttachedToVisualTree() && VersionBody.IsVisible)
+                MotionHelper.AnimateEnter(VersionBody, offsetX: 0d, offsetY: 8d, startOpacity: 1.0d, durationMs: 160);
+        }, DispatcherPriority.Loaded);
     }
 
     private void ApplyMobileSizing()

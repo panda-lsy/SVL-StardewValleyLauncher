@@ -12,7 +12,18 @@
     <Border Grid.Column="0" Classes="panel mobileScrollableSidebar">
       <Grid RowDefinitions="Auto,*,Auto">
         <StackPanel x:Name="InstanceSummary" Grid.Row="0" Margin="20,20,20,10" Spacing="8">
-          <Border x:Name="InstanceIconBox" Width="110" Height="110" CornerRadius="10" Background="{DynamicResource CardBrush}" HorizontalAlignment="Center">
+          <Border x:Name="InstanceIconBox"
+                  Width="110"
+                  Height="110"
+                  CornerRadius="16"
+                  Background="{DynamicResource CardBrush}"
+                  BorderBrush="{DynamicResource CardHighlightBorder}"
+                  BorderThickness="1.5"
+                  BoxShadow="0 4 14 0 #1A000000"
+                  Transitions="{DynamicResource CardMotionTransitions}"
+                  PointerPressed="InstanceIconBox_PointerPressed"
+                  Cursor="Hand"
+                  HorizontalAlignment="Center">
             <Image x:Name="InstanceIcon" Source="{Binding InstanceIconSource, Converter={StaticResource AssetImageConverter}}"
                    angif:ImageBehavior.AnimatedSource="{Binding InstanceIconSource, Converter={StaticResource AssetImageConverter}, ConverterParameter=animate}"
                    Width="78"
@@ -23,7 +34,9 @@
           </Border>
           <TextBlock x:Name="InstanceNameText" Text="{Binding InstanceName}" Classes="sectionValue" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" />
           <TextBlock x:Name="InstanceVersionText" Text="{Binding GameVersion}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Opacity="0.82" />
-          <TextBlock x:Name="InstanceStatusText" Text="{Binding VersionStatus}" Classes="pill" HorizontalAlignment="Center" />
+          <Border x:Name="InstanceStatusPill" Classes="statusPill">
+            <TextBlock x:Name="InstanceStatusText" Text="{Binding VersionStatus}" FontSize="12" FontWeight="SemiBold" HorizontalAlignment="Center" />
+          </Border>
         </StackPanel>
 
         <Border Grid.Row="1" />
@@ -40,7 +53,7 @@
     <Border Grid.Column="1" Classes="panel" Margin="12,0,0,0">
       <ScrollViewer x:Name="LaunchDetailsScroll" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
         <StackPanel x:Name="LaunchContentStack" Spacing="12">
-          <StackPanel Spacing="2">
+          <StackPanel x:Name="HeroHeader" Spacing="2">
             <TextBlock Text="{Binding WelcomeTitle}" Classes="heroTitle" />
             <TextBlock Text="{Binding BrandText}" Opacity="0.8" />
           </StackPanel>

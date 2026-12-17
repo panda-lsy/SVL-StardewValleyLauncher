@@ -433,7 +433,21 @@ internal sealed class AndroidDialogBridge : IPlatformDialogBridge
             background.SetCornerRadius(Dp(activity, 20));
             background.SetStroke(Dp(activity, 1), new Color(theme.Border));
             window.SetBackgroundDrawable(background);
-            if (window.DecorView is { } decor) ApplyTheme(decor, theme);
+            window.SetDimAmount(0.45f);
+            if (window.DecorView is { } decor)
+            {
+                ApplyTheme(decor, theme);
+                if (theme.Animations)
+                {
+                    decor.Alpha = 0f;
+                    decor.ScaleX = 0.92f;
+                    decor.ScaleY = 0.92f;
+                    decor.Animate()?.Alpha(1f)?.ScaleX(1f)?.ScaleY(1f)
+                        ?.SetDuration(220)
+                        ?.SetInterpolator(new global::Android.Views.Animations.DecelerateInterpolator())
+                        ?.Start();
+                }
+            }
         }
         foreach (var which in new[] { (int)DialogButtonType.Positive, (int)DialogButtonType.Negative, (int)DialogButtonType.Neutral })
         {

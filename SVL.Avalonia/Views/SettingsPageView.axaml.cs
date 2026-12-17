@@ -96,10 +96,16 @@ public partial class SettingsPageView : UserControl
             _sections.Add(index, section);
             SettingsSections.Children.Add(section);
         }
+        var previousSection = _visibleSection;
         foreach (var pair in _sections) pair.Value.IsVisible = pair.Key == index;
-        if (OperatingSystem.IsAndroid() && _visibleSection != index)
+        if (OperatingSystem.IsAndroid() && previousSection != index)
             SettingsContentScroll.Offset = default;
         _visibleSection = index;
+        if (previousSection >= 0 && previousSection != index && section is not null &&
+            IsVisible && this.IsAttachedToVisualTree())
+        {
+            MotionHelper.AnimateEnter(section, offsetX: 0d, offsetY: 8d, startOpacity: 1.0d, durationMs: 160);
+        }
         if (index == 1 && section is StackPanel downloadPanel)
         {
             if (_deferDownloadCards && _nextDownloadCard <= 5)

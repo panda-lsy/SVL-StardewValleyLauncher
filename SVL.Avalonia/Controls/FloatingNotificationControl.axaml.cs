@@ -19,6 +19,7 @@ namespace SVL.Avalonia.Controls;
 public partial class FloatingNotificationControl : UserControl
 {
     private NotificationItem? _item;
+    private bool _shown;
 
     public FloatingNotificationControl()
     {
@@ -41,6 +42,7 @@ public partial class FloatingNotificationControl : UserControl
 
         if (_item is { } newItem)
         {
+            _shown = false;
             ApplyStyle(newItem.Type);
             newItem.PropertyChanged += OnItemPropertyChanged;
         }
@@ -68,16 +70,8 @@ public partial class FloatingNotificationControl : UserControl
 
     private void OnLoaded(object? sender, System.EventArgs e)
     {
-        // 入场：初始状态已在 XAML 设为 Y=-150。Loaded 后切到目标态触发 Transition。
-        // 用 Post 确保控件完成布局后再触发动画。
-        Dispatcher.UIThread.Post(() =>
-        {
-            Card.Opacity = 1;
-            if (Card.RenderTransform is TranslateTransform t)
-            {
-                t.Y = 0;
-            }
-        });
+        _shown = true;
+        MotionHelper.AnimateEnter(Card, offsetX: 0d, offsetY: -24d, startOpacity: 0d, durationMs: 240);
     }
 
     private void OnAttachedToVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
@@ -88,6 +82,7 @@ public partial class FloatingNotificationControl : UserControl
     private void OnDetachedFromVisualTree(object? sender, VisualTreeAttachmentEventArgs e)
     {
         ThemeService.ThemeChanged -= OnThemeChanged;
+        MotionHelper.Reset(Card);
     }
 
     private void OnThemeChanged()
@@ -115,15 +110,17 @@ public partial class FloatingNotificationControl : UserControl
 
     private void TriggerHide()
     {
-        // 退场：仅 Opacity 过渡到 0（Y 轴无 Transition，瞬移会突兀故保留原位淡出）。完成后由服务端从集合移除。
-        Card.Opacity = 0;
+        MotionHelper.AnimateFadeSlideOut(Card, offsetY: -16d, endScale: 0.96d, durationMs: 190);
     }
 
     /// <summary>按通知类型设置卡片背景色与状态 PNG 图标。</summary>
     private void ApplyStyle(NotificationType type)
     {
-        // 卡片初始透明度为 0，入场动画在 OnLoaded 触发到 1。
-        Card.Opacity = 0;
+        // 仅在首次展示前重置透明度，避免运行期主题切换把已显示的卡片隐藏。
+        if (!_shown)
+        {
+            Card.Opacity = 0;
+        }
 
         switch (type)
         {

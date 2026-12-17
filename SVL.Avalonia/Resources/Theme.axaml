@@ -145,6 +145,10 @@
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
 
+  <Style Selector="Button:pressed /template/ ContentPresenter">
+    <Setter Property="RenderTransform" Value="none" />
+  </Style>
+
   <Style Selector="Button.nav">
     <Setter Property="Height" Value="48" />
     <Setter Property="MinHeight" Value="48" />
@@ -152,17 +156,23 @@
     <Setter Property="Foreground" Value="{DynamicResource NavTextBrush}" />
     <Setter Property="BorderThickness" Value="0" />
     <Setter Property="Padding" Value="12,0" />
-    <Setter Property="CornerRadius" Value="4" />
+    <Setter Property="CornerRadius" Value="8" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
+    <Setter Property="RenderTransform" Value="none" />
     <Setter Property="Transitions" Value="{DynamicResource NavButtonTransitions}" />
   </Style>
 
   <Style Selector="Button.nav:pointerover">
-    <Setter Property="Background" Value="{DynamicResource CategorySelectedBg}" />
+    <Setter Property="Background" Value="#20FFFFFF" />
+  </Style>
+
+  <Style Selector="Button.nav:pressed:enabled">
+    <Setter Property="RenderTransform" Value="scale(0.93)" />
   </Style>
 
   <Style Selector="Button.nav.selected">
-    <Setter Property="Background" Value="{DynamicResource CategorySelectedBg}" />
+    <Setter Property="Background" Value="#18FFFFFF" />
     <Setter Property="FontWeight" Value="SemiBold" />
   </Style>
 
@@ -173,10 +183,17 @@
     <Setter Property="MinWidth" Value="40" />
     <Setter Property="MinHeight" Value="48" />
     <Setter Property="CornerRadius" Value="8" />
+    <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
+    <Setter Property="RenderTransform" Value="none" />
   </Style>
 
   <Style Selector="Button.nav.back:pointerover">
-    <Setter Property="Background" Value="{DynamicResource CategorySelectedBg}" />
+    <Setter Property="Background" Value="#20FFFFFF" />
+    <Setter Property="RenderTransform" Value="translateX(-2px)" />
+  </Style>
+
+  <Style Selector="Button.nav.back:pressed:enabled">
+    <Setter Property="RenderTransform" Value="scale(0.93)" />
   </Style>
 
   <Style Selector="Button.nav.back:focus">
@@ -212,6 +229,9 @@
     <Setter Property="Padding" Value="12,8" />
     <Setter Property="HorizontalContentAlignment" Value="Left" />
     <Setter Property="MinHeight" Value="34" />
+    <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
+    <Setter Property="RenderTransform" Value="none" />
+    <Setter Property="Transitions" Value="{DynamicResource ButtonMotionTransitions}" />
   </Style>
 
   <Style Selector="Button.navButton TextBlock">
@@ -220,6 +240,10 @@
 
   <Style Selector="Button.navButton:pointerover">
     <Setter Property="Background" Value="{DynamicResource CategorySelectedBg}" />
+  </Style>
+
+  <Style Selector="Button.navButton:pressed:enabled">
+    <Setter Property="RenderTransform" Value="scale(0.975)" />
   </Style>
 
   <Style Selector="Button.navButton.selected">
@@ -238,6 +262,9 @@
     <Setter Property="MinHeight" Value="34" />
     <Setter Property="Padding" Value="12,6" />
     <Setter Property="HorizontalContentAlignment" Value="Left" />
+    <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
+    <Setter Property="RenderTransform" Value="none" />
+    <Setter Property="Transitions" Value="{DynamicResource ButtonMotionTransitions}" />
   </Style>
 
   <Style Selector="Button.settingsNav:pointerover">
@@ -247,6 +274,7 @@
 
   <Style Selector="Button.settingsNav:pressed">
     <Setter Property="Background" Value="{DynamicResource CategorySelectedBg}" />
+    <Setter Property="RenderTransform" Value="scale(0.975)" />
   </Style>
 
   <Style Selector="Button.settingsNav.selected">
@@ -272,7 +300,12 @@
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
     <Setter Property="Foreground" Value="White" />
+    <Setter Property="RenderTransform" Value="none" />
     <Setter Property="Transitions" Value="{DynamicResource WinCtrlTransitions}" />
+  </Style>
+
+  <Style Selector="Button.winCtrl:pressed:enabled">
+    <Setter Property="RenderTransform" Value="none" />
   </Style>
 
   <Style Selector="Button.winCtrl:pointerover">
@@ -300,6 +333,7 @@
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="10" />
     <Setter Property="Padding" Value="14" />
+    <Setter Property="BoxShadow" Value="0 2 10 0 #12000000" />
   </Style>
 
   <Style Selector="TextBlock.sectionTitle">
@@ -331,10 +365,39 @@
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="CornerRadius" Value="8" />
     <Setter Property="Padding" Value="12" />
+    <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
+    <Setter Property="RenderTransform" Value="none" />
+    <Setter Property="BoxShadow" Value="0 2 8 0 #12000000" />
+    <Setter Property="Transitions" Value="{DynamicResource CardMotionTransitions}" />
   </Style>
 
   <Style Selector="Border.hintCard:pointerover">
     <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+    <Setter Property="BoxShadow" Value="0 6 16 0 #20000000" />
+    <Setter Property="RenderTransform" Value="translateY(-1px)" />
+  </Style>
+
+  <Style Selector="Border.statusPill">
+    <Setter Property="CornerRadius" Value="999" />
+    <Setter Property="Background" Value="{DynamicResource PillBg}" />
+    <Setter Property="Padding" Value="12,4" />
+    <Setter Property="HorizontalAlignment" Value="Center" />
+  </Style>
+
+  <Style Selector="Ellipse.navPulseDot.active">
+    <Style.Animations>
+      <Animation Duration="0:0:1.8" IterationCount="Infinite">
+        <KeyFrame Cue="0%">
+          <Setter Property="Opacity" Value="1" />
+        </KeyFrame>
+        <KeyFrame Cue="50%">
+          <Setter Property="Opacity" Value="0.42" />
+        </KeyFrame>
+        <KeyFrame Cue="100%">
+          <Setter Property="Opacity" Value="1" />
+        </KeyFrame>
+      </Animation>
+    </Style.Animations>
   </Style>
 
   <Style Selector="TextBlock.hintTitle">
@@ -349,10 +412,17 @@
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
+    <Setter Property="RenderTransform" Value="none" />
+    <Setter Property="Transitions" Value="{DynamicResource ButtonMotionTransitions}" />
   </Style>
 
   <Style Selector="Button:pointerover:enabled">
     <Setter Property="Background" Value="{DynamicResource PanelBackgroundBrush}" />
+  </Style>
+
+  <Style Selector="Button:pressed:enabled">
+    <Setter Property="RenderTransform" Value="scale(0.965)" />
   </Style>
 
   <Style Selector="Button:disabled">
@@ -367,11 +437,17 @@
     <Setter Property="BorderThickness" Value="1" />
     <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
     <Setter Property="HorizontalContentAlignment" Value="Left" />
+    <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
+    <Setter Property="RenderTransform" Value="none" />
     <Setter Property="Transitions" Value="{DynamicResource FlatTaskTransitions}" />
   </Style>
 
   <Style Selector="Button.flatTask:pointerover">
-    <Setter Property="Opacity" Value="0.9" />
+    <Setter Property="Opacity" Value="0.92" />
+  </Style>
+
+  <Style Selector="Button.flatTask:pressed:enabled">
+    <Setter Property="RenderTransform" Value="scale(0.98)" />
   </Style>
 
   <Style Selector="Button.flatTask.activeTask">
@@ -404,6 +480,9 @@
     <Setter Property="HorizontalContentAlignment" Value="Stretch" />
     <Setter Property="VerticalContentAlignment" Value="Stretch" />
     <Setter Property="MinHeight" Value="52" />
+    <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
+    <Setter Property="RenderTransform" Value="none" />
+    <Setter Property="Transitions" Value="{DynamicResource ButtonMotionTransitions}" />
   </Style>
 
   <Style Selector="Button.downloadCategory:pointerover">
@@ -414,6 +493,7 @@
   <Style Selector="Button.downloadCategory:pressed">
     <Setter Property="Background" Value="{DynamicResource ColorBrushGray4}" />
     <Setter Property="BorderBrush" Value="{DynamicResource ColorBrushGray4}" />
+    <Setter Property="RenderTransform" Value="scale(0.975)" />
   </Style>
 
   <!-- 下载页左栏使用窄型主题滚动条，避免系统滚动条在浅/深色模式下
@@ -445,13 +525,23 @@
     <Setter Property="Foreground" Value="White" />
     <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
     <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="10" />
     <Setter Property="FontWeight" Value="SemiBold" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
+    <Setter Property="RenderTransform" Value="none" />
+    <Setter Property="Transitions" Value="{DynamicResource ButtonMotionTransitions}" />
   </Style>
 
-  <Style Selector="Button.launchPrimary:pointerover">
+  <Style Selector="Button.launchPrimary:pointerover:enabled">
     <Setter Property="Background" Value="{DynamicResource ColorBrush2}" />
+    <Setter Property="RenderTransform" Value="translateY(-1px) scale(1.012)" />
+  </Style>
+
+  <Style Selector="Button.launchPrimary:pressed:enabled">
+    <Setter Property="RenderTransform" Value="scale(0.955)" />
+    <Setter Property="Opacity" Value="0.92" />
   </Style>
 
   <Style Selector="Button.launchSecondary">
@@ -459,12 +549,22 @@
     <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
     <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
     <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="CornerRadius" Value="9" />
     <Setter Property="FontWeight" Value="Medium" />
     <Setter Property="HorizontalContentAlignment" Value="Center" />
     <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="RenderTransformOrigin" Value="0.5,0.5" />
+    <Setter Property="RenderTransform" Value="none" />
+    <Setter Property="Transitions" Value="{DynamicResource ButtonMotionTransitions}" />
   </Style>
 
-  <Style Selector="Button.launchSecondary:pointerover">
+  <Style Selector="Button.launchSecondary:pointerover:enabled">
     <Setter Property="Background" Value="{DynamicResource PanelBackgroundBrush}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+    <Setter Property="RenderTransform" Value="translateY(-1px)" />
+  </Style>
+
+  <Style Selector="Button.launchSecondary:pressed:enabled">
+    <Setter Property="RenderTransform" Value="scale(0.968)" />
   </Style>
 </Styles>

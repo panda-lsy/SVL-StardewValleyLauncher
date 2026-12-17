@@ -22,9 +22,27 @@
     <Style Selector="Button.nav"><Setter Property="Height" Value="40" /><Setter Property="MinHeight" Value="40" /><Setter Property="Padding" Value="8,0" /></Style>
     <Style Selector="Button.nav.back"><Setter Property="Height" Value="40" /><Setter Property="MinHeight" Value="40" /></Style>
     <Style Selector="Button.nav TextBlock"><Setter Property="FontSize" Value="14" /></Style>
-    <!-- Touch feedback uses only opacity, never changes layout/size during a gesture. -->
-    <Style Selector="Button:pressed:enabled"><Setter Property="Opacity" Value="0.78" /></Style>
-    <Style Selector="Button.nav:pressed:enabled"><Setter Property="Opacity" Value="0.78" /></Style>
-    <Style Selector="Button.flatTask:pressed:enabled"><Setter Property="Opacity" Value="0.78" /></Style>
+    <!-- Touch feedback uses opacity + scale transform, never changes layout/size during a gesture. -->
+    <Style Selector="Button:pressed:enabled">
+      <Setter Property="Opacity" Value="0.86" />
+      <Setter Property="RenderTransform" Value="scale(0.96)" />
+    </Style>
+    <Style Selector="Button.nav:pressed:enabled">
+      <Setter Property="Opacity" Value="0.84" />
+      <Setter Property="RenderTransform" Value="scale(0.93)" />
+    </Style>
+    <Style Selector="Button.flatTask:pressed:enabled">
+      <Setter Property="Opacity" Value="0.86" />
+      <Setter Property="RenderTransform" Value="scale(0.98)" />
+    </Style>
+    <Style Selector="Border.hintCard:pointerover">
+      <Setter Property="RenderTransform" Value="none" />
+    </Style>
+    <Style Selector="Button.launchPrimary:pointerover:enabled">
+      <Setter Property="RenderTransform" Value="none" />
+    </Style>
+    <Style Selector="Button.launchSecondary:pointerover:enabled">
+      <Setter Property="RenderTransform" Value="none" />
+    </Style>
   </Application.Styles>
 </Application>

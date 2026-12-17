@@ -6,17 +6,12 @@
              IsHitTestVisible="True">
   <!-- 通知卡片：背景色/图标由 code-behind 按 NotificationType 设置 -->
   <Border x:Name="Card"
-          CornerRadius="8"
+          CornerRadius="12"
           Padding="20,16"
           Margin="20,20,20,0"
           HorizontalAlignment="Center"
-          BoxShadow="0 8 16 0 #40000000"
-          Transitions="{DynamicResource NotificationTransitions}">
-    <Border.RenderTransform>
-      <TranslateTransform Y="-150" />
-    </Border.RenderTransform>
-    <!-- Avalonia Transitions 仅支持控件自身的 StyledProperty，无法作用于 RenderTransform.Y，
-         故 Y 轴位移在 code-behind 瞬间设置，仅 Opacity 做过渡。退场时只淡出不位移，避免突兀。 -->
+          BoxShadow="0 10 24 0 #44000000">
+    <!-- 入场与退场（Opacity + Y 位移 + 轻微缩放）由 code-behind 通过 MotionHelper 统一驱动，受 ThemeService.AnimationsEnabled 控制。 -->
     <Grid ColumnDefinitions="Auto,*,Auto">
       <!-- 图标背景 -->
       <Border x:Name="IconBackground"

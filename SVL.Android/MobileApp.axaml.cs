@@ -64,36 +64,55 @@ public sealed partial class MobileApp : global::Avalonia.Application
         base.OnFrameworkInitializationCompleted();
     }
 
-    private static Border CreateSplash(string message)
+    private static (Border Root, TextBlock Stage) CreateSplash(string message)
     {
         var stage = new TextBlock { Text = message, FontSize = 16, TextWrapping = TextWrapping.Wrap,
             HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Center };
+        Control? junimo = null;
+        try
+        {
+            using var iconStream = global::Avalonia.Platform.AssetLoader.Open(
+                new Uri("avares://SVL.Avalonia/Assets/Icons/Junimo.png"));
+            junimo = new Image
+            {
+                Source = new global::Avalonia.Media.Imaging.Bitmap(iconStream),
+                Width = 44,
+                Height = 44,
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Center
+            };
+        }
+        catch
+        {
+        }
+
+        var stack = new StackPanel { Spacing = 10 };
+        if (junimo is not null) stack.Children.Add(junimo);
+        stack.Children.Add(new TextBlock { Text = "S V L  /  LAUNCHER", FontSize = 13, HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Center });
+        stack.Children.Add(new TextBlock { Text = "Stardew Valley Launcher", FontSize = 24, HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Center });
+        var progress = new ProgressBar { IsIndeterminate = ThemeService.AnimationsEnabled, Maximum = 2, Value = 1, Height = 6, CornerRadius = new CornerRadius(3) };
+        stack.Children.Add(progress);
+        stack.Children.Add(stage);
+
         var card = new Border
         {
             CornerRadius = new CornerRadius(20), Padding = new Thickness(26), MaxWidth = 480,
             Margin = new Thickness(24), BorderThickness = new Thickness(1),
+            BoxShadow = global::Avalonia.Media.BoxShadows.Parse("0 8 24 0 #20000000"),
             VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Center,
             HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Stretch,
-            Child = new StackPanel { Spacing = 12, Children =
-            {
-                new TextBlock { Text = "S V L  /  LAUNCHER", FontSize = 14, HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Center },
-                new TextBlock { Text = "Stardew Valley Launcher", FontSize = 24, HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Center },
-                new ProgressBar { IsIndeterminate = ThemeService.AnimationsEnabled, Maximum = 2, Value = 1, Height = 8 },
-                stage
-            }}
+            Child = stack
         };
         IBrush Brush(string key) => Current?.Resources.TryGetResource(key, null, out var value) == true && value is IBrush brush
             ? brush : Brushes.Transparent;
         card.Background = Brush("PanelBackgroundBrush");
         card.BorderBrush = Brush("PanelBorderBrush");
-        if (card.Child is StackPanel stack)
-        {
-            foreach (var label in stack.Children.OfType<TextBlock>())
-                label.Foreground = Brush("TextPrimaryBrush");
-            ((TextBlock)stack.Children[0]).Foreground = Brush("AccentBrush");
-            ((ProgressBar)stack.Children[2]).Foreground = Brush("AccentBrush");
-        }
-        return new Border { Background = Brush("WindowTransparencyFallbackBrush"), Child = card };
+        foreach (var label in stack.Children.OfType<TextBlock>())
+            label.Foreground = Brush("TextPrimaryBrush");
+        if (stack.Children.OfType<TextBlock>().FirstOrDefault() is { } eyebrow)
+            eyebrow.Foreground = Brush("AccentBrush");
+        progress.Foreground = Brush("AccentBrush");
+        return (new Border { Background = Brush("WindowTransparencyFallbackBrush"), Child = card }, stage);
     }
 
     private static async void ShowMainView(ISingleViewApplicationLifetime lifetime)
@@ -103,7 +122,8 @@ public sealed partial class MobileApp : global::Avalonia.Application
             var context = global::Android.App.Application.Context;
             var files = context.FilesDir?.AbsolutePath ?? throw new IOException("Android 应用数据目录不存在。");
             var storage = Path.Combine(files, "settings");
-            lifetime.MainView = CreateSplash("正在读取本地配置");
+            var splash = CreateSplash("正在读取本地配置");
+            lifetime.MainView = splash.Root;
             var (settingsStore, initialSettings) = await Task.Run(() =>
             {
                 var store = new AppUserSettingsStore(storage);
@@ -111,7 +131,7 @@ public sealed partial class MobileApp : global::Avalonia.Application
             });
             ThemeService.RestoreFromSettings(initialSettings);
             ThemeService.SetAnimationsEnabled(initialSettings.EnableAnimations);
-            lifetime.MainView = CreateSplash("正在准备启动器及本地实例");
+            splash.Stage.Text = "正在准备启动器及本地实例";
             // 让加载页先得到一次渲染机会；UI 对象仍在 UI 线程创建。
             await global::Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => { },
                 global::Avalonia.Threading.DispatcherPriority.Background);
@@ -146,6 +166,12 @@ public sealed partial class MobileApp : global::Avalonia.Application
                     notifications.IsEnabled = vm.SettingsPage.ShowNotifications;
             };
             lifetime.MainView = shell;
+            if (ThemeService.AnimationsEnabled)
+            {
+                global::Avalonia.Threading.Dispatcher.UIThread.Post(
+                    () => MotionHelper.AnimatePop(shell, 0.985d, 1.0d, 220),
+                    global::Avalonia.Threading.DispatcherPriority.Loaded);
+            }
             _mainVm = vm;
             global::Android.Util.Log.Info("SVL.Android.MainShell", "启动器界面就绪");
             while (PendingNxm.TryDequeue(out var link)) _ = DispatchNxmAsync(vm, link);

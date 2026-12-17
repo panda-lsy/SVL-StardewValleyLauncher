@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Animation;
 using Avalonia.Animation.Easings;
 using Avalonia.Controls;
+using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform;
 using Avalonia.Styling;
@@ -56,7 +57,12 @@ public static class ThemeService
         "ModRowTransitions",
         "RowMetaTransitions",
         "RowHoverTransitions",
-        "NotificationTransitions"
+        "NotificationTransitions",
+        "ButtonMotionTransitions",
+        "CardMotionTransitions",
+        "IndicatorSlideTransitions",
+        "FloatingFabTransitions",
+        "BadgePopTransitions"
     ];
 
     public static ThemeStyleType CurrentStyle => _currentStyle;
@@ -250,9 +256,40 @@ public static class ThemeService
     {
         return key switch
         {
-            "NavButtonTransitions" => CreateOpacityTransitions(140),
+            "NavButtonTransitions" => new Transitions
+            {
+                new DoubleTransition
+                {
+                    Property = Visual.OpacityProperty,
+                    Duration = TimeSpan.FromMilliseconds(140)
+                },
+                new BrushTransition
+                {
+                    Property = Border.BackgroundProperty,
+                    Duration = TimeSpan.FromMilliseconds(160)
+                },
+                new TransformOperationsTransition
+                {
+                    Property = Visual.RenderTransformProperty,
+                    Duration = TimeSpan.FromMilliseconds(140),
+                    Easing = new CubicEaseOut()
+                }
+            },
             "WinCtrlTransitions" => CreateOpacityTransitions(120),
-            "FlatTaskTransitions" => CreateOpacityTransitions(160),
+            "FlatTaskTransitions" => new Transitions
+            {
+                new DoubleTransition
+                {
+                    Property = Visual.OpacityProperty,
+                    Duration = TimeSpan.FromMilliseconds(140)
+                },
+                new TransformOperationsTransition
+                {
+                    Property = Visual.RenderTransformProperty,
+                    Duration = TimeSpan.FromMilliseconds(140),
+                    Easing = new CubicEaseOut()
+                }
+            },
             "ModRowTransitions" => new Transitions
             {
                 new BrushTransition
@@ -273,8 +310,100 @@ public static class ThemeService
                 new DoubleTransition
                 {
                     Property = Visual.OpacityProperty,
-                    Duration = TimeSpan.FromMilliseconds(300),
-                    Easing = new QuadraticEaseIn()
+                    Duration = TimeSpan.FromMilliseconds(220),
+                    Easing = new QuadraticEaseOut()
+                }
+            },
+            "ButtonMotionTransitions" => new Transitions
+            {
+                new TransformOperationsTransition
+                {
+                    Property = Visual.RenderTransformProperty,
+                    Duration = TimeSpan.FromMilliseconds(130),
+                    Easing = new CubicEaseOut()
+                },
+                new BrushTransition
+                {
+                    Property = Border.BackgroundProperty,
+                    Duration = TimeSpan.FromMilliseconds(140)
+                },
+                new BrushTransition
+                {
+                    Property = Border.BorderBrushProperty,
+                    Duration = TimeSpan.FromMilliseconds(140)
+                },
+                new DoubleTransition
+                {
+                    Property = Visual.OpacityProperty,
+                    Duration = TimeSpan.FromMilliseconds(120)
+                }
+            },
+            "CardMotionTransitions" => new Transitions
+            {
+                new TransformOperationsTransition
+                {
+                    Property = Visual.RenderTransformProperty,
+                    Duration = TimeSpan.FromMilliseconds(180),
+                    Easing = new CubicEaseOut()
+                },
+                new BrushTransition
+                {
+                    Property = Border.BackgroundProperty,
+                    Duration = TimeSpan.FromMilliseconds(160)
+                },
+                new BrushTransition
+                {
+                    Property = Border.BorderBrushProperty,
+                    Duration = TimeSpan.FromMilliseconds(160)
+                },
+                new BoxShadowsTransition
+                {
+                    Property = Border.BoxShadowProperty,
+                    Duration = TimeSpan.FromMilliseconds(180),
+                    Easing = new CubicEaseOut()
+                }
+            },
+            "IndicatorSlideTransitions" => new Transitions
+            {
+                new TransformOperationsTransition
+                {
+                    Property = Visual.RenderTransformProperty,
+                    Duration = TimeSpan.FromMilliseconds(230),
+                    Easing = new CubicEaseOut()
+                },
+                new DoubleTransition
+                {
+                    Property = Layoutable.WidthProperty,
+                    Duration = TimeSpan.FromMilliseconds(230),
+                    Easing = new CubicEaseOut()
+                },
+                new DoubleTransition
+                {
+                    Property = Visual.OpacityProperty,
+                    Duration = TimeSpan.FromMilliseconds(150)
+                }
+            },
+            "FloatingFabTransitions" => new Transitions
+            {
+                new TransformOperationsTransition
+                {
+                    Property = Visual.RenderTransformProperty,
+                    Duration = TimeSpan.FromMilliseconds(180),
+                    Easing = new CubicEaseOut()
+                },
+                new DoubleTransition
+                {
+                    Property = Visual.OpacityProperty,
+                    Duration = TimeSpan.FromMilliseconds(150)
+                }
+            },
+            "BadgePopTransitions" => new Transitions
+            {
+                new TransformOperationsTransition
+                {
+                    Property = Visual.RenderTransformProperty,
+                    Duration = TimeSpan.FromMilliseconds(200),
+                    Easing = new CubicEaseOut()
                 }
             },
             _ => new Transitions()
