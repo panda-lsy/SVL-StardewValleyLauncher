@@ -273,6 +273,11 @@
             fsIl.Emit(OpCodes.Call, fromStream1);
             fsIl.Emit(OpCodes.Ret);
 
+            // SMAPI 4.3.2.1 OggStreamSoundEffect derives from SoundEffect (not
+            // SoundEffectInstance) and reads/writes SoundEffectInstance._isXAct directly.
+            soundEffectInstance.Fields.Single(f =>
+                f.Name == "_isXAct" && f.FieldType.MetadataType == MetadataType.Boolean).IsPublic = true;
+
             // 3. SoundEffectInstance.LoopCount
             var loopCountField = new FieldDefinition("_svlLoopCount", FieldAttributes.Private, module.TypeSystem.UInt32);
             soundEffectInstance.Fields.Add(loopCountField);
