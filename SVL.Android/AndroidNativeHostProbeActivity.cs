@@ -132,6 +132,51 @@ public sealed class AndroidNativeHostProbeActivity : AndroidGameActivity
 
     private static void SyntheticHookPostfix(ref int __result) => __result += 100;
 
+#if SVL_A7_HARMONY_V243
+    private static bool SyntheticPrefix(ref int __result)
+    {
+        __result = 999;
+        return false;
+    }
+
+    private static IEnumerable<HarmonyLib.CodeInstruction> SyntheticTranspiler(
+        IEnumerable<HarmonyLib.CodeInstruction> instructions,
+        System.Reflection.Emit.ILGenerator il)
+    {
+        _ = il.DeclareLocal(typeof(int));
+        foreach (var inst in instructions)
+        {
+            if (inst.opcode == System.Reflection.Emit.OpCodes.Ldc_I4_1)
+                yield return new HarmonyLib.CodeInstruction(System.Reflection.Emit.OpCodes.Ldc_I4_5);
+            else
+                yield return inst;
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.NoInlining |
+        System.Runtime.CompilerServices.MethodImplOptions.NoOptimization)]
+    private static int SyntheticThrowTarget() => throw new InvalidOperationException("synthetic-boom");
+
+    private static Exception? SyntheticFinalizer(Exception? __exception) => null;
+
+    private sealed class SyntheticBox
+    {
+        private readonly int _offset = 10;
+
+        [System.Runtime.CompilerServices.MethodImpl(
+            System.Runtime.CompilerServices.MethodImplOptions.NoInlining |
+            System.Runtime.CompilerServices.MethodImplOptions.NoOptimization)]
+        public int Add(int v) => _offset + v;
+    }
+
+    private static void SyntheticInstancePostfix(SyntheticBox __instance, ref int __result)
+    {
+        if (__instance is null) throw new InvalidOperationException("null __instance");
+        __result += 200;
+    }
+#endif
+
     private const int ProtRead = 1;
     private const int ProtWrite = 2;
     private const int ProtExec = 4;
@@ -160,8 +205,17 @@ public sealed class AndroidNativeHostProbeActivity : AndroidGameActivity
         try
         {
             ProbeDynamicMethod();
+#if SVL_A7_HARMONY_V243
+            const System.Reflection.BindingFlags staticFlags =
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var probeMethod = typeof(AndroidNativeHostProbeActivity).GetMethod(nameof(SyntheticHookTarget), staticFlags)!;
+            SvlAndroidMonoModSystem.EnsureInstalled(probeMethod, Record);
+            RunSyntheticHarmonyV243Suite(id);
+            Record("A7 v243 synthetic Harmony full suite verified");
+#else
             RunSyntheticHarmonyProbeCore(id);
             Record("A7 synthetic Harmony baseline + hook + unpatch verified");
+#endif
         }
         catch (Exception ex)
         {
@@ -420,6 +474,90 @@ public sealed class AndroidNativeHostProbeActivity : AndroidGameActivity
         }
         if (SyntheticHookTarget(6) != 7) throw new InvalidOperationException("Unpatch mismatch.");
     }
+
+#if SVL_A7_HARMONY_V243
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private void RunSyntheticHarmonyV243Suite(string id)
+    {
+        const System.Reflection.BindingFlags staticFlags =
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+        var target = typeof(AndroidNativeHostProbeActivity).GetMethod(nameof(SyntheticHookTarget), staticFlags)!;
+        var postfix = typeof(AndroidNativeHostProbeActivity).GetMethod(nameof(SyntheticHookPostfix), staticFlags)!;
+        var prefix = typeof(AndroidNativeHostProbeActivity).GetMethod(nameof(SyntheticPrefix), staticFlags)!;
+        var transpiler = typeof(AndroidNativeHostProbeActivity).GetMethod(nameof(SyntheticTranspiler), staticFlags)!;
+        var throwTarget = typeof(AndroidNativeHostProbeActivity).GetMethod(nameof(SyntheticThrowTarget), staticFlags)!;
+        var finalizer = typeof(AndroidNativeHostProbeActivity).GetMethod(nameof(SyntheticFinalizer), staticFlags)!;
+        var instTarget = typeof(SyntheticBox).GetMethod(nameof(SyntheticBox.Add))!;
+        var instPostfix = typeof(AndroidNativeHostProbeActivity).GetMethod(nameof(SyntheticInstancePostfix), staticFlags)!;
+
+        if (SyntheticHookTarget(6) != 7) throw new InvalidOperationException("Baseline mismatch.");
+        var harmony = new HarmonyLib.Harmony(id);
+
+        try
+        {
+            harmony.Patch(target, postfix: new HarmonyLib.HarmonyMethod(postfix));
+            if (SyntheticHookTarget(6) != 107) throw new InvalidOperationException("Postfix mismatch.");
+        }
+        finally { harmony.Unpatch(target, HarmonyLib.HarmonyPatchType.All, id); }
+        if (SyntheticHookTarget(6) != 7) throw new InvalidOperationException("Postfix unpatch mismatch.");
+        Record("A7 v243 Postfix 7->107->7 verified");
+
+        try
+        {
+            harmony.Patch(target, prefix: new HarmonyLib.HarmonyMethod(prefix));
+            if (SyntheticHookTarget(6) != 999) throw new InvalidOperationException("Prefix mismatch.");
+        }
+        finally { harmony.Unpatch(target, HarmonyLib.HarmonyPatchType.All, id); }
+        if (SyntheticHookTarget(6) != 7) throw new InvalidOperationException("Prefix unpatch mismatch.");
+        Record("A7 v243 Prefix 7->999->7 verified");
+
+        try
+        {
+            harmony.Patch(target, transpiler: new HarmonyLib.HarmonyMethod(transpiler));
+            if (SyntheticHookTarget(6) != 11) throw new InvalidOperationException("Transpiler mismatch.");
+        }
+        finally { harmony.Unpatch(target, HarmonyLib.HarmonyPatchType.All, id); }
+        if (SyntheticHookTarget(6) != 7) throw new InvalidOperationException("Transpiler unpatch mismatch.");
+        Record("A7 v243 Transpiler 7->11->7 verified");
+
+        try
+        {
+            harmony.Patch(throwTarget, finalizer: new HarmonyLib.HarmonyMethod(finalizer));
+            _ = SyntheticThrowTarget();
+        }
+        finally { harmony.Unpatch(throwTarget, HarmonyLib.HarmonyPatchType.All, id); }
+        var restoredThrow = false;
+        try { _ = SyntheticThrowTarget(); }
+        catch (InvalidOperationException) { restoredThrow = true; }
+        if (!restoredThrow) throw new InvalidOperationException("Finalizer unpatch mismatch.");
+        Record("A7 v243 Finalizer swallow->rethrow verified");
+
+        var box = new SyntheticBox();
+        if (box.Add(6) != 16) throw new InvalidOperationException("Instance baseline mismatch.");
+        try
+        {
+            harmony.Patch(instTarget, postfix: new HarmonyLib.HarmonyMethod(instPostfix));
+            if (box.Add(6) != 216) throw new InvalidOperationException("Instance postfix mismatch.");
+        }
+        finally { harmony.Unpatch(instTarget, HarmonyLib.HarmonyPatchType.All, id); }
+        if (box.Add(6) != 16) throw new InvalidOperationException("Instance unpatch mismatch.");
+        Record("A7 v243 Instance 16->216->16 verified");
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        for (var i = 0; i < 100; i++)
+        {
+            try
+            {
+                harmony.Patch(target, postfix: new HarmonyLib.HarmonyMethod(postfix));
+                if (SyntheticHookTarget(6) != 107) throw new InvalidOperationException($"Stress patch mismatch at {i}");
+            }
+            finally { harmony.Unpatch(target, HarmonyLib.HarmonyPatchType.All, id); }
+            if (SyntheticHookTarget(6) != 7) throw new InvalidOperationException($"Stress unpatch mismatch at {i}");
+        }
+        sw.Stop();
+        Record($"A7 v243 100x patch/unpatch stress verified in {sw.ElapsedMilliseconds}ms");
+    }
+#endif
 #endif
 
     private async Task ObserveAsync()
