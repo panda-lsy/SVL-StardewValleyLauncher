@@ -38,5 +38,40 @@
     <AndroidResource Include="..\SVL.Avalonia\Assets\Icons\icon.png" Link="Resources\drawable\icon.png" />
     <AvaloniaResource Include="..\SVL.Avalonia\Assets\Icons\icon.png" Link="Assets\icon.png" />
   </ItemGroup>
+  <!-- Reference metadata only, never a runtime assembly or Android platform replacement. -->
+  <Target Name="SvlEmbedNativeMetadataReference" BeforeTargets="AssignTargetPaths"
+          DependsOnTargets="ResolveTargetingPackAssets">
+    <ItemGroup>
+      <_SvlNativeRefPack Include="@(ResolvedTargetingPack)" Condition="'%(ResolvedTargetingPack.Identity)' == 'Microsoft.NETCore.App'" />
+      <EmbeddedResource Include="@(_SvlNativeRefPack->'%(PackageDirectory)/ref/net10.0/System.Runtime.dll')"
+                        LogicalName="SVL.Native.Metadata.System.Runtime.ref" />
+    </ItemGroup>
+  </Target>
+  <!-- Opt-in debug-only synthetic Harmony probe. Never included in ordinary builds. -->
+  <PropertyGroup Condition="'$(SvlEnableA7HarmonyProbe)' == 'true' And '$(Configuration)' == 'Debug'">
+    <DefineConstants>$(DefineConstants);SVL_A7_HARMONY_PROBE</DefineConstants>
+    <_SvlA7HarmonyPath>$(MSBuildProjectDirectory)/../artifacts/android-preview/a7-nuget-audit/candidates/0Harmony.dll</_SvlA7HarmonyPath>
+  </PropertyGroup>
+  <!-- Opt-in debug-only switch to test Mono without the interpreter during A7 runtime probes. -->
+  <PropertyGroup Condition="'$(SvlEnableA7HarmonyProbe)' == 'true' And '$(Configuration)' == 'Debug' And '$(SvlA7DisableInterpreter)' == 'true'">
+    <DefineConstants>$(DefineConstants);SVL_A7_DISABLE_INTERPRETER</DefineConstants>
+    <UseInterpreter>false</UseInterpreter>
+    <AndroidUseInterpreter>false</AndroidUseInterpreter>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(SvlEnableA7HarmonyProbe)' == 'true' And '$(Configuration)' == 'Debug'">
+    <Reference Include="0Harmony" HintPath="$(_SvlA7HarmonyPath)" Private="true" />
+  </ItemGroup>
+  <Target Name="SvlVerifyA7HarmonyProbe" BeforeTargets="ResolveAssemblyReferences"
+          Condition="'$(SvlEnableA7HarmonyProbe)' == 'true' Or '$(SvlA7DisableInterpreter)' == 'true'">
+    <Error Condition="'$(Configuration)' != 'Debug'" Text="A7 Harmony probe is Debug-only." />
+    <Error Condition="'$(SvlA7DisableInterpreter)' == 'true' And '$(SvlEnableA7HarmonyProbe)' != 'true'"
+           Text="SvlA7DisableInterpreter requires SvlEnableA7HarmonyProbe=true." />
+    <Error Condition="!Exists('$(_SvlA7HarmonyPath)')" Text="Verified A7 Harmony candidate missing." />
+    <GetFileHash Files="$(_SvlA7HarmonyPath)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_SvlA7HarmonyHash" />
+    </GetFileHash>
+    <Error Condition="'%(_SvlA7HarmonyHash.FileHash)' != '4B5F44764316C833A3B1D184BA6F1DF275C86A181CC595EC403A01049D1D6FB5'"
+           Text="A7 Harmony candidate SHA-256 mismatch." />
+  </Target>
   <Import Project="Build/SvlMonoGameAudio.targets" />
 </Project>

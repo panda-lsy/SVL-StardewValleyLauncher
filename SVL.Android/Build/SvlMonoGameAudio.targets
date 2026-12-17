@@ -81,6 +81,279 @@
             var runIl = run.Body.GetILProcessor();
             runIl.InsertAfter(start, runIl.Create(OpCodes.Stsfld, task));
             runIl.InsertAfter(start, runIl.Create(OpCodes.Dup));
+            // Native Android padded textures: opt-in per texture. Preserve the
+            // existing allocation fields and physical texel scale. PC textures
+            // never call this API and retain their original dimensions.
+            var tex = module.GetType("Microsoft.Xna.Framework.Graphics.Texture2D");
+            var sprite = module.GetType("Microsoft.Xna.Framework.Graphics.SpriteBatch");
+            var rect = module.GetType("Microsoft.Xna.Framework.Rectangle");
+            var vec = module.GetType("Microsoft.Xna.Framework.Vector2");
+            var actualGetters = new System.Collections.Generic.Dictionary<string, MethodDefinition>();
+            var logicalGetters = new System.Collections.Generic.Dictionary<string, MethodDefinition>();
+            var logicalFields = new System.Collections.Generic.Dictionary<string, FieldDefinition>();
+            foreach (var axis in new[] { "Width", "Height" })
+            {
+                var physical = tex.Fields.Single(f => f.Name == axis.ToLowerInvariant() &&
+                    f.FieldType.MetadataType == MetadataType.Int32);
+                var getter = tex.Methods.Single(m => m.Name == "get_" + axis && m.Parameters.Count == 0);
+                if (getter.Body.Instructions.Count != 3 ||
+                    getter.Body.Instructions[1].OpCode != OpCodes.Ldfld ||
+                    ((FieldReference)getter.Body.Instructions[1].Operand).Name != physical.Name)
+                    throw new InvalidDataException("Unknown texture allocation getter.");
+                var logical = new FieldDefinition("svlLogical" + axis, FieldAttributes.Private, module.TypeSystem.Int32);
+                tex.Fields.Add(logical);
+                logicalFields.Add(axis, logical);
+                logicalGetters.Add(axis, getter);
+                var actual = new MethodDefinition("get_Actual" + axis,
+                    MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName,
+                    module.TypeSystem.Int32);
+                tex.Methods.Add(actual);
+                tex.Properties.Add(new PropertyDefinition("Actual" + axis, PropertyAttributes.None, module.TypeSystem.Int32)
+                    { GetMethod = actual });
+                var ail = actual.Body.GetILProcessor();
+                ail.Emit(OpCodes.Ldarg_0); ail.Emit(OpCodes.Ldfld, physical); ail.Emit(OpCodes.Ret);
+                actualGetters.Add(axis, actual);
+                var old = getter.Body.Instructions[0];
+                var gil = getter.Body.GetILProcessor();
+                foreach (var ins in new[] { gil.Create(OpCodes.Ldarg_0), gil.Create(OpCodes.Ldfld, logical),
+                    gil.Create(OpCodes.Brfalse, old), gil.Create(OpCodes.Ldarg_0),
+                    gil.Create(OpCodes.Ldfld, logical), gil.Create(OpCodes.Ret) })
+                    gil.InsertBefore(old, ins);
+                // GPU uploads/readback must continue using allocation dimensions.
+                foreach (var m in tex.Methods.Where(m => m.HasBody &&
+                    (m.Name == "PlatformSetDataBody" || m.Name == "GetColorData")))
+                    foreach (var i in m.Body.Instructions.Where(i => i.Operand is MethodReference r &&
+                        r.FullName == getter.FullName))
+                        i.Operand = actual;
+                var bounds = tex.Methods.Single(m => m.Name == "get_Bounds");
+                var boundsField = bounds.Body.Instructions.Single(i => i.OpCode == OpCodes.Ldfld &&
+                    ((FieldReference)i.Operand).Name == physical.Name);
+                boundsField.OpCode = OpCodes.Call; boundsField.Operand = getter;
+                foreach (var m in sprite.Methods.Where(m => m.HasBody && m.Name == "Draw"))
+                    foreach (var i in m.Body.Instructions.Where(i => i.OpCode == OpCodes.Ldfld &&
+                        i.Operand is FieldReference f && f.FullName == physical.FullName))
+                    { i.OpCode = OpCodes.Call; i.Operand = getter; }
+            }
+            var setSize = new MethodDefinition("SetImageSize", MethodAttributes.Public | MethodAttributes.HideBySig,
+                module.TypeSystem.Void);
+            setSize.Parameters.Add(new ParameterDefinition("width", ParameterAttributes.None, module.TypeSystem.Int32));
+            setSize.Parameters.Add(new ParameterDefinition("height", ParameterAttributes.None, module.TypeSystem.Int32));
+            tex.Methods.Add(setSize);
+            var sil = setSize.Body.GetILProcessor();
+            var invalid = sil.Create(OpCodes.Ldstr, "Logical image bounds exceed the texture allocation.");
+            foreach (var axis in new[] { "Width", "Height" })
+            {
+                var arg = axis == "Width" ? OpCodes.Ldarg_1 : OpCodes.Ldarg_2;
+                sil.Emit(arg); sil.Emit(OpCodes.Ldc_I4_0); sil.Emit(OpCodes.Ble, invalid);
+                sil.Emit(arg); sil.Emit(OpCodes.Ldarg_0);
+                sil.Emit(OpCodes.Call, actualGetters[axis]); sil.Emit(OpCodes.Bgt, invalid);
+            }
+            sil.Emit(OpCodes.Ldarg_0); sil.Emit(OpCodes.Ldarg_1); sil.Emit(OpCodes.Stfld, logicalFields["Width"]);
+            sil.Emit(OpCodes.Ldarg_0); sil.Emit(OpCodes.Ldarg_2); sil.Emit(OpCodes.Stfld, logicalFields["Height"]);
+            sil.Emit(OpCodes.Ret);
+            sil.Append(invalid);
+            sil.Emit(OpCodes.Newobj, module.ImportReference(typeof(ArgumentException).GetConstructor(new[] { typeof(string) })));
+            sil.Emit(OpCodes.Throw);
+
+            // Null source rectangles normally use UV=(1,1). For opted-in
+            // textures use the logical/physical ratio, preserving physical UVs
+            // for explicit source rectangles. Default textures return exactly One.
+            var fullUv = new MethodDefinition("SvlFullImageUv",
+                MethodAttributes.Assembly | MethodAttributes.HideBySig, vec);
+            tex.Methods.Add(fullUv);
+            var uil = fullUv.Body.GetILProcessor();
+            var defaultUv = uil.Create(OpCodes.Call, vec.Methods.Single(m => m.Name == "get_One"));
+            uil.Emit(OpCodes.Ldarg_0); uil.Emit(OpCodes.Ldfld, logicalFields["Width"]);
+            uil.Emit(OpCodes.Brfalse, defaultUv);
+            foreach (var axis in new[] { "Width", "Height" })
+            {
+                uil.Emit(OpCodes.Ldarg_0); uil.Emit(OpCodes.Call, logicalGetters[axis]); uil.Emit(OpCodes.Conv_R4);
+                uil.Emit(OpCodes.Ldarg_0); uil.Emit(OpCodes.Call, actualGetters[axis]); uil.Emit(OpCodes.Conv_R4);
+                uil.Emit(OpCodes.Div);
+            }
+            uil.Emit(OpCodes.Newobj, vec.Methods.Single(m => m.IsConstructor && m.Parameters.Count == 2 &&
+                m.Parameters.All(p => p.ParameterType.MetadataType == MetadataType.Single)));
+            uil.Emit(OpCodes.Ret);
+            uil.Append(defaultUv); uil.Emit(OpCodes.Ret);
+            int uvSites = 0;
+            foreach (var m in sprite.Methods.Where(m => m.HasBody && m.Name == "Draw"))
+            {
+                var sites = m.Body.Instructions.Where(i => i.OpCode == OpCodes.Call && i.Operand is MethodReference r &&
+                    r.DeclaringType.FullName == vec.FullName && r.Name == "get_One").ToArray();
+                if (sites.Length == 0) continue;
+                var mil = m.Body.GetILProcessor();
+                foreach (var i in sites)
+                {
+                    // Replace in place so existing branch targets still load the receiver.
+                    i.OpCode = OpCodes.Ldarg_1; i.Operand = null;
+                    mil.InsertAfter(i, mil.Create(OpCodes.Call, fullUv));
+                    uvSites++;
+                }
+                // Insertion may move a short branch outside its signed byte range.
+                var longBranches = new System.Collections.Generic.Dictionary<Code, OpCode>
+                {
+                    { Code.Br_S, OpCodes.Br }, { Code.Brfalse_S, OpCodes.Brfalse }, { Code.Brtrue_S, OpCodes.Brtrue },
+                    { Code.Beq_S, OpCodes.Beq }, { Code.Bge_S, OpCodes.Bge }, { Code.Bgt_S, OpCodes.Bgt },
+                    { Code.Ble_S, OpCodes.Ble }, { Code.Blt_S, OpCodes.Blt }, { Code.Bne_Un_S, OpCodes.Bne_Un },
+                    { Code.Bge_Un_S, OpCodes.Bge_Un }, { Code.Bgt_Un_S, OpCodes.Bgt_Un },
+                    { Code.Ble_Un_S, OpCodes.Ble_Un }, { Code.Blt_Un_S, OpCodes.Blt_Un }, { Code.Leave_S, OpCodes.Leave }
+                };
+                foreach (var i in m.Body.Instructions)
+                    if (longBranches.TryGetValue(i.OpCode.Code, out var branch)) i.OpCode = branch;
+            }
+            if (uvSites != 6) throw new InvalidDataException("Unexpected SpriteBatch full image UV sites: " + uvSites);
+
+            // Native SpriteBatch compatibility: inset the sampled UV rectangle
+            // in physical texels before SpriteEffects swaps either axis. The
+            // existing PC bridge is deliberately separate; default is zero.
+            var tuckAmount = new FieldDefinition("TextureTuckAmount", FieldAttributes.Public | FieldAttributes.Static,
+                module.TypeSystem.Single);
+            sprite.Fields.Add(tuckAmount);
+            var tuck = new MethodDefinition("SvlInsetTextureUv", MethodAttributes.Private | MethodAttributes.HideBySig,
+                module.TypeSystem.Void);
+            tuck.Parameters.Add(new ParameterDefinition("texture", ParameterAttributes.None, tex));
+            sprite.Methods.Add(tuck);
+            var til = tuck.Body.GetILProcessor();
+            var done = til.Create(OpCodes.Ret);
+            til.Emit(OpCodes.Ldsfld, tuckAmount);
+            til.Emit(OpCodes.Ldc_R4, 0f);
+            til.Emit(OpCodes.Beq, done);
+            foreach (var axis in new[] { "X", "Y" })
+            {
+                var component = vec.Fields.Single(f => f.Name == axis && f.FieldType.MetadataType == MetadataType.Single);
+                var texel = tex.Methods.Single(m => m.Name == (axis == "X" ? "get_TexelWidth" : "get_TexelHeight") &&
+                    m.Parameters.Count == 0 && m.ReturnType.MetadataType == MetadataType.Single);
+                foreach (var corner in new[] { "_texCoordTL", "_texCoordBR" })
+                {
+                    var uv = sprite.Fields.Single(f => f.Name == corner && f.FieldType.FullName == vec.FullName);
+                    til.Emit(OpCodes.Ldarg_0); til.Emit(OpCodes.Ldflda, uv);
+                    til.Emit(OpCodes.Ldflda, component); til.Emit(OpCodes.Dup); til.Emit(OpCodes.Ldind_R4);
+                    til.Emit(OpCodes.Ldsfld, tuckAmount); til.Emit(OpCodes.Ldarg_1);
+                    til.Emit(OpCodes.Call, texel); til.Emit(OpCodes.Mul);
+                    til.Emit(corner == "_texCoordTL" ? OpCodes.Add : OpCodes.Sub);
+                    til.Emit(OpCodes.Stind_R4);
+                }
+            }
+            til.Append(done);
+
+            // Verified joins in the pinned upstream 3.8.5.1 IL, after both
+            // explicit/implicit source UVs have been calculated, before flips.
+            // Cecil retains original offsets until Write; reject unexpected shape.
+            int tuckDraws = 0, tuckStrings = 0;
+            foreach (var m in sprite.Methods.Where(m => m.HasBody && (m.Name == "Draw" || m.Name == "DrawString")))
+            {
+                int offset = -1;
+                if (m.Name == "Draw" && m.Parameters.Count == 9 &&
+                    m.Parameters[1].ParameterType.FullName == vec.FullName &&
+                    m.Parameters[6].ParameterType.FullName == vec.FullName) offset = 0x14b;
+                else if (m.Name == "Draw" && m.Parameters.Count == 8 &&
+                    m.Parameters[1].ParameterType.FullName == rect.FullName) offset = 0x1bb;
+                else if (m.Name == "Draw" && m.Parameters.Count == 4 &&
+                    m.Parameters[2].ParameterType.Name == "Nullable`1")
+                    offset = m.Parameters[1].ParameterType.FullName == vec.FullName ? 0xfa : 0xcd;
+                else if (m.Name == "DrawString" && m.Parameters.Count == 4) offset = 0x1e4;
+                else if (m.Name == "DrawString" && m.Parameters.Count == 9 &&
+                    m.Parameters[6].ParameterType.FullName == vec.FullName)
+                    offset = m.Parameters[1].ParameterType.FullName == "System.String" ? 0x470 : 0x474;
+                else if (m.Name == "DrawString" && m.Parameters.Count == 10 &&
+                    m.Parameters[6].ParameterType.FullName == vec.FullName &&
+                    m.Parameters[9].ParameterType.MetadataType == MetadataType.Boolean) offset = 0x493;
+                if (offset < 0) continue;
+                var anchor = m.Body.Instructions.Single(i => i.Offset == offset);
+                if (anchor.OpCode.Code != Code.Ldarg_S && anchor.OpCode.Code != Code.Ldarg_0 &&
+                    anchor.OpCode.Code != Code.Ldarg_2 && anchor.OpCode.Code != Code.Ldloc_S)
+                    throw new InvalidDataException("Unknown UV join: " + m.FullName);
+                if (m.Body.ExceptionHandlers.Count != 0)
+                    throw new InvalidDataException("Unexpected UV join exception region.");
+                var ilTuck = m.Body.GetILProcessor();
+                var entry = ilTuck.Create(OpCodes.Ldarg_0);
+                ilTuck.InsertBefore(anchor, entry);
+                ilTuck.InsertBefore(anchor, ilTuck.Create(OpCodes.Ldarg_1));
+                if (m.Name == "DrawString")
+                {
+                    var font = module.GetType("Microsoft.Xna.Framework.Graphics.SpriteFont");
+                    ilTuck.InsertBefore(anchor, ilTuck.Create(OpCodes.Callvirt,
+                        font.Methods.Single(f => f.Name == "get_Texture" && f.Parameters.Count == 0)));
+                    tuckStrings++;
+                }
+                else tuckDraws++;
+                ilTuck.InsertBefore(anchor, ilTuck.Create(OpCodes.Call, tuck));
+                foreach (var ins in m.Body.Instructions)
+                {
+                    if (ins.Operand == anchor) ins.Operand = entry;
+                    if (ins.Operand is Instruction[] targets)
+                        for (int j = 0; j < targets.Length; j++)
+                            if (targets[j] == anchor) targets[j] = entry;
+                    switch (ins.OpCode.Code)
+                    {
+                        case Code.Br_S: ins.OpCode = OpCodes.Br; break;
+                        case Code.Brfalse_S: ins.OpCode = OpCodes.Brfalse; break;
+                        case Code.Brtrue_S: ins.OpCode = OpCodes.Brtrue; break;
+                        case Code.Beq_S: ins.OpCode = OpCodes.Beq; break;
+                        case Code.Bge_S: ins.OpCode = OpCodes.Bge; break;
+                        case Code.Bgt_S: ins.OpCode = OpCodes.Bgt; break;
+                        case Code.Ble_S: ins.OpCode = OpCodes.Ble; break;
+                        case Code.Blt_S: ins.OpCode = OpCodes.Blt; break;
+                        case Code.Bne_Un_S: ins.OpCode = OpCodes.Bne_Un; break;
+                        case Code.Bge_Un_S: ins.OpCode = OpCodes.Bge_Un; break;
+                        case Code.Bgt_Un_S: ins.OpCode = OpCodes.Bgt_Un; break;
+                        case Code.Ble_Un_S: ins.OpCode = OpCodes.Ble_Un; break;
+                        case Code.Blt_Un_S: ins.OpCode = OpCodes.Blt_Un; break;
+                    }
+                }
+            }
+            if (tuckDraws != 4 || tuckStrings != 6)
+                throw new InvalidDataException("Unexpected UV inset sites: " + tuckDraws + "/" + tuckStrings);
+
+            // Copy only equal allocations of the known single-level Color
+            // format. Never change GPU allocation fields to pretend a resize.
+            var color = module.GetType("Microsoft.Xna.Framework.Color");
+            var copy = new MethodDefinition("CopyFromTexture", MethodAttributes.Public | MethodAttributes.HideBySig,
+                module.TypeSystem.Void);
+            copy.Parameters.Add(new ParameterDefinition("source", ParameterAttributes.None, tex));
+            tex.Methods.Add(copy);
+            copy.Body.InitLocals = true;
+            var pixels = new VariableDefinition(new ArrayType(color));
+            copy.Body.Variables.Add(pixels);
+            var cil = copy.Body.GetILProcessor();
+            var badCopy = cil.Create(OpCodes.Ldstr, "CopyFromTexture requires matching single-level Color allocations.");
+            cil.Emit(OpCodes.Ldarg_1); cil.Emit(OpCodes.Brfalse, badCopy);
+            foreach (var axis in new[] { "Width", "Height" })
+            {
+                cil.Emit(OpCodes.Ldarg_0); cil.Emit(OpCodes.Call, actualGetters[axis]);
+                cil.Emit(OpCodes.Ldarg_1); cil.Emit(OpCodes.Call, actualGetters[axis]);
+                cil.Emit(OpCodes.Bne_Un, badCopy);
+                cil.Emit(OpCodes.Ldarg_0); cil.Emit(OpCodes.Call, actualGetters[axis]);
+                cil.Emit(OpCodes.Ldc_I4, 4096); cil.Emit(OpCodes.Bgt, badCopy);
+            }
+            var texture = module.GetType("Microsoft.Xna.Framework.Graphics.Texture");
+            var format = texture.Methods.Single(m => m.Name == "get_Format");
+            var levels = texture.Methods.Single(m => m.Name == "get_LevelCount");
+            foreach (var arg in new[] { OpCodes.Ldarg_0, OpCodes.Ldarg_1 })
+            {
+                cil.Emit(arg); cil.Emit(OpCodes.Call, format); cil.Emit(OpCodes.Brtrue, badCopy);
+                cil.Emit(arg); cil.Emit(OpCodes.Call, levels); cil.Emit(OpCodes.Ldc_I4_1);
+                cil.Emit(OpCodes.Bne_Un, badCopy);
+            }
+            var read = new GenericInstanceMethod(tex.Methods.Single(m => m.Name == "GetData" &&
+                m.GenericParameters.Count == 1 && m.Parameters.Count == 1));
+            read.GenericArguments.Add(color);
+            var write = new GenericInstanceMethod(tex.Methods.Single(m => m.Name == "SetData" &&
+                m.GenericParameters.Count == 1 && m.Parameters.Count == 1));
+            write.GenericArguments.Add(color);
+            cil.Emit(OpCodes.Ldarg_0); cil.Emit(OpCodes.Call, actualGetters["Width"]);
+            cil.Emit(OpCodes.Ldarg_0); cil.Emit(OpCodes.Call, actualGetters["Height"]);
+            cil.Emit(OpCodes.Mul_Ovf); cil.Emit(OpCodes.Newarr, color); cil.Emit(OpCodes.Stloc, pixels);
+            cil.Emit(OpCodes.Ldarg_1); cil.Emit(OpCodes.Ldloc, pixels); cil.Emit(OpCodes.Call, read);
+            cil.Emit(OpCodes.Ldarg_0); cil.Emit(OpCodes.Ldloc, pixels); cil.Emit(OpCodes.Call, write);
+            cil.Emit(OpCodes.Ldarg_0);
+            cil.Emit(OpCodes.Ldarg_1); cil.Emit(OpCodes.Call, logicalGetters["Width"]);
+            cil.Emit(OpCodes.Ldarg_1); cil.Emit(OpCodes.Call, logicalGetters["Height"]);
+            cil.Emit(OpCodes.Call, setSize); cil.Emit(OpCodes.Ret);
+            cil.Append(badCopy);
+            cil.Emit(OpCodes.Newobj, module.ImportReference(typeof(ArgumentException).GetConstructor(new[] { typeof(string) })));
+            cil.Emit(OpCodes.Throw);
+
             Directory.CreateDirectory(Path.GetDirectoryName(Destination));
             module.Write(Destination, new WriterParameters { DeterministicMvid = true });
         }
