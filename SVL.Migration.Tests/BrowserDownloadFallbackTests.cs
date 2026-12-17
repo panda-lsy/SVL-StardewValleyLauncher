@@ -89,9 +89,36 @@ public class BrowserDownloadFallbackTests
         Assert.AreEqual(callback, await secondWait);
     }
 
+    [TestMethod]
+    public async Task FixedCollectionRevision_RejectsDifferentRevisionAndGame()
+    {
+        var service = new BrowserDownloadFallbackService(new NxmLinkParser(), new RecordingExternalProcessService());
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var pending = service.WaitForCollectionNxmCallbackAsync("example", 3, "", cancellationToken: cancellation.Token);
+        Assert.IsFalse(service.HandleNxmCallback("nxm://stardewvalley/collections/example/revisions/4"));
+        Assert.IsFalse(service.HandleNxmCallback("nxm://skyrim/collections/example/revisions/3"));
+        var correct = "nxm://stardewvalley/collections/example/revisions/3";
+        Assert.IsTrue(service.HandleNxmCallback(correct));
+        Assert.AreEqual(correct, await pending);
+    }
+
+    [TestMethod]
+    public async Task BrowserUnavailable_ReleasesWaiterImmediately()
+    {
+        var service = new BrowserDownloadFallbackService(new NxmLinkParser(),
+            new RecordingExternalProcessService { CanOpen = false });
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        string? hint = null;
+        Assert.IsNull(await service.WaitForNxmCallbackAsync(1, 2, "https://www.nexusmods.com/",
+            x => hint = x, cancellation.Token));
+        StringAssert.Contains(hint, "无法打开系统浏览器");
+        Assert.IsFalse(service.HandleNxmCallback("nxm://stardewvalley/mods/1/files/2"));
+    }
+
     private sealed class RecordingExternalProcessService : IExternalProcessService
     {
-        public bool TryOpenUrl(string url) => true;
+        public bool CanOpen { get; set; } = true;
+        public bool TryOpenUrl(string url) => CanOpen;
         public bool TryOpenPath(string path) => true;
         public bool TryLaunchProcess(string fileName, string arguments, string? workingDirectory = null) => true;
         public int RunCommand(string fileName, string arguments, string? workingDirectory = null) => 0;

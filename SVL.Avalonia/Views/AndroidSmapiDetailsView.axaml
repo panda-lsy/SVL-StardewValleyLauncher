@@ -1,0 +1,39 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:SVL.Avalonia.ViewModels"
+             xmlns:services="using:SVL.Avalonia.Services"
+             x:Class="SVL.Avalonia.Views.AndroidSmapiDetailsView"
+             x:DataType="vm:AndroidSmapiDetailsViewModel">
+  <ScrollViewer>
+    <StackPanel Spacing="12">
+      <Border Classes="hintCard">
+        <StackPanel Spacing="8">
+          <TextBlock Text="{Binding Title}" Classes="heroTitle" TextWrapping="Wrap" />
+          <TextBlock Text="原生 Android 版 · 独立于 PC SMAPI" Opacity="0.75" />
+          <TextBlock Text="下载后将校验 ZIP 和已安装游戏，准备私有运行文件。当前尚未开放原生 SMAPI 游戏启动，不会替换系统游戏 APK 或修改存档。" TextWrapping="Wrap" />
+          <WrapPanel>
+            <Button Content="刷新版本" Command="{Binding RefreshCommand}" IsEnabled="{Binding !IsInstalling}" Margin="0,0,8,6" />
+            <Button Content="查看上游发布" Command="{Binding OpenSourceCommand}" Margin="0,0,8,6" />
+          </WrapPanel>
+        </StackPanel>
+      </Border>
+      <Border Classes="hintCard">
+        <StackPanel Spacing="10">
+          <TextBlock Text="可下载版本" Classes="hintTitle" />
+          <ProgressBar IsVisible="{Binding IsLoading}" IsIndeterminate="True" Height="6" />
+          <ComboBox ItemsSource="{Binding Releases}" SelectedItem="{Binding SelectedRelease}" IsEnabled="{Binding !IsInstalling}" HorizontalAlignment="Stretch">
+            <ComboBox.ItemTemplate>
+              <DataTemplate x:DataType="services:AndroidSmapiRelease">
+                <TextBlock Text="{Binding Display}" TextWrapping="Wrap" />
+              </DataTemplate>
+            </ComboBox.ItemTemplate>
+          </ComboBox>
+          <Button Content="下载并准备安装" Classes="accent" Command="{Binding DownloadAndInstallCommand}" IsEnabled="{Binding CanInstall}" HorizontalAlignment="Stretch" />
+          <ProgressBar Minimum="0" Maximum="100" Value="{Binding Progress}" IsVisible="{Binding IsInstalling}" Height="8" />
+          <TextBlock Text="{Binding Status}" TextWrapping="Wrap" />
+          <TextBlock Text="下载任务可在任务页查看或取消。手动检查和导入 ZIP 仍位于版本设置 → 自动安装。" TextWrapping="Wrap" Opacity="0.7" />
+        </StackPanel>
+      </Border>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

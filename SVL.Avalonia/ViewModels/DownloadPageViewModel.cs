@@ -961,6 +961,43 @@ public partial class DownloadPageViewModel : ObservableObject
         }
     }
 
+    // Steam owns the actual transfer and its cancellation token. This task is
+    // a shared, persistent presentation of that operation, never a second download.
+    private DownloadTaskItem BeginSteamGameTask(string name, string targetPath, CancellationTokenSource operation)
+    {
+        var task = DownloadTasks.FirstOrDefault(item => item.TaskKind == DownloadTaskKind.SteamGame &&
+            item.Name == name && item.TargetGamePath == targetPath && item.IsFinished && !item.IsCompleted)
+            ?? new DownloadTaskItem { Name = name, TaskKind = DownloadTaskKind.SteamGame,
+                TaskAction = DownloadTaskAction.SaveOnly, SourcePlatform = "Steam", TargetGamePath = targetPath };
+        task.FailedDetails = string.Empty;
+        task.SpeedText = string.Empty;
+        task.CanRetry = false;
+        task.CanCancel = true;
+        task.CancelRequested = () => { if (!operation.IsCancellationRequested) operation.Cancel(); };
+        task.SetState(DownloadTaskState.Resolving, "正在检查下载授权和断点");
+        RegisterExternalTask(task, task.Status);
+        TaskStateChanged?.Invoke(task);
+        return task;
+    }
+
+    private void SetSteamGameTaskState(DownloadTaskItem task, DownloadTaskState state, string status)
+    {
+        if (task.TaskState == state && task.Status == status) return;
+        task.SetState(state, status);
+        TaskStateChanged?.Invoke(task);
+    }
+
+    private void FinishSteamGameTask(DownloadTaskItem task, DownloadTaskState state, string status)
+    {
+        task.CancelRequested = null;
+        task.CanCancel = false;
+        task.CanRetry = false; // Steam auth + version selection are required to resume.
+        task.SpeedText = string.Empty;
+        SetSteamGameTaskState(task, state, status);
+        SaveTaskState();
+        UntrackExternalTask(task);
+    }
+
     [RelayCommand]
     private async Task DownloadSteamMobileAsync()
     {
@@ -973,6 +1010,9 @@ public partial class DownloadPageViewModel : ObservableObject
         using var operation = new CancellationTokenSource();
         _steamMobileOperation = operation;
         var installed = false;
+        var task = BeginSteamGameTask($"Steam · Stardew Valley · {version.DisplayName} ({version.ManifestId})",
+            SteamMobilePrivateInstallPath, operation);
+        var terminalState = DownloadTaskState.Failed;
         try
         {
             SteamMobileStatus = "正在请求 Steam 下载授权并检查本地断点…";
@@ -994,6 +1034,13 @@ public partial class DownloadPageViewModel : ObservableObject
                         SteamMobileDownloadSummary += $" · {progress.ActiveTransfers} 路并行";
                     SteamMobileStatus = progress.RecoveryStatus ?? (fraction >= 1 ? "文件已下载，正在完成校验与安装…"
                         : progress.ActiveTransfers > 0 ? "正在下载 Steam 游戏文件…" : "正在检查本地断点或等待下载节点…");
+                    task.Progress = (int)SteamMobileDownloadProgress;
+                    task.TotalSizeText = FormatSize(progress.TotalBytes);
+                    task.DownloadedSizeText = FormatSize(progress.DownloadedBytes);
+                    task.SpeedText = progress.NetworkBytesPerSecond is double speed && double.IsFinite(speed)
+                        ? $"{FormatSize((long)Math.Clamp(speed, 0, 1_000_000_000_000d))}/s" : string.Empty;
+                    SetSteamGameTaskState(task, fraction >= 1 ? DownloadTaskState.Installing : DownloadTaskState.Downloading,
+                        fraction >= 1 ? "正在校验与安装" : "正在下载 Steam 游戏文件");
                 }), operation.Token);
             // 完成下载不等于版本已写入注册表：登记失败时不能提示闭环成功。
             var registered = _instanceRegistryStore.TryAddManualInstance(
@@ -1005,6 +1052,9 @@ public partial class DownloadPageViewModel : ObservableObject
                 throw new IOException(
                     "游戏文件已经验证，但版本登记未成功；请在实例管理中检查下载目录，避免重复下载。");
             installed = true;
+            task.InstalledPath = downloaded.GameDirectory;
+            task.InstalledDirectory = downloaded.GameDirectory;
+            SetSteamGameTaskState(task, DownloadTaskState.Installing, "正在登记游戏版本及完成安装");
             SteamMobilePrivateInstallPath = downloaded.GameDirectory;
             Dispatcher.UIThread.Post(() => InstanceContextChanged?.Invoke());
             if (_steamMobileInstallFolder is { } folder)
@@ -1019,11 +1069,14 @@ public partial class DownloadPageViewModel : ObservableObject
             }
             SteamMobileDownloadProgress = 100;
             SteamMobileDownloadSummary = "100% · 安装完成";
+            task.Progress = 100;
+            terminalState = DownloadTaskState.Completed;
             SteamMobileStatus = $"已校验并安装 Steam 版本（Manifest {downloaded.ManifestId}）。";
             // PC GameHost 稳定性仍需独立验收，下载成功不能开放其正式启动保护。
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (operation.IsCancellationRequested)
         {
+            terminalState = DownloadTaskState.Cancelled;
             SteamMobileStatus = installed ? "已停止另存。SVL 内的游戏版本已安装。"
                 : "已暂停。再次点击安装可从现有断点继续。";
         }
@@ -1040,6 +1093,7 @@ public partial class DownloadPageViewModel : ObservableObject
         finally
         {
             _steamMobileOperation = null;
+            FinishSteamGameTask(task, terminalState, SteamMobileStatus);
             SteamMobileDownloading = false;
             SteamMobileBusy = false;
         }
@@ -1412,8 +1466,8 @@ public partial class DownloadPageViewModel : ObservableObject
             Status = "暂无下载任务，可通过搜索或链接导入添加";
         }
 
-        _ = EnsureModGameVersionsLoadedAsync();
-        _ = LoadCategoryItemsForCurrentCategoryAsync(initialLoad: true);
+        // 手机版首屏不需要在线目录；进入下载页时再初始化。
+        if (!OperatingSystem.IsAndroid()) EnsureInitialCatalogLoaded();
 
         if (IsSteamCmdSupported)
         {
@@ -1424,6 +1478,17 @@ public partial class DownloadPageViewModel : ObservableObject
 
         // Pending 任务由 App 在主窗口 Show 完成后恢复。恢复流程可能需要
         // Nexus/文件选择等交互，必须等真实主窗口成为对话框宿主后再启动。
+    }
+
+    private bool _initialCatalogRequested;
+
+    public void EnsureInitialCatalogLoaded()
+    {
+        if (_initialCatalogRequested) return;
+        _initialCatalogRequested = true;
+        _ = EnsureModGameVersionsLoadedAsync();
+        if (SelectedCategory != DownloadCategory.Game && !ShowAndroidSmapiPreparation)
+            _ = LoadCategoryItemsForCurrentCategoryAsync(initialLoad: true);
     }
 
     /// <summary>刷新 SteamCMD 安装状态文案。</summary>
@@ -2008,17 +2073,8 @@ public partial class DownloadPageViewModel : ObservableObject
         var active = DownloadTasks.Where(task => !task.IsFinished).ToList();
         var finished = DownloadTasks.Where(task => task.IsFinished).ToList();
 
-        ActiveTasks.Clear();
-        foreach (var task in active)
-        {
-            ActiveTasks.Add(task);
-        }
-
-        FinishedTasks.Clear();
-        foreach (var task in finished)
-        {
-            FinishedTasks.Add(task);
-        }
+        ObservableListSync.Apply(ActiveTasks, active);
+        ObservableListSync.Apply(FinishedTasks, finished);
 
         OnPropertyChanged(nameof(HasActiveTasks));
         OnPropertyChanged(nameof(HasFinishedTasks));
@@ -2712,6 +2768,12 @@ public partial class DownloadPageViewModel : ObservableObject
     [RelayCommand]
     private async Task ImportNxmLinkAsync()
     {
+        if (IsAndroidSmapiNxm(NxmLinkInput))
+        {
+            NxmImportStatus = "Android SMAPI 请从安卓版来源详情发起下载，避免误装到 PC 实例。";
+            OpenMobileSmapiSourceCommand.Execute("android-nexus");
+            return;
+        }
         if (!await EnsureGamePathConfiguredAsync())
         {
             NxmImportStatus = "请先配置有效的游戏目录";
@@ -2723,6 +2785,12 @@ public partial class DownloadPageViewModel : ObservableObject
         {
             NxmImportStatus = errorMessage;
             Status = "导入失败：链接格式不正确";
+            return;
+        }
+
+        if (!string.Equals(parsed.GameDomain, "stardewvalley", StringComparison.OrdinalIgnoreCase))
+        {
+            NxmImportStatus = "仅支持 Stardew Valley 的 Nexus 链接。";
             return;
         }
 
@@ -2750,9 +2818,10 @@ public partial class DownloadPageViewModel : ObservableObject
         var isSmapiNxm = IsSmapiNxmResource(parsed);
         string? smapiTargetGamePath = null;
         string? smapiTargetInstanceName = null;
-        if (isSmapiNxm)
+        if (isSmapiNxm || (OperatingSystem.IsAndroid() && parsed.ResourceType == NxmResourceType.Collection))
         {
-            (smapiTargetGamePath, smapiTargetInstanceName) = await SelectSmapiInstallTargetAsync("SMAPI");
+            (smapiTargetGamePath, smapiTargetInstanceName) = await SelectSmapiInstallTargetAsync(
+                isSmapiNxm ? "SMAPI" : CreateSafeFileName("Collection-" + parsed.CollectionSlug));
             if (string.IsNullOrWhiteSpace(smapiTargetGamePath) ||
                 string.IsNullOrWhiteSpace(smapiTargetInstanceName))
             {
@@ -3037,6 +3106,18 @@ public partial class DownloadPageViewModel : ObservableObject
             return;
         }
 
+        if (task.TaskKind == DownloadTaskKind.SteamGame)
+        {
+            Status = "请在游戏本体下载页选择同一 Steam 版本继续，保留的断点会自动校验复用。";
+            return;
+        }
+
+        if (task.TaskKind == DownloadTaskKind.AndroidSmapi)
+        {
+            Status = "请返回 Android SMAPI 来源详情页，重新选择版本并下载。";
+            return;
+        }
+
         // Collection 可能已经成功安装了部分 Mod，失败的只是剩余条目。
         // 先记录已完成条目，安装执行器会在清空 UI 状态前把这份一次性上下文
         // 传给 CollectionInstallService；服务仍会重新校验来源凭证/manifest，
@@ -3233,6 +3314,12 @@ public partial class DownloadPageViewModel : ObservableObject
     {
         if (task == null)
         {
+            return;
+        }
+
+        if ((task.TaskKind is DownloadTaskKind.SteamGame or DownloadTaskKind.AndroidSmapi) && !task.IsFinished)
+        {
+            Status = "任务正在执行，请先取消或暂停并等待停止后再移除记录。";
             return;
         }
 
@@ -6579,7 +6666,7 @@ public partial class DownloadPageViewModel : ObservableObject
 
     private static bool IsPendingTask(DownloadTaskItem task)
     {
-        return task.TaskState == DownloadTaskState.Pending;
+        return task.TaskKind is not (DownloadTaskKind.SteamGame or DownloadTaskKind.AndroidSmapi) && task.TaskState == DownloadTaskState.Pending;
     }
 
     private long BeginDownloadProgressEpoch(DownloadTaskItem task)
@@ -9337,7 +9424,7 @@ public partial class DownloadPageViewModel : ObservableObject
         string browserUrl,
         CancellationToken cancellationToken = default)
     {
-        NxmImportStatus = "浏览器下载回退：请在浏览器中点击 Manual Download";
+        NxmImportStatus = "浏览器下载回退：请在浏览器中选择 Mod manager download";
         var result = await _browserDownloadFallbackService.WaitForNxmCallbackAsync(
             modId,
             fileId,
@@ -9693,6 +9780,27 @@ public partial class DownloadPageViewModel : ObservableObject
         }
 
         var inferred = task.TaskState;
+
+        if (task.TaskKind == DownloadTaskKind.AndroidSmapi)
+        {
+            task.TaskAction = DownloadTaskAction.SaveOnly;
+            if (!task.IsFinished)
+                task.SetState(DownloadTaskState.Failed, "上次下载中断，请返回 Android SMAPI 详情重新选择文件");
+            task.CanRetry = false;
+            task.CanCancel = false;
+            return;
+        }
+
+        // Recovered Steam jobs require the Steam session and version picker.
+        // Never let an interrupted game job enter the generic ZIP/Mod queue.
+        if (task.TaskKind == DownloadTaskKind.SteamGame)
+        {
+            if (!task.IsFinished)
+                task.SetState(DownloadTaskState.Failed, "上次下载中断，请在游戏本体页选择相同版本继续");
+            task.CanRetry = false;
+            task.CanCancel = false;
+            return;
+        }
 
         if (inferred is DownloadTaskState.Resolving or DownloadTaskState.Downloading or DownloadTaskState.Installing)
         {

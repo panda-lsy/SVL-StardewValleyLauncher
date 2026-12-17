@@ -5,8 +5,13 @@ namespace SVL.Core.Platform.Services;
 
 public sealed class ExternalProcessService : IExternalProcessService, IProcessStartService
 {
+    private readonly Func<string, bool>? _openWebUrl;
+
+    public ExternalProcessService(Func<string, bool>? openWebUrl = null) => _openWebUrl = openWebUrl;
+
     public bool TryOpenUrl(string url)
     {
+        if (_openWebUrl is not null) return _openWebUrl(url);
         try
         {
             Process.Start(new ProcessStartInfo
@@ -24,6 +29,8 @@ public sealed class ExternalProcessService : IExternalProcessService, IProcessSt
 
     public bool TryOpenPath(string path)
     {
+        if (_openWebUrl is not null && Uri.TryCreate(path, UriKind.Absolute, out var uri) &&
+            uri.Scheme is "http" or "https") return _openWebUrl(path);
         try
         {
             Process.Start(new ProcessStartInfo

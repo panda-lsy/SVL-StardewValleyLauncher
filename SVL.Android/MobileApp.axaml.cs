@@ -7,11 +7,45 @@ using SVL.Avalonia.Services;
 using SVL.Avalonia.ViewModels;
 using SVL.Avalonia.Views;
 using Button = global::Avalonia.Controls.Button;
+using ProgressBar = global::Avalonia.Controls.ProgressBar;
 
 namespace SVL.Android;
 
 public sealed partial class MobileApp : global::Avalonia.Application
 {
+    private static MainWindowViewModel? _mainVm;
+    private static readonly Queue<string> PendingNxm = new();
+
+    internal static void ReceiveNxm(string link)
+    {
+        // 不记录包含 Nexus 临时下载授权的原始 URL。
+        if (link.Length > 8192 ||
+            !new SVL.Core.Platform.Abstractions.NxmLinkParser().TryParse(link, out var info, out _) ||
+            !string.Equals(info.GameDomain, "stardewvalley", StringComparison.OrdinalIgnoreCase)) return;
+        global::Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            if (_mainVm is { } vm) _ = DispatchNxmAsync(vm, link);
+            else if (PendingNxm.Count < 8 && !PendingNxm.Contains(link)) PendingNxm.Enqueue(link);
+        });
+    }
+
+    private static async Task DispatchNxmAsync(MainWindowViewModel vm, string link)
+    {
+        try { await vm.HandleExternalNxmLinkAsync(link); }
+        catch { global::Android.Util.Log.Warn("SVL.Nexus", "NXM 回调处理失败。"); }
+    }
+
+    private static bool OpenWebUrl(string url)
+    {
+        try
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+                return false;
+            DialogService.PlatformDialogBridge?.OpenBrowser(url);
+            return DialogService.PlatformDialogBridge is not null;
+        }
+        catch { return false; }
+    }
     public override void Initialize()
     {
         // 部分 Android 系统仅有常规字重的中文字体，强制加粗可能显示为方块。
@@ -30,23 +64,66 @@ public sealed partial class MobileApp : global::Avalonia.Application
         base.OnFrameworkInitializationCompleted();
     }
 
-    private static void ShowMainView(ISingleViewApplicationLifetime lifetime)
+    private static Border CreateSplash(string message)
+    {
+        var stage = new TextBlock { Text = message, FontSize = 16, TextWrapping = TextWrapping.Wrap,
+            HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Center };
+        var card = new Border
+        {
+            CornerRadius = new CornerRadius(20), Padding = new Thickness(26), MaxWidth = 480,
+            Margin = new Thickness(24), BorderThickness = new Thickness(1),
+            VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Center,
+            HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Stretch,
+            Child = new StackPanel { Spacing = 12, Children =
+            {
+                new TextBlock { Text = "S V L  /  LAUNCHER", FontSize = 14, HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Center },
+                new TextBlock { Text = "Stardew Valley Launcher", FontSize = 24, HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Center },
+                new ProgressBar { IsIndeterminate = ThemeService.AnimationsEnabled, Maximum = 2, Value = 1, Height = 8 },
+                stage
+            }}
+        };
+        IBrush Brush(string key) => Current?.Resources.TryGetResource(key, null, out var value) == true && value is IBrush brush
+            ? brush : Brushes.Transparent;
+        card.Background = Brush("PanelBackgroundBrush");
+        card.BorderBrush = Brush("PanelBorderBrush");
+        if (card.Child is StackPanel stack)
+        {
+            foreach (var label in stack.Children.OfType<TextBlock>())
+                label.Foreground = Brush("TextPrimaryBrush");
+            ((TextBlock)stack.Children[0]).Foreground = Brush("AccentBrush");
+            ((ProgressBar)stack.Children[2]).Foreground = Brush("AccentBrush");
+        }
+        return new Border { Background = Brush("WindowTransparencyFallbackBrush"), Child = card };
+    }
+
+    private static async void ShowMainView(ISingleViewApplicationLifetime lifetime)
     {
         try
         {
             var context = global::Android.App.Application.Context;
             var files = context.FilesDir?.AbsolutePath ?? throw new IOException("Android 应用数据目录不存在。");
             var storage = Path.Combine(files, "settings");
+            lifetime.MainView = CreateSplash("正在读取本地配置");
+            var (settingsStore, initialSettings) = await Task.Run(() =>
+            {
+                var store = new AppUserSettingsStore(storage);
+                return (store, store.Load());
+            });
+            ThemeService.RestoreFromSettings(initialSettings);
+            ThemeService.SetAnimationsEnabled(initialSettings.EnableAnimations);
+            lifetime.MainView = CreateSplash("正在准备启动器及本地实例");
+            // 让加载页先得到一次渲染机会；UI 对象仍在 UI 线程创建。
+            await global::Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => { },
+                global::Avalonia.Threading.DispatcherPriority.Background);
             DialogService.PlatformDialogBridge = new AndroidDialogBridge();
             SteamMobileInstallFolder.DeleteAndroidDocument = AndroidSteamInstallDocuments.DeleteCreatedDocument;
             SteamMobileDepotBridge.Current ??= new SvlSteamKitMobileDepotClient();
             PlatformInstalledGames.Current = new AndroidInstalledGames();
-            var settingsStore = new AppUserSettingsStore(storage);
             PlatformAndroidSmapi.Current = new AndroidSmapiPreparation(settingsStore);
             var registry = new InstanceRegistryStore(storage);
             var keymaps = new KeymapPageViewModel(AndroidPcSession.ProfilePath(files), DialogService.PlatformDialogBridge,
                 () => AndroidPcSession.InstalledGames(files), id => AndroidPcSession.Start(files, id));
-            var vm = new MainWindowViewModel(settingsStore, registry, keymaps);
+            var vm = new MainWindowViewModel(settingsStore, registry, keymaps, OpenWebUrl);
             var pcGameZipImport = new AndroidPcGameZipImport(vm, settingsStore, registry,
                 () => lifetime.MainView is { } view ? TopLevel.GetTopLevel(view)?.StorageProvider : null,
                 Path.Combine(files, "games"));
@@ -69,6 +146,9 @@ public sealed partial class MobileApp : global::Avalonia.Application
                     notifications.IsEnabled = vm.SettingsPage.ShowNotifications;
             };
             lifetime.MainView = shell;
+            _mainVm = vm;
+            global::Android.Util.Log.Info("SVL.Android.MainShell", "启动器界面就绪");
+            while (PendingNxm.TryDequeue(out var link)) _ = DispatchNxmAsync(vm, link);
         }
         catch (Exception ex)
         {

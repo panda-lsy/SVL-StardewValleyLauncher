@@ -57,6 +57,17 @@ public sealed class AndroidVersionSelectionTests
             Assert.IsFalse(process.Launched);
             Assert.IsFalse(Directory.Exists(Path.Combine(version, "Content")));
             Assert.AreEqual(pc, PcSmapiInstance.BaseOf(version));
+            var vm = new VersionSettingsPageViewModel(store, locator, locale, images,
+                new DialogService(), new RemoteCatalogService(store), new SVL.Avalonia.Services.SmapiInstallService(),
+                new SmapiDownloadService(new HttpDownloadService(store), new NxmLinkParser()), new CommunityLocalizationService(store));
+            instances.SelectInstanceCommand.Execute(instances.PathEntries.Single().Instances.Single(i => i.IsBaseInstance));
+            vm.ReloadFromSettings();
+            Assert.IsTrue(vm.IsMobilePc);
+            StringAssert.Contains(vm.NoSmapiHintText, "PC SMAPI 4.5.2");
+            vm.SwitchToAutoInstall();
+            StringAssert.Contains(vm.Status, "导入官方 4.5.2 ZIP");
+            instances.SelectInstanceCommand.Execute(card);
+            home.RefreshFromSettingsAndEnvironment();
             Assert.ThrowsException<InvalidDataException>(() => PcSmapiInstance.Resolve(pc, "../Test"));
             File.Delete(Path.Combine(version, PcSmapiInstance.Entry));
             home.RefreshFromSettingsAndEnvironment();
@@ -64,6 +75,81 @@ public sealed class AndroidVersionSelectionTests
         }
         finally
         {
+            PlatformInstalledGames.Current = previous;
+            root.Delete(true);
+        }
+    }
+
+    [TestMethod]
+    public async Task MobileProbe_DisablesLaunchAndDiscardsOldSelectionWhileWorkerIsBusy()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-mobile-probe-");
+        var previous = PlatformInstalledGames.Current;
+        using var release = new ManualResetEventSlim();
+        try
+        {
+            var session = global::Avalonia.Headless.HeadlessUnitTestSession.GetOrStartForAssembly(typeof(AvaloniaUiSmokeTests).Assembly);
+            await session.Dispatch(async () =>
+            {
+                var pc = root.CreateSubdirectory("game-steam-12").FullName;
+                File.WriteAllText(Path.Combine(pc, "Stardew Valley.dll"), "fixture");
+                var platform = new FakePlatform { Steam = pc };
+                const string package = "com.chucklefish.stardewvalley";
+                platform.Games.Add(new(package, "旧 Android 选择", "1.6.15"));
+                PlatformInstalledGames.Current = platform;
+                var store = new AppUserSettingsStore(root.CreateSubdirectory("config").FullName);
+                store.Save(new AppUserSettings { AndroidSelectedPackageName = package });
+                var locale = new LocalizationService(store);
+                var home = new LaunchPageViewModel(new FakeLocator(), new FakeProcess(), store, locale, new ImageResourceService(locale));
+                Assert.IsTrue(home.CanLaunchGame);
+                var started = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var uiThread = Environment.CurrentManagedThreadId;
+                platform.BeforeGetGames = () =>
+                {
+                    started.TrySetResult(Environment.CurrentManagedThreadId);
+                    if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException();
+                };
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                var oldProbe = home.RefreshMobileInstanceAsync();
+                Assert.AreNotEqual(uiThread, await started.Task.WaitAsync(timeout.Token));
+                Assert.IsTrue(home.IsRefreshingMobileInstance);
+                Assert.IsFalse(home.CanLaunchGame);
+                Assert.IsFalse(home.CanOpenVersionSettings);
+                await home.LaunchGameCommand.ExecuteAsync(null);
+                Assert.IsNull(platform.LastLaunched);
+
+                store.Save(new AppUserSettings { PreferredInstancePath = pc, PreferredLaunchMode = "Vanilla", InstanceName = "新 PC 选择" });
+                var latest = home.RefreshMobileInstanceAsync();
+                var publishedOld = false;
+                home.PropertyChanged += (_, e) =>
+                {
+                    if (e.PropertyName == nameof(home.CanLaunchGame) && home.CanLaunchGame &&
+                        home.InstanceName == "旧 Android 选择") publishedOld = true;
+                };
+                release.Set();
+                await Task.WhenAll(oldProbe, latest).WaitAsync(timeout.Token);
+                Assert.IsFalse(publishedOld);
+                Assert.IsFalse(home.IsRefreshingMobileInstance);
+                Assert.AreEqual("新 PC 选择", home.InstanceName);
+                Assert.IsTrue(home.CanLaunchGame);
+                await home.LaunchGameCommand.ExecuteAsync(null);
+                Assert.AreEqual(pc, platform.Started.Path);
+                Assert.IsNull(platform.LastLaunched);
+
+                // An unsuccessful refresh cannot reuse a previously valid target.
+                store.Save(new AppUserSettings { AndroidSelectedPackageName = package });
+                platform.BeforeGetGames = () => throw new IOException("synthetic failure");
+                await home.RefreshMobileInstanceAsync().WaitAsync(timeout.Token);
+                Assert.IsFalse(home.CanLaunchGame);
+                Assert.IsFalse(home.HasInstances);
+                Assert.IsFalse(home.IsRefreshingMobileInstance);
+                StringAssert.Contains(home.StatusSubline, "无法检查本地游戏");
+                return true;
+            }, CancellationToken.None);
+        }
+        finally
+        {
+            release.Set();
             PlatformInstalledGames.Current = previous;
             root.Delete(true);
         }
@@ -174,6 +260,9 @@ public sealed class AndroidVersionSelectionTests
                 new DialogService(), new RemoteCatalogService(store), new SVL.Avalonia.Services.SmapiInstallService(),
                 new SmapiDownloadService(new HttpDownloadService(store), new NxmLinkParser()), new CommunityLocalizationService(store));
             Assert.IsTrue(vm.IsAndroidModStaging);
+            StringAssert.Contains(vm.NoSmapiHintText, "尚不能加载 Mod");
+            vm.SwitchToAutoInstall();
+            StringAssert.Contains(vm.Status, "仅准备运行文件");
             Assert.IsTrue(vm.CanManageMods);
             Assert.IsFalse(vm.CanShowPcVersionSections);
             Assert.IsFalse(vm.CanChangeSmapiVersion);
@@ -246,6 +335,50 @@ public sealed class AndroidVersionSelectionTests
         }
     }
 
+    [TestMethod]
+    public async Task PcSmapiPicker_CancelAndReadFailure_DoNotChangeSelectionAndAllowRetry()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-pc-picker-");
+        var previousPlatform = PlatformInstalledGames.Current;
+        var previousBridge = DialogService.PlatformDialogBridge;
+        try
+        {
+            var pc = root.CreateSubdirectory("game-steam-test").FullName;
+            Directory.CreateDirectory(Path.Combine(pc, "Content"));
+            File.WriteAllText(Path.Combine(pc, "Stardew Valley.dll"), "fixture");
+            var platform = new FakePlatform { Steam = pc };
+            PlatformInstalledGames.Current = platform;
+            var dialogs = new FakeDialogs();
+            DialogService.PlatformDialogBridge = dialogs;
+            var store = new AppUserSettingsStore(root.CreateSubdirectory("config").FullName);
+            store.Save(new AppUserSettings { PreferredInstancePath = pc, PreferredLaunchMode = "Vanilla" });
+            var locale = new LocalizationService(store);
+            var vm = new VersionSettingsPageViewModel(store, new FakeLocator(), locale, new ImageResourceService(locale),
+                new DialogService(), new RemoteCatalogService(store), new SVL.Avalonia.Services.SmapiInstallService(),
+                new SmapiDownloadService(new HttpDownloadService(store), new NxmLinkParser()), new CommunityLocalizationService(store));
+            Assert.IsTrue(vm.IsMobilePc);
+            await vm.InstallMobilePcSmapiCommand.ExecuteAsync(null);
+            StringAssert.Contains(vm.Status, "已取消选择安装包");
+            Assert.IsFalse(vm.IsInstallingSmapi);
+            dialogs.PickerFailure = new IOException("文件提供器读取失败");
+            await vm.InstallMobilePcSmapiCommand.ExecuteAsync(null);
+            StringAssert.Contains(vm.Status, "文件提供器读取失败");
+            Assert.IsFalse(vm.IsInstallingSmapi);
+            Assert.AreEqual(pc, store.Load().PreferredInstancePath);
+            Assert.IsFalse(Directory.Exists(Path.Combine(pc, "versions")));
+            dialogs.PickerFailure = null;
+            await vm.InstallMobilePcSmapiCommand.ExecuteAsync(null);
+            StringAssert.Contains(vm.Status, "已取消选择安装包");
+            Assert.IsFalse(vm.IsInstallingSmapi);
+        }
+        finally
+        {
+            PlatformInstalledGames.Current = previousPlatform;
+            DialogService.PlatformDialogBridge = previousBridge;
+            root.Delete(true);
+        }
+    }
+
     private sealed class FakePlatform : IPlatformInstalledGames
     {
         public string? Steam { get; set; }
@@ -255,7 +388,12 @@ public sealed class AndroidVersionSelectionTests
         public List<PlatformInstalledGame> Games { get; } = [];
         public string? StagingRoot { get; set; }
         public string? LastLaunched { get; private set; }
-        public IReadOnlyList<PlatformInstalledGame> GetInstalledGames() => Games;
+        public Action? BeforeGetGames { get; set; }
+        public IReadOnlyList<PlatformInstalledGame> GetInstalledGames()
+        {
+            BeforeGetGames?.Invoke();
+            return Games;
+        }
         public string? GetModStagingRoot(string packageName) =>
             Games.Any(game => game.PackageName == packageName) ? StagingRoot : null;
         public bool TryLaunch(string packageName, out string message)
@@ -273,7 +411,9 @@ public sealed class AndroidVersionSelectionTests
         public Task<bool> ShowConfirmAsync(string title, string message) => Task.FromResult(true);
         public Task<string?> ShowInputAsync(string title, string message, string defaultValue) => Task.FromResult<string?>(null);
         public Task ShowMessageAsync(string title, string message) => Task.CompletedTask;
-        public Task<string?> PickFilePathAsync(string title, IReadOnlyList<FilePickerFileType>? types = null) => Task.FromResult(FilePath);
+        public Exception? PickerFailure { get; set; }
+        public Task<string?> PickFilePathAsync(string title, IReadOnlyList<FilePickerFileType>? types = null) =>
+            PickerFailure is { } error ? Task.FromException<string?>(error) : Task.FromResult(FilePath);
         public Task<ModInstallTargetDialogResult> ShowModInstallTargetDialogAsync(
             IReadOnlyList<(string DisplayName, string TargetPath)> targets, string title, string? selectedPath, string? message) =>
             Task.FromResult(new ModInstallTargetDialogResult(ModInstallTargetDialogAction.Confirm, IconChoice));

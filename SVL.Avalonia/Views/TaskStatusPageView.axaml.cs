@@ -9,6 +9,9 @@ public partial class TaskStatusPageView : UserControl
         InitializeComponent();
         if (OperatingSystem.IsAndroid())
         {
+            if (Resources.TryGetResource("MobileTaskCard", null, out var template) &&
+                template is global::Avalonia.Controls.Templates.IDataTemplate mobileTemplate)
+                VirtualTaskList.ItemTemplate = mobileTemplate;
             var header = this.FindControl<Grid>("TaskListHeader")!;
             var button = this.FindControl<Button>("ClearCompletedButton")!;
             header.ColumnDefinitions = new ColumnDefinitions("*");
@@ -22,9 +25,21 @@ public partial class TaskStatusPageView : UserControl
         }
     }
 
+    private void VirtualTaskList_SelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (DataContext is SVL.Avalonia.ViewModels.TaskStatusPageViewModel vm &&
+            sender is ListBox { SelectedItem: SVL.Avalonia.Models.DownloadTaskItem task } &&
+            !ReferenceEquals(vm.SelectedTask, task))
+            vm.SelectTaskCommand.Execute(task);
+    }
+
+    private bool? _lastCompact;
+
     private void ApplyMobileSizing()
     {
         var compact = Bounds.Height > 0 && Bounds.Height < 300;
+        if (_lastCompact == compact) return;
+        _lastCompact = compact;
         TaskListHeader.Margin = new global::Avalonia.Thickness(0, 0, 0, compact ? 3 : 10);
         ClearCompletedButton.Height = compact ? 28 : 34;
         ClearCompletedButton.MinHeight = 0;

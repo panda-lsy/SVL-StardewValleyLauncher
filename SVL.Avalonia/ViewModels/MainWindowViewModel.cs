@@ -153,12 +153,13 @@ public partial class MainWindowViewModel : ObservableObject
     public MainWindowViewModel(
         AppUserSettingsStore? settingsStore = null,
         InstanceRegistryStore? instanceRegistryStore = null,
-        KeymapPageViewModel? keymapPage = null)
+        KeymapPageViewModel? keymapPage = null,
+        Func<string, bool>? openWebUrl = null)
     {
         KeymapPage = keymapPage;
         _platformInfoService = new PlatformInfoService();
         _gameInstallPathLocator = new GameInstallPathLocator();
-        var externalProcessService = new ExternalProcessService();
+        var externalProcessService = new ExternalProcessService(openWebUrl);
 
         _settingsStore = settingsStore ?? new AppUserSettingsStore();
         _localizationService = new LocalizationService(_settingsStore);
@@ -264,6 +265,9 @@ public partial class MainWindowViewModel : ObservableObject
                 }
             }
 
+            if (OperatingSystem.IsAndroid())
+                basePaths = basePaths.Where(p => PlatformInstalledGames.Current?.SupportsPcGame(p) == true).ToList();
+
             if (basePaths.Count <= 1)
             {
                 return basePaths;
@@ -290,7 +294,10 @@ public partial class MainWindowViewModel : ObservableObject
                 .SelectMany(pathEntry => pathEntry.Instances
                     .Where(instance => instance.IsSmapiInstance &&
                                        !string.IsNullOrWhiteSpace(instance.Path) &&
-                                       System.IO.Directory.Exists(instance.Path))
+                                       System.IO.Directory.Exists(instance.Path) &&
+                                       (!OperatingSystem.IsAndroid() ||
+                                        (PlatformInstalledGames.Current?.SupportsPcGame(instance.Path) == true &&
+                                         SVL.Core.Platform.Services.PcSmapiInstance.IsInstance(instance.Path))))
                     .Select(instance => new ModInstallTarget(
                         instance.Name,
                         instance.Path,
@@ -326,6 +333,8 @@ public partial class MainWindowViewModel : ObservableObject
         DownloadPage.NavigateToModpackSearchRequested += HandleNavigateToModpackSearch;
         DownloadPage.NavigateToSettingsRequested += HandleNavigateToSettingsForNexusLogin;
         DownloadPage.OpenStructuredDetailsRequested += HandleOpenDetailsFromSearch;
+        DownloadPage.OpenAndroidSmapiDetailsRequested += page =>
+            NavigateToPage("Android SMAPI 详情", page, pushCurrentToBackStack: true);
         // SMAPI/Modpack/Collection 安装成功后刷新 LaunchPage/InstancesPage 实例图标
         DownloadPage.InstanceContextChanged += HandleInstanceContextChanged;
         // 在线 Mod 覆盖前自动备份后刷新备份标签，确保批量更新创建的备份立即可见。
@@ -938,6 +947,15 @@ public partial class MainWindowViewModel : ObservableObject
             return;
         }
 
+        // An Android SMAPI NXM callback must not become an ordinary PC Mod task,
+        // even if the user clicked it twice or no matching waiter remains.
+        if (DownloadPage.IsAndroidSmapiNxm(link))
+        {
+            DownloadPage.OpenMobileSmapiSourceCommand.Execute("android-nexus");
+            BringToFrontRequested?.Invoke();
+            return;
+        }
+
         // 先导航到下载页，让用户看到导入状态；入队后 DownloadPage 会再跳任务页。
         NavigateToPage("下载", DownloadPage, clearBackStack: true);
 
@@ -1182,18 +1200,24 @@ public partial class MainWindowViewModel : ObservableObject
             _backStack.Push((CurrentPage, CurrentPageViewModel));
         }
 
+        var watch = System.Diagnostics.Stopwatch.StartNew();
         CurrentPage = page;
         CurrentPageViewModel = viewModel;
+        if (OperatingSystem.IsAndroid()) MobileNavigationTrace.Stage("navigation-switch", watch.Elapsed.TotalMilliseconds);
+        watch.Restart();
+        if (ReferenceEquals(viewModel, DownloadPage)) DownloadPage.EnsureInitialCatalogLoaded();
         RefreshTaskNavNotification();
         OnPropertyChanged(nameof(ShowBackButton));
         OnPropertyChanged(nameof(ShowBrandIdentity));
+        if (OperatingSystem.IsAndroid()) MobileNavigationTrace.Stage("navigation-followup", watch.Elapsed.TotalMilliseconds);
     }
 
     private static bool IsBackPage(string page)
     {
         return string.Equals(page, "实例", StringComparison.Ordinal) ||
                string.Equals(page, "版本设置", StringComparison.Ordinal) ||
-               string.Equals(page, "资源详情", StringComparison.Ordinal);
+               string.Equals(page, "资源详情", StringComparison.Ordinal) ||
+               string.Equals(page, "Android SMAPI 详情", StringComparison.Ordinal);
     }
 
     private void RefreshTaskNavNotification()

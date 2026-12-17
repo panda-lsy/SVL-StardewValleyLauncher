@@ -413,6 +413,7 @@
                       <Button Content="导入 Android SMAPI ZIP" Classes="accent" Command="{Binding AndroidSmapi.PrepareAndroidSmapiCommand}" Margin="0,0,8,6" />
                       <Button Content="检查运行文件" Command="{Binding AndroidSmapi.InspectAndroidSmapiGameCommand}" Margin="0,0,8,6" />
                       <Button Content="查看上游发布" Command="{Binding AndroidSmapi.OpenAndroidSmapiReleaseCommand}" Margin="0,0,8,6" />
+                      <Button Content="A6 宿主诊断" Command="{Binding AndroidSmapi.ProbeNativeHostCommand}" Margin="0,0,8,6" />
                     </WrapPanel>
                     <TextBlock Text="{Binding AndroidSmapi.AndroidSmapiStatus}" TextWrapping="Wrap" />
                   </StackPanel>

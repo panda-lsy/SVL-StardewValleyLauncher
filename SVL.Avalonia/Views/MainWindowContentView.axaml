@@ -43,6 +43,9 @@
     <DataTemplate DataType="vm:ModDetailsPageViewModel">
       <views:ModDetailsPageView />
     </DataTemplate>
+    <DataTemplate DataType="vm:AndroidSmapiDetailsViewModel">
+      <views:AndroidSmapiDetailsView />
+    </DataTemplate>
     <DataTemplate DataType="vm:VersionSettingsPageViewModel">
       <views:VersionSettingsPageView />
     </DataTemplate>
@@ -150,7 +153,7 @@
 
     <Grid x:Name="ShellContent" Grid.Row="1" Margin="16">
       <Border Classes="panel">
-        <ContentControl Content="{Binding CurrentPageViewModel}" />
+        <ContentControl x:Name="PageHost" Content="{Binding CurrentPageViewModel}" />
       </Border>
 
       <controls:DownloadFloatingButton

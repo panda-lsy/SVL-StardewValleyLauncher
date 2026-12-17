@@ -98,6 +98,8 @@ public sealed partial class TaskStatusPageViewModel : FeaturePageViewModelBase
     public string CurrentTaskStatus => SelectedTask?.Status ?? "-";
     public bool CanRetryFailedItems => SelectedTask?.CanRetry ?? false;
     public bool HasSelectedTask => SelectedTask != null;
+    // Null content means the detail template is not instantiated before a selection.
+    public TaskStatusPageViewModel? SelectedTaskDetails => HasSelectedTask ? this : null;
 
     // 代理属性：避免 XAML 中 SelectedTask.XXX 绑定在 null 时报错
     public string SelectedTaskSpeedText => SelectedTask?.SpeedText ?? string.Empty;
@@ -109,6 +111,11 @@ public sealed partial class TaskStatusPageViewModel : FeaturePageViewModelBase
     public string SelectedTaskSubProgressText => SelectedTask?.SubProgressText ?? string.Empty;
     public int SelectedTaskSubProgress => SelectedTask?.SubProgress ?? 0;
     public bool SelectedTaskCanCancel => SelectedTask?.CanCancel ?? false;
+    public string SelectedTaskCancelText => SelectedTask?.TaskKind == Models.DownloadTaskKind.SteamGame ? "暂停下载" : "取消任务";
+    public string SelectedTaskCancelledTitle => SelectedTask?.TaskKind == Models.DownloadTaskKind.SteamGame ? "游戏下载已暂停" : "任务已取消";
+    public string SelectedTaskCancelledHint => SelectedTask?.TaskKind == Models.DownloadTaskKind.SteamGame
+        ? "已验证的下载文件保留。返回游戏本体下载页，选择同一 Steam 版本继续。"
+        : "任务被取消后可移除清理，或在下载页发起新任务。";
     public bool SelectedTaskCanRetry => SelectedTask?.CanRetry ?? false;
     public bool SelectedTaskHasInstalledDirectory => SelectedTask?.HasInstalledDirectory ?? false;
     public string SelectedTaskTargetGamePath => SelectedTask?.TargetGamePath ?? string.Empty;
@@ -189,11 +196,7 @@ public sealed partial class TaskStatusPageViewModel : FeaturePageViewModelBase
     /// <summary>同步任务列表（由 MainWindowViewModel 在 DownloadTasks 集合变化时调用）。</summary>
     public void SyncTasks(IEnumerable<DownloadTaskItem> tasks)
     {
-        Tasks.Clear();
-        foreach (var task in tasks)
-        {
-            Tasks.Add(task);
-        }
+        Services.ObservableListSync.Apply(Tasks, tasks);
 
         // 若当前选中任务已不在列表中，清空选中
         if (SelectedTask != null && !Tasks.Contains(SelectedTask))
@@ -283,11 +286,7 @@ public sealed partial class TaskStatusPageViewModel : FeaturePageViewModelBase
 
     public void SetConflictPreview(IEnumerable<string> previewItems)
     {
-        ConflictPreviewItems.Clear();
-        foreach (var item in previewItems)
-        {
-            ConflictPreviewItems.Add(item);
-        }
+        Services.ObservableListSync.Apply(ConflictPreviewItems, previewItems);
         OnPropertyChanged(nameof(HasConflictPreview));
     }
 
@@ -716,6 +715,10 @@ public sealed partial class TaskStatusPageViewModel : FeaturePageViewModelBase
         OnPropertyChanged(nameof(CurrentTaskStatus));
         OnPropertyChanged(nameof(CanRetryFailedItems));
         OnPropertyChanged(nameof(HasSelectedTask));
+        OnPropertyChanged(nameof(SelectedTaskDetails));
+        OnPropertyChanged(nameof(SelectedTaskCancelText));
+        OnPropertyChanged(nameof(SelectedTaskCancelledTitle));
+        OnPropertyChanged(nameof(SelectedTaskCancelledHint));
         // 通知所有代理属性
         OnPropertyChanged(nameof(SelectedTaskSpeedText));
         OnPropertyChanged(nameof(SelectedTaskHasSpeedInfo));
@@ -4739,9 +4742,11 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
     public bool ShowNoSmapiHint => !IsSmapiInstance;
 
-    public string NoSmapiHintText => OperatingSystem.IsAndroid()
-        ? "当前为原版；Android 的 SMAPI 运行宿主仍在开发。"
-        : "当前为原版，自动安装页可执行 SMAPI 安装/切换流程";
+    public string NoSmapiHintText => IsMobilePc
+        ? "当前未启用 SMAPI；可在自动安装页导入 PC SMAPI 4.5.2 官方 ZIP，创建独立实例。"
+        : IsAndroidModStaging || OperatingSystem.IsAndroid()
+            ? "当前为原版；原生 Android SMAPI 仅支持准备运行文件和暂存 Mod，尚不能加载 Mod。"
+            : "当前为原版，自动安装页可执行 SMAPI 安装/切换流程";
 
     public bool ShowBaseModeModWarning => !IsAndroidModStaging && !IsSmapiInstance && !HasInstalledSmapi;
 
@@ -4754,6 +4759,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowDesktopInstaller))]
     [NotifyPropertyChangedFor(nameof(CanChangeSmapiVersion))]
+    [NotifyPropertyChangedFor(nameof(NoSmapiHintText))]
     private bool _isMobilePc;
 
     public bool ShowDesktopInstaller => !IsAndroidModStaging && !IsMobilePc;
@@ -4766,21 +4772,37 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         var path = _settingsStore.Load().PreferredInstancePath;
         var gameRoot = SVL.Core.Platform.Services.PcSmapiInstance.BaseOf(path);
         if (!platform.SupportsPcGame(gameRoot)) return;
-        if (!await _dialogService.ShowConfirmAsync("新建 SMAPI 4.5.2 实例",
-            "新实例共用 Steam Base 的游戏资源，Mods 和运行文件单独保存。实验性兼容，不支持所有桌面 Mod。" +
-            "Mod 会以 SVL 的应用权限运行，请只使用可信来源。是否选择官方安装 ZIP？")) return;
-        var zip = await _dialogService.BrowseFilePathAsync("选择 SMAPI 4.5.2 安装 ZIP",
-            [new global::Avalonia.Platform.Storage.FilePickerFileType("ZIP 压缩包")
-            {
-                Patterns = ["*.zip"], MimeTypes = ["application/zip", "application/x-zip-compressed"]
-            }]);
-        if (string.IsNullOrEmpty(zip)) return;
         bool Current(AppUserSettings current) => current.PreferredInstancePath == path &&
             string.IsNullOrEmpty(current.AndroidSelectedPackageName);
-        if (!Current(_settingsStore.Load()) || !FlushPendingInstanceSettings()) return;
+        IsInstallingSmapi = true;
         try
         {
-            IsInstallingSmapi = true;
+            if (!await _dialogService.ShowConfirmAsync("新建 SMAPI 4.5.2 实例",
+                "新实例共用 Steam Base 的游戏资源，Mods 和运行文件单独保存。实验性兼容，不支持所有桌面 Mod。" +
+                "Mod 会以 SVL 的应用权限运行，请只使用可信来源。是否选择官方安装 ZIP？"))
+            {
+                Status = "已取消创建 SMAPI 实例。";
+                return;
+            }
+            Status = "请选择下载目录中的官方 SMAPI 4.5.2 ZIP…";
+            var zip = await _dialogService.BrowseFilePathAsync("选择 SMAPI 4.5.2 安装 ZIP",
+                [new global::Avalonia.Platform.Storage.FilePickerFileType("ZIP 压缩包（支持不同文件提供器）")
+                {
+                    // SAF 文件提供器可能把 ZIP 标为 application/octet-stream。
+                    // 不依赖 MIME 作为信任边界；核心安装器仍严格校验大小及官方载荷哈希。
+                    Patterns = ["*.zip"], MimeTypes = ["application/zip", "application/x-zip-compressed", "application/octet-stream"]
+                }]);
+            if (string.IsNullOrEmpty(zip))
+            {
+                Status = "已取消选择安装包。";
+                return;
+            }
+            if (!Current(_settingsStore.Load()))
+            {
+                Status = "所选版本已变化，请重新选择安装包。";
+                return;
+            }
+            if (!FlushPendingInstanceSettings()) return;
             Status = "正在校验并准备独立运行文件…";
             var instance = await platform.InstallPcSmapiAsync(gameRoot, zip);
             var settings = _settingsStore.Load();
@@ -4796,6 +4818,10 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             NotifyInstanceContextChanged();
             Status = $"已创建 {Path.GetFileName(instance)}，可在版本选择中切换。";
             await _dialogService.ShowMessageAsync("安装完成", Status);
+        }
+        catch (OperationCanceledException)
+        {
+            Status = "已取消创建 SMAPI 实例。";
         }
         catch (Exception ex)
         {
@@ -5255,7 +5281,9 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     {
         SelectedSection = "AutoInstall";
         IsModManageSection = false;
-        Status = IsAndroidModStaging ? "Android SMAPI · 准备运行文件" : "自动安装 SMAPI：选择版本并下载安装";
+        Status = IsMobilePc ? "PC SMAPI · 导入官方 4.5.2 ZIP 创建独立实例"
+            : IsAndroidModStaging ? "原生 Android SMAPI · 仅准备运行文件"
+            : "自动安装 SMAPI：选择版本并下载安装";
         if (IsAndroidModStaging && PlatformAndroidSmapi.Current is not null && !AndroidSmapi.AndroidSmapiBusy)
             _ = AndroidSmapi.InspectAndroidSmapiGameCommand.ExecuteAsync(null);
     }
@@ -5361,6 +5389,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
     partial void OnIsAndroidModStagingChanged(bool value)
     {
+        OnPropertyChanged(nameof(NoSmapiHintText));
         OnPropertyChanged(nameof(ShowDesktopInstaller));
         OnPropertyChanged(nameof(CanManageMods));
         OnPropertyChanged(nameof(CanShowPcVersionSections));

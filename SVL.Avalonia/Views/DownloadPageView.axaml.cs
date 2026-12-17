@@ -75,9 +75,13 @@ public partial class DownloadPageView : UserControl
         }
     }
 
+    private bool? _lastCompact;
+
     private void ApplyMobileSizing()
     {
         var compact = Bounds.Height > 0 && Bounds.Height < 300;
+        if (_lastCompact == compact) return;
+        _lastCompact = compact;
         DownloadSidebarItems.Spacing = compact ? 2 : 6;
         foreach (var category in new[] { GameCategoryAction, SmapiCategoryAction, ModsCategoryAction, ModpacksCategoryAction })
         {

@@ -61,23 +61,22 @@ public sealed class BrowserDownloadFallbackService
             if (_waiters.TryGetValue((modId, fileId), out var existing))
             {
                 existing.Source.TrySetCanceled();
-                existing.Cts.Dispose();
+                // The waiting method owns disposal after cancellation.
                 _waiters.Remove((modId, fileId));
             }
 
             _waiters[(modId, fileId)] = entry;
         }
 
-        // 打开浏览器
-        if (!string.IsNullOrWhiteSpace(browserUrl))
-        {
-            _externalProcessService.TryOpenPath(browserUrl);
-        }
-
-        onWaiting?.Invoke("请在浏览器中点击 Manual Download，启动器将自动接管...");
-
         try
         {
+            if (entry.Source.Task.IsCompleted) return await entry.Source.Task;
+            if (!string.IsNullOrWhiteSpace(browserUrl) && !_externalProcessService.TryOpenUrl(browserUrl))
+            {
+                onWaiting?.Invoke("无法打开系统浏览器，请重试下载。");
+                return null;
+            }
+            onWaiting?.Invoke("请在浏览器中选择 Mod manager download（非会员按网站提示确认 Slow download），然后返回 SVL。");
             var completed = await Task.WhenAny(
                 entry.Source.Task,
                 Task.Delay(TimeSpan.FromMinutes(30), entry.Cts.Token));
@@ -136,22 +135,22 @@ public sealed class BrowserDownloadFallbackService
             if (_modWaiters.TryGetValue(modId, out var existing))
             {
                 existing.Source.TrySetCanceled();
-                existing.Cts.Dispose();
+                // The waiting method owns disposal after cancellation.
                 _modWaiters.Remove(modId);
             }
 
             _modWaiters[modId] = entry;
         }
 
-        if (!string.IsNullOrWhiteSpace(browserUrl))
-        {
-            _externalProcessService.TryOpenPath(browserUrl);
-        }
-
-        onWaiting?.Invoke("请在浏览器中点击 Manual Download，启动器将自动接管文件回调...");
-
         try
         {
+            if (entry.Source.Task.IsCompleted) return await entry.Source.Task;
+            if (!string.IsNullOrWhiteSpace(browserUrl) && !_externalProcessService.TryOpenUrl(browserUrl))
+            {
+                onWaiting?.Invoke("无法打开系统浏览器，请重试下载。");
+                return null;
+            }
+            onWaiting?.Invoke("请在浏览器中选择 Mod manager download，确认所需文件后返回 SVL。");
             var completed = await Task.WhenAny(
                 entry.Source.Task,
                 Task.Delay(TimeSpan.FromMinutes(30), entry.Cts.Token));
@@ -217,23 +216,22 @@ public sealed class BrowserDownloadFallbackService
             if (_collectionWaiters.TryGetValue(key, out var existing))
             {
                 existing.Source.TrySetCanceled();
-                existing.Cts.Dispose();
+                // The waiting method owns disposal after cancellation.
                 _collectionWaiters.Remove(key);
             }
 
             _collectionWaiters[key] = entry;
         }
 
-        // 打开浏览器
-        if (!string.IsNullOrWhiteSpace(browserUrl))
-        {
-            _externalProcessService.TryOpenPath(browserUrl);
-        }
-
-        onWaiting?.Invoke("请在浏览器中点击 Add collection，启动器将自动接管...");
-
         try
         {
+            if (entry.Source.Task.IsCompleted) return await entry.Source.Task;
+            if (!string.IsNullOrWhiteSpace(browserUrl) && !_externalProcessService.TryOpenUrl(browserUrl))
+            {
+                onWaiting?.Invoke("无法打开系统浏览器，请重试下载。");
+                return null;
+            }
+            onWaiting?.Invoke("请在浏览器中点击 Add collection，按网站提示授权后返回 SVL。");
             var completed = await Task.WhenAny(
                 entry.Source.Task,
                 Task.Delay(TimeSpan.FromMinutes(30), entry.Cts.Token));
@@ -271,7 +269,8 @@ public sealed class BrowserDownloadFallbackService
     public bool HandleNxmCallback(string nxmLink)
     {
         if (string.IsNullOrWhiteSpace(nxmLink) ||
-            !_nxmLinkParser.TryParse(nxmLink, out var info, out _))
+            !_nxmLinkParser.TryParse(nxmLink, out var info, out _) ||
+            !string.Equals(info.GameDomain, "stardewvalley", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
@@ -288,14 +287,10 @@ public sealed class BrowserDownloadFallbackService
                     return entry.Source.TrySetResult(nxmLink);
                 }
 
-                // revision 为 -1（最新）时，匹配任意 revision 的等待（取第一个匹配的）
-                foreach (var kvp in _collectionWaiters)
-                {
-                    if (string.Equals(kvp.Key.Slug, info.CollectionSlug, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return kvp.Value.Source.TrySetResult(nxmLink);
-                    }
-                }
+                // 只有请求 latest 的等待允许接收具体 revision；固定版本不可串包。
+                if (info.RevisionNumber > 0 &&
+                    _collectionWaiters.TryGetValue((info.CollectionSlug, -1), out var latest))
+                    return latest.Source.TrySetResult(nxmLink);
             }
 
             return false;
@@ -334,7 +329,7 @@ public sealed class BrowserDownloadFallbackService
             foreach (var entry in _waiters.Values)
             {
                 entry.Source.TrySetCanceled();
-                entry.Cts.Dispose();
+                // The waiting method owns disposal.
             }
 
             _waiters.Clear();
@@ -342,7 +337,7 @@ public sealed class BrowserDownloadFallbackService
             foreach (var entry in _modWaiters.Values)
             {
                 entry.Source.TrySetCanceled();
-                entry.Cts.Dispose();
+                // The waiting method owns disposal.
             }
 
             _modWaiters.Clear();
@@ -350,7 +345,7 @@ public sealed class BrowserDownloadFallbackService
             foreach (var entry in _collectionWaiters.Values)
             {
                 entry.Source.TrySetCanceled();
-                entry.Cts.Dispose();
+                // The waiting method owns disposal.
             }
 
             _collectionWaiters.Clear();

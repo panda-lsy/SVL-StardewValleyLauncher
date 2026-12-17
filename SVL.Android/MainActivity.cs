@@ -1,5 +1,6 @@
 using global::Android.App;
 using global::Android.Content.PM;
+using global::Android.Content;
 using Avalonia.Android;
 using global::Android.OS;
 using global::Android.Views;
@@ -11,30 +12,153 @@ namespace SVL.Android;
     Icon = "@drawable/icon",
     MainLauncher = true,
     Exported = true,
+    LaunchMode = LaunchMode.SingleTop,
     // 硬性锁定横屏，正反横屏可随设备转向切换；不允许竖屏导致桌面布局挤压。
     ScreenOrientation = ScreenOrientation.SensorLandscape,
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.UiMode)]
+[IntentFilter([Intent.ActionView], Categories = [Intent.CategoryDefault, Intent.CategoryBrowsable],
+    DataScheme = "nxm", DataHost = "stardewvalley")]
 public sealed class MainActivity : AvaloniaMainActivity<MobileApp>
 {
     internal static MainActivity? Current { get; private set; }
+    private MobileFrameProbe? _frameProbe;
+    private int _surfaceHintGeneration;
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
         Current = this;
+        SVL.Avalonia.Services.MobileNavigationTrace.Sink =
+            message => global::Android.Util.Log.Info("SVL.Navigation", message);
+        if (CacheDir?.AbsolutePath is { } cache) _frameProbe = new MobileFrameProbe(cache);
         EnableImmersiveLandscape(Window);
+        ReceiveNxm(Intent);
+    }
+
+    protected override void OnNewIntent(Intent? intent)
+    {
+        base.OnNewIntent(intent);
+        ReceiveNxm(intent);
+    }
+
+    private static void ReceiveNxm(Intent? intent)
+    {
+        if (intent?.Action == Intent.ActionView && intent.DataString is { } link)
+            MobileApp.ReceiveNxm(link);
+    }
+
+    public override bool DispatchTouchEvent(MotionEvent? ev)
+    {
+        if (ev?.ActionMasked == MotionEventActions.Down)
+            _frameProbe?.Start(Window?.DecorView?.Display?.RefreshRate ?? 60);
+        return base.DispatchTouchEvent(ev);
+    }
+
+    protected override void OnPause()
+    {
+        _frameProbe?.Stop();
+        ++_surfaceHintGeneration;
+        ApplySurfaceRefreshHint(0);
+        base.OnPause();
     }
 
     protected override void OnDestroy()
     {
-        if (ReferenceEquals(Current, this)) Current = null;
+        ++_surfaceHintGeneration;
+        _frameProbe?.Stop();
+        _frameProbe?.Dispose();
+        _frameProbe = null;
+        if (ReferenceEquals(Current, this))
+        {
+            Current = null;
+            SVL.Avalonia.Services.MobileNavigationTrace.Sink = null;
+        }
         base.OnDestroy();
     }
 
     public override void OnWindowFocusChanged(bool hasFocus)
     {
         base.OnWindowFocusChanged(hasFocus);
-        if (hasFocus) EnableImmersiveLandscape(Window);
+        if (hasFocus)
+        {
+            EnableImmersiveLandscape(Window);
+            ApplyLauncherRefreshRate();
+        }
+        else
+        {
+            ++_surfaceHintGeneration;
+            ApplySurfaceRefreshHint(0);
+        }
+    }
+
+    private void ApplyLauncherRefreshRate()
+    {
+        if (Window is not { } window || window.DecorView?.Display is not { } display ||
+            display.GetMode() is not { } mode || window.Attributes is not { } attributes) return;
+        try
+        {
+            var peak = global::Android.Provider.Settings.System.GetFloat(ContentResolver, "peak_refresh_rate", 0f);
+            var power = GetSystemService(PowerService) as PowerManager;
+            var rate = SVL.Core.Platform.Services.LauncherRefreshRatePolicy.Select(peak,
+                power?.IsPowerSaveMode != false, display.GetSupportedModes()!
+                    .Where(m => m.PhysicalWidth == mode.PhysicalWidth && m.PhysicalHeight == mode.PhysicalHeight)
+                    .Select(m => m.RefreshRate));
+            if (Math.Abs(attributes.PreferredRefreshRate - rate) > 0.1f)
+            {
+                attributes.PreferredRefreshRate = rate;
+                window.Attributes = attributes;
+            }
+            global::Android.Util.Log.Info("SVL.FramePacing", $"launcher window refresh hint={rate:F1}Hz, current={display.RefreshRate:F1}Hz");
+            // A SurfaceView can be recreated after a focus/resume transition.
+            // Apply an independent vote to the actual launcher buffer surface.
+            // No frame-production loop or global display setting is changed.
+            var generation = ++_surfaceHintGeneration;
+            ApplySurfaceRefreshHint(rate);
+            foreach (var delay in new[] { 200, 1000 })
+                window.DecorView.PostDelayed(() =>
+                {
+                    if (generation == _surfaceHintGeneration && HasWindowFocus && !IsFinishing && !IsDestroyed)
+                        ApplySurfaceRefreshHint(rate);
+                }, delay);
+        }
+        catch (Exception ex)
+        {
+            global::Android.Util.Log.Warn("SVL.FramePacing", $"refresh hint unavailable: {ex.GetType().Name}");
+        }
+    }
+
+    private void ApplySurfaceRefreshHint(float rate)
+    {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(30) || Window?.PeekDecorView() is not { } root) return;
+        try
+        {
+            var surfaces = EnumerateSurfaceViews(root)
+                .Where(view => view.IsShown && view.Holder?.Surface?.IsValid == true).ToArray();
+            // Never change an unrelated overlay or guess which of multiple
+            // surfaces belongs to Avalonia. The launcher normally owns one.
+            if (surfaces.Length != 1) return;
+            var surface = surfaces[0].Holder!.Surface!;
+            const int compatibilityDefault = 0; // Surface.FRAME_RATE_COMPATIBILITY_DEFAULT
+            const int onlyIfSeamless = 0;       // Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS
+            if (OperatingSystem.IsAndroidVersionAtLeast(31))
+                surface.SetFrameRate(rate, compatibilityDefault, onlyIfSeamless);
+            else surface.SetFrameRate(rate, compatibilityDefault);
+            global::Android.Util.Log.Info("SVL.FramePacing", $"launcher surface refresh hint={rate:F1}Hz");
+        }
+        catch (Exception ex)
+        {
+            global::Android.Util.Log.Warn("SVL.FramePacing", $"surface hint unavailable: {ex.GetType().Name}");
+        }
+    }
+
+    private static IEnumerable<SurfaceView> EnumerateSurfaceViews(View view)
+    {
+        if (view is SurfaceView surface) yield return surface;
+        if (view is ViewGroup group)
+            for (var index = 0; index < group.ChildCount; index++)
+                if (group.GetChildAt(index) is { } child)
+                    foreach (var descendant in EnumerateSurfaceViews(child))
+                        yield return descendant;
     }
 
     internal static void EnableImmersiveLandscape(Window? window)

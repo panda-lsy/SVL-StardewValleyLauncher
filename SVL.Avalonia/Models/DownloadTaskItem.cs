@@ -19,7 +19,10 @@ public enum DownloadTaskKind
     /// <summary>Curseforge 格式整合包（manifest.json + overrides/）。</summary>
     CurseforgeModpack,
     /// <summary>Nexus Collection 7z 包安装（collection.json + Phase 分阶段）。</summary>
-    NexusCollection
+    NexusCollection,
+    /// <summary>由 Steam 下载器独立执行的游戏本体任务，不走 Mod 队列。</summary>
+    SteamGame,
+    AndroidSmapi
 }
 
 public enum DownloadTaskAction
@@ -522,7 +525,7 @@ public partial class DownloadTaskItem : ObservableObject
                 DownloadTaskState.Resolving or DownloadTaskState.Downloading or DownloadTaskState.Installing => Status,
                 DownloadTaskState.Completed => "成功",
                 DownloadTaskState.Failed => "失败",
-                DownloadTaskState.Cancelled => "已取消",
+                DownloadTaskState.Cancelled => TaskKind == DownloadTaskKind.SteamGame ? Status : "已取消",
                 _ => Status
             };
         }

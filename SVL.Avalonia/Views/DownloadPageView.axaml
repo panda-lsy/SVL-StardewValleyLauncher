@@ -490,19 +490,73 @@
                 </Border>
               </StackPanel>
             </Border>
-            <Border Classes="hintCard" IsVisible="{Binding ShowAndroidSmapiPreparation}">
-              <StackPanel Spacing="8">
-                <TextBlock Text="Android SMAPI" Classes="hintTitle" />
-                <TextBlock Text="需要手机上安装的 Android 原版和 Android SMAPI ZIP。Steam 电脑版不适用，目前仅准备运行文件。"
-                           TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
-                <WrapPanel IsEnabled="{Binding !AndroidSmapi.AndroidSmapiBusy}">
-                  <Button Content="检查运行文件" Command="{Binding AndroidSmapi.InspectAndroidSmapiGameCommand}" Margin="0,0,8,6" />
-                  <Button Content="导入 Android SMAPI ZIP" Classes="accent" Command="{Binding AndroidSmapi.PrepareAndroidSmapiCommand}" Margin="0,0,8,6" />
-                  <Button Content="查看上游发布" Command="{Binding AndroidSmapi.OpenAndroidSmapiReleaseCommand}" Margin="0,0,8,6" />
-                </WrapPanel>
-                <TextBlock Text="{Binding AndroidSmapi.AndroidSmapiStatus}" TextWrapping="Wrap" />
-              </StackPanel>
-            </Border>
+            <StackPanel Spacing="8" IsVisible="{Binding ShowAndroidSmapiPreparation}">
+              <Border Classes="hintCard">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                  <Border Width="44" Height="44" Background="{DynamicResource IconBg}" CornerRadius="6" VerticalAlignment="Center">
+                    <Image Source="avares://SVL.Avalonia/Assets/Icons/Modded.png" Width="36" Height="36" Stretch="Uniform" />
+                  </Border>
+                  <StackPanel Grid.Column="1" Margin="10,0,8,0" Spacing="4" VerticalAlignment="Center">
+                    <TextBlock Text="SMAPI · Curseforge" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <TextBlock Text="电脑版 · 官方 SMAPI 安装包" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  </StackPanel>
+                  <Button Grid.Column="2" Content="进入详情" Command="{Binding OpenMobileSmapiSourceCommand}"
+                          CommandParameter="curseforge" VerticalAlignment="Center" />
+                </Grid>
+              </Border>
+              <Border Classes="hintCard">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                  <Border Width="44" Height="44" Background="{DynamicResource IconBg}" CornerRadius="6" VerticalAlignment="Center">
+                    <Image Source="avares://SVL.Avalonia/Assets/Icons/Modded.png" Width="36" Height="36" Stretch="Uniform" />
+                  </Border>
+                  <StackPanel Grid.Column="1" Margin="10,0,8,0" Spacing="4" VerticalAlignment="Center">
+                    <TextBlock Text="SMAPI · NexusMods" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <TextBlock Text="电脑版 · 官方 SMAPI 安装包" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  </StackPanel>
+                  <Button Grid.Column="2" Content="进入详情" Command="{Binding OpenMobileSmapiSourceCommand}"
+                          CommandParameter="nexusmods" VerticalAlignment="Center" />
+                </Grid>
+              </Border>
+              <Border Classes="hintCard">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                  <Border Width="44" Height="44" Background="{DynamicResource IconBg}" CornerRadius="6" VerticalAlignment="Center">
+                    <Image Source="avares://SVL.Avalonia/Assets/Icons/Modded.png" Width="36" Height="36" Stretch="Uniform" />
+                  </Border>
+                  <StackPanel Grid.Column="1" Margin="10,0,8,0" Spacing="4" VerticalAlignment="Center">
+                    <TextBlock Text="SMAPI · GitHub" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <TextBlock Text="电脑版 · 官方发布与版本列表" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  </StackPanel>
+                  <Button Grid.Column="2" Content="进入详情" Command="{Binding OpenMobileSmapiSourceCommand}"
+                          CommandParameter="github" VerticalAlignment="Center" />
+                </Grid>
+              </Border>
+              <Border Classes="hintCard">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                  <Border Width="44" Height="44" Background="{DynamicResource IconBg}" CornerRadius="6" VerticalAlignment="Center">
+                    <Image Source="avares://SVL.Avalonia/Assets/Icons/Modded.png" Width="36" Height="36" Stretch="Uniform" />
+                  </Border>
+                  <StackPanel Grid.Column="1" Margin="10,0,8,0" Spacing="4" VerticalAlignment="Center">
+                    <TextBlock Text="SMAPI Android · NexusMods" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <TextBlock Text="安卓版 · 下载原生 Android SMAPI ZIP" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  </StackPanel>
+                  <Button Grid.Column="2" Content="进入详情" Command="{Binding OpenMobileSmapiSourceCommand}"
+                          CommandParameter="android-nexus" VerticalAlignment="Center" />
+                </Grid>
+              </Border>
+              <Border Classes="hintCard">
+                <Grid ColumnDefinitions="Auto,*,Auto">
+                  <Border Width="44" Height="44" Background="{DynamicResource IconBg}" CornerRadius="6" VerticalAlignment="Center">
+                    <Image Source="avares://SVL.Avalonia/Assets/Icons/Modded.png" Width="36" Height="36" Stretch="Uniform" />
+                  </Border>
+                  <StackPanel Grid.Column="1" Margin="10,0,8,0" Spacing="4" VerticalAlignment="Center">
+                    <TextBlock Text="SMAPI Android · GitHub" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <TextBlock Text="安卓版 · 上游发布与兼容说明" FontSize="12" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" />
+                  </StackPanel>
+                  <Button Grid.Column="2" Content="进入详情" Command="{Binding OpenMobileSmapiSourceCommand}"
+                          CommandParameter="android-github" VerticalAlignment="Center" />
+                </Grid>
+              </Border>
+            </StackPanel>
             <Border Classes="hintCard" IsVisible="{Binding ShowDesktopSmapiCatalog}">
               <StackPanel Spacing="10">
                 <TextBlock Text="SMAPI 搜索结果" Classes="hintTitle" />
