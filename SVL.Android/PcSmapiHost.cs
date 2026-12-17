@@ -65,6 +65,20 @@ internal sealed class PcSmapiHost : IDisposable
 
     private Assembly? Resolve(AssemblyLoadContext context, AssemblyName name)
     {
+#if SVL_A7_PCSMAPI_HARMONY
+        Assembly? hostHarmony = name.Name switch
+        {
+            "0Harmony" => typeof(HarmonyLib.Harmony).Assembly,
+            "MonoMod.Core" => typeof(MonoMod.Core.Platforms.PlatformTriple).Assembly,
+            "MonoMod.Utils" => typeof(MonoMod.Utils.DynamicMethodDefinition).Assembly,
+            _ => null
+        };
+        if (hostHarmony is not null)
+        {
+            global::Android.Util.Log.Info("SVL.PcHost", $"Redirected {name.Name} ({name.Version}) -> {hostHarmony.GetName().Version}");
+            return hostHarmony;
+        }
+#endif
         if (name.Name is not ("SMAPI.Toolkit" or "SMAPI.Toolkit.CoreInterfaces" or "Markdig" or
             "0Harmony" or "MonoMod.Common" or "Mono.Cecil.Mdb" or "Mono.Cecil.Pdb" or
             "Newtonsoft.Json" or "Pathoschild.Http.Client" or "Pintail" or
@@ -81,6 +95,11 @@ internal sealed class PcSmapiHost : IDisposable
         PcSmapiStatus.Report = _report;
         PcSmapiStatus.BaseDirectory = PcSmapiInstance.BaseOf(_instance);
         PcSmapiStatus.InstanceDirectory = _instance;
+#if SVL_A7_PCSMAPI_HARMONY
+        SvlAndroidMonoModSystem.EnsureInstalled(msg => global::Android.Util.Log.Info("SVL.PcHost", msg));
+        global::Android.Util.Log.Info("SVL.PcHost",
+            $"Host Harmony active: {typeof(HarmonyLib.Harmony).Assembly.GetName().Version}; compiled={System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled}");
+#endif
         AssemblyLoadContext.Default.Resolving += Resolve;
         using var input = new MemoryStream(_entry, writable: false);
         var assembly = AssemblyLoadContext.Default.LoadFromStream(input);
@@ -180,6 +199,15 @@ internal sealed class PcSmapiHost : IDisposable
             method.Body = new Mono.Cecil.Cil.MethodBody(method);
             method.Body.GetILProcessor().Emit(OpCodes.Ret);
         }
+        // Android 没有 stdin 控制台。即使旧实例或用户编辑后的 config.user.json 未禁用
+        // ListenForConsoleInput，也不能让后台线程调用 Console.ReadLine 触发未捕获的
+        // PlatformNotSupportedException 终止整个游戏进程。
+        var logManager = module.GetType("StardewModdingAPI.Framework.Logging.LogManager")
+            ?? throw new InvalidDataException("SMAPI 日志管理器类型不匹配。");
+        var consoleLoop = logManager.Methods.Single(m => m.Name == "RunConsoleInputLoop" &&
+            m.ReturnType.MetadataType == MetadataType.Void && m.Parameters.Count == 4);
+        consoleLoop.Body = new Mono.Cecil.Cil.MethodBody(consoleLoop);
+        consoleLoop.Body.GetILProcessor().Emit(OpCodes.Ret);
         using var adapted = new MemoryStream();
         module.Write(adapted);
         return adapted.ToArray();

@@ -54,6 +54,21 @@ internal sealed class SvlAndroidMonoModSystem : ISystem
     private static readonly object InitGate = new();
     private static bool _installed;
 
+    [System.Runtime.CompilerServices.MethodImpl(
+        System.Runtime.CompilerServices.MethodImplOptions.NoInlining |
+        System.Runtime.CompilerServices.MethodImplOptions.NoOptimization)]
+    private static int IflagsProbe(int value) => value + 1;
+
+    public static void EnsureInstalled(Action<string> record)
+    {
+        if (IflagsProbe(0) != 1) throw new InvalidOperationException("Iflags probe mismatch.");
+        var probe = typeof(SvlAndroidMonoModSystem).GetMethod(
+            nameof(IflagsProbe),
+            BindingFlags.Static | BindingFlags.NonPublic)!;
+        System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod(probe.MethodHandle);
+        EnsureInstalled(probe, record);
+    }
+
     public static void EnsureInstalled(MethodInfo probeMethod, Action<string> record)
     {
         lock (InitGate)

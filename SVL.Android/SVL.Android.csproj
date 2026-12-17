@@ -63,6 +63,10 @@
     <DefineConstants>$(DefineConstants);SVL_A7_HARMONY_V243</DefineConstants>
     <_SvlA7V243Dir>$(MSBuildProjectDirectory)/../artifacts/android-preview/a7-nuget-audit/candidates-v243</_SvlA7V243Dir>
   </PropertyGroup>
+  <!-- Opt-in debug-only switch to wire verified host Harmony 2.4.3 into :pcgame SMAPI. -->
+  <PropertyGroup Condition="'$(SvlEnableA7PcSmapiHarmony)' == 'true' And '$(Configuration)' == 'Debug' And '$(SvlA7HarmonyStack)' == 'v243'">
+    <DefineConstants>$(DefineConstants);SVL_A7_PCSMAPI_HARMONY</DefineConstants>
+  </PropertyGroup>
   <ItemGroup Condition="'$(SvlEnableA7HarmonyProbe)' == 'true' And '$(Configuration)' == 'Debug' And '$(SvlA7HarmonyStack)' != 'v243'">
     <Reference Include="0Harmony" HintPath="$(_SvlA7HarmonyPath)" Private="true" />
   </ItemGroup>
@@ -72,10 +76,10 @@
     <Reference Include="MonoMod.Utils" HintPath="$(_SvlA7V243Dir)/MonoMod.Utils.dll" Private="true" />
     <Reference Include="MonoMod.Backports" HintPath="$(_SvlA7V243Dir)/MonoMod.Backports.dll" Private="true" />
     <Reference Include="MonoMod.ILHelpers" HintPath="$(_SvlA7V243Dir)/MonoMod.ILHelpers.dll" Private="true" />
-    <AndroidNativeLibrary Include="$(_SvlA7V243Dir)/libsvl_icache.so" Abi="arm64-v8a" />
+    <Reference Include="MonoMod.Iced" HintPath="$(_SvlA7V243Dir)/MonoMod.Iced.dll" Private="true" />
   </ItemGroup>
   <Target Name="SvlVerifyA7HarmonyProbe" BeforeTargets="ResolveAssemblyReferences"
-          Condition="'$(SvlEnableA7HarmonyProbe)' == 'true' Or '$(SvlA7DisableInterpreter)' == 'true' Or '$(SvlA7HarmonyStack)' != ''">
+          Condition="'$(SvlEnableA7HarmonyProbe)' == 'true' Or '$(SvlA7DisableInterpreter)' == 'true' Or '$(SvlA7HarmonyStack)' != '' Or '$(SvlEnableA7PcSmapiHarmony)' != ''">
     <Error Condition="'$(Configuration)' != 'Debug'" Text="A7 Harmony probe is Debug-only." />
     <Error Condition="'$(SvlA7DisableInterpreter)' == 'true' And '$(SvlEnableA7HarmonyProbe)' != 'true'"
            Text="SvlA7DisableInterpreter requires SvlEnableA7HarmonyProbe=true." />
@@ -83,6 +87,10 @@
            Text="Unsupported SvlA7HarmonyStack value." />
     <Error Condition="'$(SvlA7HarmonyStack)' == 'v243' And ('$(SvlEnableA7HarmonyProbe)' != 'true' Or '$(SvlA7DisableInterpreter)' != 'true')"
            Text="SvlA7HarmonyStack=v243 requires SvlEnableA7HarmonyProbe=true and SvlA7DisableInterpreter=true." />
+    <Error Condition="'$(SvlEnableA7PcSmapiHarmony)' == 'true' And '$(SvlA7HarmonyStack)' != 'v243'"
+           Text="SvlEnableA7PcSmapiHarmony requires SvlA7HarmonyStack=v243." />
+    <Error Condition="'$(SvlEnableA7PcSmapiHarmony)' != '' And '$(SvlEnableA7PcSmapiHarmony)' != 'true' And '$(SvlEnableA7PcSmapiHarmony)' != 'false'"
+           Text="Unsupported SvlEnableA7PcSmapiHarmony value." />
     <Error Condition="'$(SvlA7HarmonyStack)' != 'v243' And !Exists('$(_SvlA7HarmonyPath)')" Text="Verified A7 Harmony candidate missing." />
     <GetFileHash Condition="'$(SvlA7HarmonyStack)' != 'v243'" Files="$(_SvlA7HarmonyPath)" Algorithm="SHA256">
       <Output TaskParameter="Items" ItemName="_SvlA7HarmonyHash" />
@@ -95,7 +103,7 @@
       <_SvlA7V243Expected Include="$(_SvlA7V243Dir)/MonoMod.Utils.dll" Sha256="987ADECB948EE6D6D0D82BA588F8BA41E7C3D38A0EFCC46A5A14A4343333EF29" />
       <_SvlA7V243Expected Include="$(_SvlA7V243Dir)/MonoMod.Backports.dll" Sha256="AC3F32BFD44AAB83ABF71ABDFF6DDE548D57B7C0F8A1FE6D8964E348B4EEAFB1" />
       <_SvlA7V243Expected Include="$(_SvlA7V243Dir)/MonoMod.ILHelpers.dll" Sha256="FDD0E3538340FD78B8F521E62B8CAC1EBB7683AC1F27F6AAEDFC1044B14BF4BB" />
-      <_SvlA7V243Expected Include="$(_SvlA7V243Dir)/libsvl_icache.so" Sha256="E2625F5DF46CA126DDC8B0540051AAF1D436BC59A70C63F5FC86E33DA9F5AB2E" />
+      <_SvlA7V243Expected Include="$(_SvlA7V243Dir)/MonoMod.Iced.dll" Sha256="6F6355BCF21159073C777F36B51F3EDAE7177502B530B8EBA97DAF32F00C239E" />
     </ItemGroup>
     <Error Condition="'$(SvlA7HarmonyStack)' == 'v243' And !Exists('%(_SvlA7V243Expected.Identity)')"
            Text="Verified A7 v243 asset missing: %(_SvlA7V243Expected.Identity)" />
@@ -106,4 +114,5 @@
            Text="A7 v243 asset SHA-256 mismatch: %(_SvlA7V243Hashes.Identity)" />
   </Target>
   <Import Project="Build/SvlMonoGameAudio.targets" />
+  <Import Project="Build/SvlNativeICache.targets" />
 </Project>

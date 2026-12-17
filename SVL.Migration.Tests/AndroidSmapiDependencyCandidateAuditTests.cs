@@ -116,6 +116,55 @@ public sealed class AndroidSmapiDependencyCandidateAuditTests
     }
 
     [TestMethod]
+    public void OptionalOfficialNugetV243Candidates_AuditAndHashMatch()
+    {
+        var root = Environment.GetEnvironmentVariable("SVL_A7_NUGET_AUDIT");
+        if (string.IsNullOrEmpty(root)) { Assert.Inconclusive("Set SVL_A7_NUGET_AUDIT to the verified official package audit directory."); return; }
+        var v243Dir = Path.Combine(root, "candidates-v243");
+        AndroidSmapiDependencyCandidatePin Pin(string name, string version, string hash) =>
+            new(name + ".dll", new(name, Version.Parse(version), "", ""), hash);
+        var pins = new[]
+        {
+            Pin("0Harmony", "2.4.3.0", "6a006c8ff125b44fe02ba1a57a7e4225ca5115e3e7a893275a795932c178f8dd"),
+            Pin("MonoMod.Core", "1.3.6.0", "e8825f6974d496f4e158d2b02d79e49b04261705b806829c604b1dd867c55d15"),
+            Pin("MonoMod.Utils", "25.0.14.0", "987adecb948ee6d6d0d82ba588f8ba41e7c3d38a0efcc46a5a14a4343333ef29"),
+            Pin("MonoMod.Backports", "1.1.2.0", "ac3f32bfd44aab83abf71abdff6dde548d57b7c0f8a1fe6d8964e348b4eeafb1"),
+            Pin("MonoMod.ILHelpers", "1.1.0.0", "fdd0e3538340fd78b8f521e62b8cac1ebb7683ac1f27f6aaedfc1044b14bf4bb"),
+            Pin("MonoMod.Iced", "1.21.0.0", "6f6355bcf21159073c777f36b51f3edae7177502b530b8eba97daf32f00c239e")
+        };
+
+        var staging = Directory.CreateTempSubdirectory("svl-v243-audit-");
+        try
+        {
+            foreach (var pin in pins)
+                File.Copy(Path.Combine(v243Dir, pin.FileName), Path.Combine(staging.FullName, pin.FileName), overwrite: false);
+
+            var audit = AndroidSmapiDependencyCandidateAudit.Inspect(staging.FullName, pins);
+            Assert.AreEqual(6, audit.Assemblies.Count);
+            Assert.IsTrue(audit.LocalVersionDifferences.Any(edge => edge.Contains("MonoMod.ILHelpers") && edge.Contains("MonoMod.Backports")));
+
+            var smapi = new AndroidSmapiAssemblyInventory("StardewModdingAPI.dll", "StardewModdingAPI",
+                new Version(4, 3, 2, 1),
+                [new("0Harmony", new Version(2, 3, 3, 0), "", ""),
+                 new("MonoMod.Utils", new Version(25, 0, 6, 0), "", "")],
+                []);
+            var rootAudit = AndroidSmapiHostDependencyAudit.Summarize([smapi], []);
+            var plan = AndroidSmapiHostResolutionPlan.Create(rootAudit, [], [], audit).ToDictionary(item => item.Name);
+            Assert.IsFalse(plan["0Harmony"].ExactIdentityObserved);
+            Assert.IsFalse(plan["MonoMod.Utils"].ExactIdentityObserved);
+
+            var icachePath = Path.Combine(v243Dir, "libsvl_icache.so");
+            if (File.Exists(icachePath))
+            {
+                Assert.AreEqual(
+                    "e2625f5df46ca126ddc8b0540051aaf1d436bc59a70c63f5fc86e33da9f5ab2e",
+                    Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(icachePath))));
+            }
+        }
+        finally { staging.Delete(true); }
+    }
+
+    [TestMethod]
     public void Inspect_RejectsProtectedFrameworkAndCancellation()
     {
         var root = Directory.CreateTempSubdirectory("svl-candidate-");
