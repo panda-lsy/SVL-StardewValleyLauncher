@@ -8,7 +8,7 @@ using Microsoft.Xna.Framework;
 namespace SVL.Android;
 
 /// <summary>
-/// Only the title-screen character editor may request a native editor. Game objects stay on
+/// Follow the game's focused TextBox across menus and chat. Game objects stay on
 /// the game thread; Android owns the composition buffer and submits a single confirmed value.
 /// </summary>
 internal sealed class PcCharacterInput : GameComponent
@@ -19,10 +19,10 @@ internal sealed class PcCharacterInput : GameComponent
     private readonly PcTouchOverlay _overlay;
     private readonly PcTitleMenuInput _titleInput = new();
     private bool _keysHidden;
-    private readonly PropertyInfo _subMenu, _selected, _text;
+    private readonly PropertyInfo _subMenu, _dispatcher, _subscriber;
+    private readonly PcTextTarget _target;
     private readonly Type _editor;
     private readonly (FieldInfo Field, string Label)[] _fields;
-    private readonly MethodInfo _addCharacter;
     private readonly FieldInfo? _soundBank;
     private bool _loggedAudio;
     private object? _currentMenu;
@@ -44,11 +44,11 @@ internal sealed class PcCharacterInput : GameComponent
         _soundBank = assembly.GetType("StardewValley.Game1")?.GetField("soundBank", Members);
         _subMenu = Menu("TitleMenu").GetProperty("subMenu", Members) ?? throw new MissingMemberException("subMenu");
         _editor = Menu("CharacterCustomization");
-        var box = Menu("TextBox");
-        _text = box.GetProperty("Text", Members) ?? throw new MissingMemberException("Text");
-        _selected = box.GetProperty("Selected", Members) ?? throw new MissingMemberException("Selected");
-        _addCharacter = box.GetMethod("RecieveTextInput", Members, [typeof(char)])
-            ?? throw new MissingMethodException("RecieveTextInput(char)");
+        _dispatcher = assembly.GetType("StardewValley.Game1")!.GetProperty("keyboardDispatcher", Members)
+            ?? throw new MissingMemberException("keyboardDispatcher");
+        _subscriber = _dispatcher.PropertyType.GetProperty("Subscriber", Members)
+            ?? throw new MissingMemberException("Subscriber");
+        _target = new PcTextTarget(Menu("TextBox"), assembly.GetType("StardewValley.Menus.ChatTextBox"));
         FieldInfo Field(string name) => _editor.GetField(name, Members) ?? throw new MissingFieldException(name);
         _fields = [(Field("nameBox"), "角色名"), (Field("farmnameBox"), "农场名"), (Field("favThingBox"), "最喜欢的东西")];
     }
@@ -86,6 +86,7 @@ internal sealed class PcCharacterInput : GameComponent
                 _currentMenu = menu;
                 _keysHidden = hideKeys;
                 _editing = null;
+                _original = "";
                 Interlocked.Increment(ref _ticket);
                 _activity.RunOnUiThread(() =>
                 {
@@ -94,74 +95,70 @@ internal sealed class PcCharacterInput : GameComponent
                 });
             }
             var result = Interlocked.Exchange(ref _result, null);
-            if (menu is null) return;
+            var dispatcher = _dispatcher.GetValue(null);
+            var box = dispatcher == null ? null : _subscriber.GetValue(dispatcher);
             if (_editing is { } originalBox)
             {
+                if (!ReferenceEquals(originalBox, box) || _target.Read(box) != _original)
+                {
+                    _editing = null;
+                    _original = "";
+                    Interlocked.Increment(ref _ticket);
+                    _activity.RunOnUiThread(() => _dialog?.Dismiss());
+                    return;
+                }
                 if (result is null || result.Ticket != _ticket) return;
                 _editing = null;
-                if (!_fields.Any(f => ReferenceEquals(f.Field.GetValue(menu), originalBox)) ||
-                    _selected.GetValue(originalBox) is not true) return;
-                try
-                {
-                    if (result.Value is { } value && value != _original && Equals(_text.GetValue(originalBox), _original))
-                    {
-                        // Use the game's own character validation, length and pixel-width limits.
-                        _text.SetValue(originalBox, "");
-                        try
-                        {
-                            foreach (var c in value)
-                                if (!char.IsControl(c) && !char.IsSurrogate(c)) _addCharacter.Invoke(originalBox, [c]);
-                            global::Android.Util.Log.Info("SVL.PcInput", "已提交角色创建页文字");
-                        }
-                        catch
-                        {
-                            _text.SetValue(originalBox, _original);
-                            throw;
-                        }
-                    }
-                }
-                finally
-                {
-                    _selected.SetValue(originalBox, false);
-                    _original = "";
-                }
+                _target.Complete(originalBox, box, _original, result.Value);
+                _original = "";
                 return;
             }
-            foreach (var (field, label) in _fields)
-            {
-                var box = field.GetValue(menu);
-                if (box is null || _selected.GetValue(box) is not true) continue;
-                _editing = box;
-                var text = _original = _text.GetValue(box) as string ?? "";
-                var ticket = Interlocked.Increment(ref _ticket);
-                _activity.RunOnUiThread(() => ShowEditor(ticket, label, text));
-                break;
-            }
+            if (box is null || _target.Read(box) is not { } text) return;
+            var chat = _target.IsChat(box);
+            var label = chat ? "聊天（仅点发送才会提交）" : "输入文字";
+            if (menu != null)
+                foreach (var field in _fields)
+                    if (ReferenceEquals(field.Field.GetValue(menu), box)) label = field.Label;
+            _editing = box;
+            _original = text;
+            var ticket = Interlocked.Increment(ref _ticket);
+            _activity.RunOnUiThread(() => ShowEditor(ticket, label, text, chat));
         }
         catch (Exception ex)
         {
             Enabled = false;
-            global::Android.Util.Log.Warn("SVL.PcInput", "角色输入适配已停用：" + ex.GetBaseException().GetType().Name);
-            _activity.RunOnUiThread(() => _overlay.HideKeys(false));
+            global::Android.Util.Log.Warn("SVL.PcInput", "原生输入适配已停用：" + ex.GetBaseException().GetType().Name);
+            _activity.RunOnUiThread(() => { CloseEditor(); _overlay.HideKeys(false); });
         }
     }
 
-    private void ShowEditor(int ticket, string label, string text)
+    private void ShowEditor(int ticket, string label, string text, bool chat)
     {
         if (ticket != Volatile.Read(ref _ticket) || _activity.IsDestroyed || _activity.IsFinishing) return;
         try
         {
             var input = new EditText(_activity) { Text = text, ImeOptions = ImeAction.Done | (ImeAction)ImeFlags.NoExtractUi };
             input.SetSingleLine(true);
+            // A landscape IME can leave less than 170dp. The stock title and field
+            // padding together clip the baseline under AdjustResize on vivo.
+            int Dp(int n) => (int)Math.Round(n * (_activity.Resources?.DisplayMetrics?.Density ?? 1));
+            input.TextSize = 16;
+            input.Gravity = GravityFlags.CenterVertical | GravityFlags.Start;
+            input.SetPadding(Dp(12), 0, Dp(12), 0);
+            input.SetMinHeight(Dp(36));
             input.SetMaxEms(32);
-            input.SetFilters([new global::Android.Text.InputFilterLengthFilter(Math.Max(64, text.Length))]);
+            input.SaveEnabled = false;
+            input.SetFilters([new global::Android.Text.InputFilterLengthFilter(Math.Max(chat ? 256 : 128, text.Length))]);
             input.SetSelection(text.Length);
             string? submitted = null;
             var builder = new AlertDialog.Builder(_activity, global::Android.Resource.Style.ThemeDeviceDefaultDialogAlert);
-            builder.SetTitle(label);
+            var heading = new TextView(_activity) { Text = label, TextSize = 15 };
+            heading.SetTextColor(global::Android.Graphics.Color.White);
+            heading.SetPadding(Dp(12), Dp(6), Dp(12), Dp(4));
+            builder.SetCustomTitle(heading);
             builder.SetView(input);
             builder.SetNegativeButton("取消", (_, _) => { });
-            builder.SetPositiveButton("填写", (_, _) => submitted = input.Text);
+            builder.SetPositiveButton(chat ? "发送" : "填写", (_, _) => submitted = input.Text);
             var dialog = _dialog = builder.Create() ?? throw new InvalidOperationException();
             dialog.DismissEvent += (_, _) =>
             {
@@ -171,7 +168,7 @@ internal sealed class PcCharacterInput : GameComponent
             };
             input.EditorAction += (_, e) =>
             {
-                if (e.ActionId != ImeAction.Done) return;
+                if (chat || e.ActionId != ImeAction.Done) return;
                 e.Handled = true;
                 submitted = input.Text;
                 dialog.Dismiss();

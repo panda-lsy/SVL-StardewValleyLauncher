@@ -32,6 +32,7 @@
     <Compile Include="..\SVL.Android\NativeSmapiBootstrap.cs" Link="NativeSmapiBootstrap.cs" />
     <Compile Include="..\SVL.Android\PcSessionMetrics.cs" Link="PcSessionMetrics.cs" />
     <Compile Include="..\SVL.Android\PcTitleMenuInput.cs" Link="PcTitleMenuInput.cs" />
+    <Compile Include="..\SVL.Android\PcTextTarget.cs" Link="PcTextTarget.cs" />
     <Compile Include="..\SVL.Android\PcWaveBankWarmup.cs" Link="PcWaveBankWarmup.cs" />
   </ItemGroup>
 
