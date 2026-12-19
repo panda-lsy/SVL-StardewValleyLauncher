@@ -13,6 +13,10 @@
     <ApplicationVersion>1</ApplicationVersion>
     <ApplicationDisplayVersion>0.1.0-preview</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
+    <!-- ARM64 PC SMAPI uses Mono JIT for imported assemblies and Harmony dynamic methods.
+         Enabled by default for Debug and Release; pass -p:SvlEnablePcSmapiHarmony=false to opt out.
+         Must be defaulted before AndroidEnableProfiledAot evaluates below. -->
+    <SvlEnablePcSmapiHarmony Condition="'$(SvlEnablePcSmapiHarmony)' == ''">true</SvlEnablePcSmapiHarmony>
     <!-- Keep the existing non-Harmony build settings. The ARM64 PC host uses the
          SDK profile instead of compiling every retained plugin API ahead of time. -->
     <AndroidEnableProfiledAot Condition="'$(Configuration)' != 'Release' Or '$(SvlEnablePcSmapiHarmony)' != 'true'">false</AndroidEnableProfiledAot>
@@ -53,11 +57,6 @@
                         LogicalName="SVL.Native.Metadata.System.Runtime.ref" />
     </ItemGroup>
   </Target>
-  <!-- ARM64 PC SMAPI uses Mono JIT for imported assemblies and Harmony dynamic methods.
-       Release remains opt-in until the signed preview has passed device validation. -->
-  <PropertyGroup>
-    <SvlEnablePcSmapiHarmony Condition="'$(SvlEnablePcSmapiHarmony)' == '' And '$(Configuration)' == 'Debug'">true</SvlEnablePcSmapiHarmony>
-  </PropertyGroup>
   <PropertyGroup Condition="'$(SvlEnablePcSmapiHarmony)' == 'true'">
     <DefineConstants>$(DefineConstants);SVL_PCSMAPI_HARMONY</DefineConstants>
     <UseInterpreter>false</UseInterpreter>

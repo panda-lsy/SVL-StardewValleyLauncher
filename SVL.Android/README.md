@@ -9,7 +9,7 @@ Android 开发分支为 `android-dev`。SVL 在手机上有两种不同的启动
 | Steam PC 原版 | 下载 → 游戏本体 → Steam；安装后在版本选择中选中 Base，从首页启动 | 已在 ARM64 真机上验证原版 1.6.15.24356 的启动、音频和存读档 |
 | Steam PC + SMAPI | 选中 Steam Base → 版本设置 → 自动安装 → 新建 SMAPI 实例，导入官方 PC 安装 ZIP | 目前只接受已验证的 4.5.2 载荷；独立测试实例已到标题页并收到一个日志 Mod 的启动事件。手机选取 ZIP 到首次启动的完整流程待验收 |
 | 系统安装的 Android 原版 | 版本选择 → 检测安卓版；选中后从首页启动 | 调用系统打开已安装的正版游戏，不加载 SVL 暂存的 Mod |
-| 原生 Android + SMAPI | Android 原版的自动安装页，或下载 → SMAPI | 仅准备运行文件和暂存 Mod，尚未开放带 Mod 启动 |
+| 原生 Android + SMAPI | Android 原版的自动安装页，或下载 → SMAPI | 受 Google Play Licensing 跨应用 UID 边界约束，定位为运行文件准备、只读契约审计与 Mod 暂存，不跨包代查许可或拉起原生 Mod 宿主 |
 
 PC SMAPI 实例在 Base 的 `versions` 下保存自己的启动文件、配置和 `Mods`，直接读取 Base 的 `Content`，无需复制资源或建立文件系统链接。请保留 Base。不同实例不保证隔离存档和日志。导入普通 PC 游戏 ZIP 或外部文件夹不会把它变成可启动的 Steam Base。
 
@@ -36,7 +36,9 @@ SDK 未被自动发现时，追加 `-p:AndroidSdkDirectory=...` 和 `-p:JavaSdkD
 
 `scripts/package-android-phone.ps1` 和 `scripts/package-android.ps1` 使用 `io.qzz.svl.launcher` 及正式 Manifest，默认是开发签名，**不是**上面的隔离预览包。`Testing/` 中的 Manifest 仅供测试，不用于正式发布。发布前需单独审核签名、第三方许可、兼容范围和真机结果。
 
-### 原生 Android SMAPI：独立预初始化（仅限显式开启的 Debug）
+### 原生 Android SMAPI：定位与独立预初始化（仅限显式开启的 Debug）
+
+受 Google Play Licensing 跨应用 UID 边界（`ERROR_NON_MATCHING_UID`）约束，原生 Android 路线正式定位于官方正版启动、运行文件准备、只读契约审计与 Mod 暂存，不跨包代查许可，也不拉起原生 Mod 宿主。
 
 「检查运行文件」会将已准备的三份游戏程序集分别与当前 ARM64 分包内的内容核对。即使版本号相同，更换过游戏文件也需要重新准备。此检查不代表许可验证或游戏可启动。
 
@@ -51,11 +53,11 @@ SDK 未被自动发现时，追加 `-p:AndroidSdkDirectory=...` 和 `-p:JavaSdkD
 
 ### ARM64 Release 的 PC SMAPI 验证
 
-Debug 默认启用 Harmony；Release 目前需显式启用。准备 NDK 28.2.13676358，指定 Android SDK 根目录（或用 `-p:AndroidNdkDirectory=...` 指定 NDK）。以下命令生成隔离预览包，保留 SDK 的部分裁剪和启动配置文件 AOT，外部游戏与 Mod 仍由 Mono JIT 运行。
+ARM64 Debug 与 Release 现均默认启用 PC SMAPI Harmony（可用 `-p:SvlEnablePcSmapiHarmony=false` 关闭）。准备 NDK 28.2.13676358，指定 Android SDK 根目录（或用 `-p:AndroidNdkDirectory=...` 指定 NDK）。以下命令生成隔离预览包，保留 SDK 的部分裁剪和启动配置文件 AOT，外部游戏与 Mod 仍由 Mono JIT 运行。
 
 ```powershell
 dotnet publish SVL.Android/SVL.Android.csproj -c Release -f net10.0-android `
-  -p:RuntimeIdentifier=android-arm64 -p:SvlEnablePcSmapiHarmony=true `
+  -p:RuntimeIdentifier=android-arm64 `
   -p:ApplicationId=io.qzz.svl.steaminstallpreview `
   -p:AndroidManifest=Testing/AndroidManifest.SteamInstallPreview.xml `
   -p:AndroidPackageFormat=apk -m:1
@@ -65,7 +67,7 @@ dotnet run --project tools/SvlPcEntryInspection -- --check-android-trim $linked
 
 第一项检查不需要游戏文件。若要比对本机实际依赖，在 `$linked` 后追加对应 Android Mono 运行时目录（`packs/Microsoft.NETCore.App.Runtime.Mono.android-arm64/<版本>/runtimes/android-arm64`，包含 `native` 和 `lib/net10.0`）及一个或多个 DLL 路径，如游戏、SMAPI 入口、其依赖和 Mod。工具只读取元数据，报告原运行时可解析、裁剪后丢失的类型和成员，不检查运行时生成的代码、所有反射路径或 Mod 行为。
 
-GitHub Actions 手动构建可勾选 `pc_smapi_harmony`，使用的是 `io.qzz.svl.launcher` 和常规 `obj/Release/net10.0-android/android-arm64/linked`。安装前用 `aapt dump badging` 和 `apksigner verify --print-certs` 核对包名和签名。真机验收还要从首页启动独立 PC SMAPI 实例，确认 Harmony 已启用、Mod 已加载并成功绘制首帧。
+GitHub Actions 推送与手动构建默认均启用 `pc_smapi_harmony`（手动触发时可取消勾选关闭），使用的是 `io.qzz.svl.launcher` 和常规 `obj/Release/net10.0-android/android-arm64/linked`。安装前用 `aapt dump badging` 和 `apksigner verify --print-certs` 核对包名和签名。真机验收还要从首页启动独立 PC SMAPI 实例，确认 Harmony 已启用、Mod 已加载并成功绘制首帧。
 
 隔离预览包已在 ARM64 真机从首页启动 PC SMAPI 4.5.2 实例并显示中文标题菜单。标题画面只能验证启动和渲染，不能证明每个 Mod 已加载。建议在点击「启动游戏」**之前**开始实时采集，避免启动日志被覆盖：
 

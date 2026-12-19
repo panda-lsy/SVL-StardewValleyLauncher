@@ -13,9 +13,9 @@ on:
   workflow_dispatch:
     inputs:
       pc_smapi_harmony:
-        description: "Enable experimental PC SMAPI / Harmony (ARM64, profiled AOT)"
+        description: "Enable PC SMAPI / Harmony (ARM64, profiled AOT)"
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -49,10 +49,10 @@ jobs:
           dotnet publish SVL.Android/SVL.Android.csproj -c Release
           -f net10.0-android -p:RuntimeIdentifier=android-arm64
           -p:AndroidSdkDirectory="$ANDROID_HOME"
-          -p:SvlEnablePcSmapiHarmony=${{ inputs.pc_smapi_harmony && 'true' || 'false' }}
+          -p:SvlEnablePcSmapiHarmony=${{ github.event_name == 'workflow_dispatch' && !inputs.pc_smapi_harmony && 'false' || 'true' }}
           -p:AndroidPackageFormat=apk
       - name: Check linked PC SMAPI host contracts
-        if: inputs.pc_smapi_harmony
+        if: github.event_name != 'workflow_dispatch' || inputs.pc_smapi_harmony
         run: |
           dotnet run --project tools/SvlPcEntryInspection -c Release -- --check-android-trim \
             SVL.Android/obj/Release/net10.0-android/android-arm64/linked
@@ -68,7 +68,7 @@ jobs:
       - name: Upload preview
         uses: actions/upload-artifact@v7
         with:
-          name: SVL-Android-ARM64-preview${{ inputs.pc_smapi_harmony && '-pc-smapi' || '' }}-test-signed
+          name: SVL-Android-ARM64-preview${{ (github.event_name != 'workflow_dispatch' || inputs.pc_smapi_harmony) && '-pc-smapi' || '' }}-test-signed
           path: SVL.Android/bin/Release/net10.0-android/android-arm64/publish/io.qzz.svl.launcher-Signed.apk
           if-no-files-found: error
           retention-days: 14
