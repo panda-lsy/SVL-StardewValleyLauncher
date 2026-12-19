@@ -1,6 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
+    <!-- The phone host and desktop test runner can build the same configuration
+         concurrently. Never share generated XAML, ref assemblies or apphosts. -->
+    <OutputType Condition="'$(SvlAndroidHost)' == 'true'">Library</OutputType>
+    <IntermediateOutputPath Condition="'$(SvlAndroidHost)' == 'true'">$(BaseIntermediateOutputPath)$(Configuration)/android-host/</IntermediateOutputPath>
+    <OutputPath Condition="'$(SvlAndroidHost)' == 'true'">bin/$(Configuration)/android-host/</OutputPath>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

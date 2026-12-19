@@ -2,12 +2,15 @@ name: Package Android preview
 
 on:
   push:
-    branches: [main]
+    branches: [main, android-dev]
     paths:
       - 'SVL.Android/**'
       - 'SVL.Avalonia/**'
       - 'SVL.Core.Platform/**'
       - 'tools/SvlPcEntryInspection/**'
+      - 'SVL.Migration.Tests/**'
+      - 'scripts/test-android-surface-pacing.py'
+      - 'scripts/android-surface-pacing.py'
       - 'SVL.Avalonia/Assets/Icons/icon.png'
       - '.github/workflows/package-android-preview.yml'
   workflow_dispatch:
@@ -44,9 +47,13 @@ jobs:
         run: sdkmanager 'platforms;android-36' 'build-tools;36.1.0' 'ndk;28.2.13676358'
       - name: Install .NET Android workload
         run: dotnet workload install android --skip-manifest-update
+      - name: Check host input, resource and audio contracts
+        run: |
+          dotnet test SVL.Migration.Tests/SVL.Migration.Tests.csproj -c Release --filter 'FullyQualifiedName~Pc|FullyQualifiedName~AndroidVersionSelectionTests'
+          python3 -B scripts/test-android-surface-pacing.py
       - name: Publish preview
         run: >-
-          dotnet publish SVL.Android/SVL.Android.csproj -c Release
+          dotnet publish SVL.Android/SVL.Android.csproj -c Release -m:4 -warnaserror:MSB3026
           -f net10.0-android -p:RuntimeIdentifier=android-arm64
           -p:AndroidSdkDirectory="$ANDROID_HOME"
           -p:SvlEnablePcSmapiHarmony=${{ github.event_name == 'workflow_dispatch' && !inputs.pc_smapi_harmony && 'false' || 'true' }}

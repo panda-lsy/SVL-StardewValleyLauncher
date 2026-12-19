@@ -39,9 +39,9 @@
     <!-- SkiaSharp 3 的 Android 原生库支持 16 KB 内存页设备。 -->
     <PackageReference Include="SkiaSharp" Version="3.119.1" />
     <PackageReference Include="SkiaSharp.NativeAssets.Android" Version="3.119.1" />
-    <ProjectReference Include="..\SVL.Core.Platform\SVL.Core.Platform.csproj" />
-    <!-- 桌面已有的 Mod 搜索 View / ViewModel / 目录服务直接复用，不复制实现。 -->
-    <ProjectReference Include="..\SVL.Avalonia\SVL.Avalonia.csproj" AdditionalProperties="OutputType=Library" />
+    <!-- Keep both paths to Core on identical global properties. -->
+    <ProjectReference Include="..\SVL.Core.Platform\SVL.Core.Platform.csproj" AdditionalProperties="SvlAndroidHost=true" />
+    <ProjectReference Include="..\SVL.Avalonia\SVL.Avalonia.csproj" AdditionalProperties="SvlAndroidHost=true" />
   </ItemGroup>
 
   <ItemGroup>
