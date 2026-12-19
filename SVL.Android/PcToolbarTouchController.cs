@@ -24,6 +24,9 @@ internal sealed class PcToolbarTouchController : GameComponent
     private const byte PlayingGameMode = 3;
 
     private readonly PcToolbarTouchPolicy _policy = new();
+    private readonly PcPinchZoom _zoom;
+    private Func<bool>? _canZoom;
+    private Action<int>? _applyZoom;
     private readonly bool _toolbarReady;
     private readonly Func<object?, object?>? _getGameMode;
     private readonly Func<object?, object?>? _getActiveClickableMenu;
@@ -53,8 +56,9 @@ internal sealed class PcToolbarTouchController : GameComponent
         Func<object?, object?>? GetRectFromComponent,
         Func<object?, object?>? GetRectFromScrollBar);
 
-    private PcToolbarTouchController(Game game) : base(game)
+    private PcToolbarTouchController(Game game, PcPinchZoom zoom) : base(game)
     {
+        _zoom = zoom;
         UpdateOrder = int.MaxValue;
         try
         {
@@ -95,7 +99,10 @@ internal sealed class PcToolbarTouchController : GameComponent
             _getOptions = ResolveGetter(game1, "options");
             var optionsType = assembly.GetType("StardewValley.Options");
             if (optionsType is not null)
+            {
                 _getUiScale = ResolveGetter(optionsType, "uiScale");
+                BindZoom(game1, optionsType);
+            }
             _getButtons = ResolveGetter(_toolbarType!, "buttons");
             _setHoverItem = ResolveSetter(_toolbarType!, "hoverItem");
             _setHoverTitle = ResolveSetter(_toolbarType!, "hoverTitle");
@@ -144,9 +151,32 @@ internal sealed class PcToolbarTouchController : GameComponent
         return null;
     }
 
-    public static PcToolbarTouchController Attach(Game game)
+    private void BindZoom(Type game, Type options)
     {
-        var controller = new PcToolbarTouchController(game);
+        if (ResolveGetter(game, "eventUp") is not { } scene ||
+            ResolveGetter(game, "dialogueUp") is not { } dialogue ||
+            ResolveGetter(game, "IsChatting") is not { } chatting ||
+            ResolveGetter(game, "currentMinigame") is not { } mini ||
+            ResolveGetter(options, "desiredBaseZoomLevel") is not { } read ||
+            ResolveSetter(options, "desiredBaseZoomLevel") is not { } write ||
+            ResolveSetter(game, "forceSnapOnNextViewportUpdate") is not { } snap) return;
+        _canZoom = () => _getActiveClickableMenu != null &&
+            _getGameMode?.Invoke(null) is PlayingGameMode && _getDisplayHud?.Invoke(null) is true &&
+            scene(null) is false && dialogue(null) is false && chatting(null) is false && mini(null) == null;
+        _applyZoom = ticks =>
+        {
+            if (_getOptions?.Invoke(null) is not { } target || read(target) is not float current ||
+                !float.IsFinite(current)) return;
+            var next = PcPinchZoom.Apply(current, ticks);
+            if (next == current) return;
+            write(target, next);
+            snap(null, true);
+        };
+    }
+
+    public static PcToolbarTouchController Attach(Game game, PcPinchZoom zoom)
+    {
+        var controller = new PcToolbarTouchController(game, zoom);
         game.Components.Add(controller);
         return controller;
     }
@@ -157,6 +187,17 @@ internal sealed class PcToolbarTouchController : GameComponent
         {
             var uiScale = GetUiScale();
             var activeMenu = _getActiveClickableMenu?.Invoke(null);
+            try
+            {
+                var ticks = _zoom.Poll(activeMenu == null && _canZoom?.Invoke() == true);
+                if (ticks != 0) _applyZoom?.Invoke(ticks);
+            }
+            catch (Exception ex)
+            {
+                _canZoom = null;
+                _zoom.Poll(false);
+                global::Android.Util.Log.Warn("SVL.PcInput", "缩放适配已停用：" + ex.GetBaseException().GetType().Name);
+            }
             UpdateScrollableMenuBounds(activeMenu, uiScale);
 
             if (_toolbarReady && !_toolbarDisabled)

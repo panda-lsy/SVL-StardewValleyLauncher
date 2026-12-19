@@ -150,7 +150,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                 var layout = preparedLayout ?? throw new InvalidOperationException("触控配置尚未准备。");
                 _controls = new PcTouchOverlay(this, _game, layout);
                 _characterInput = PcCharacterInput.Attach(_game, this, _controls);
-                PcToolbarTouchController.Attach(_game);
+                PcToolbarTouchController.Attach(_game, _controls.Zoom);
                 root.AddView(_controls, 1, new ViewGroup.LayoutParams(-1, -1));
                 overlay.Report($"已加载 {layout.Keys.Length} 个虚拟按键");
             }

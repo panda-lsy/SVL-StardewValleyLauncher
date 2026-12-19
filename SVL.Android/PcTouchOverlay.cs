@@ -16,6 +16,9 @@ internal sealed class PcTouchOverlay : View
     private readonly PcTouchInput _input;
     private readonly PcMenuScrollPolicy _menuScroll = new();
     private readonly Action _flushHold;
+    private readonly Action _flushTap;
+    private bool _pairIntact;
+    internal PcPinchZoom Zoom { get; } = new();
     private readonly HashSet<Keys> _pressed = [];
     private readonly HashSet<Keys> _buttons = [];
     private bool _hidden;
@@ -34,6 +37,7 @@ internal sealed class PcTouchOverlay : View
         _layout = layout;
         _input = new PcTouchInput(layout);
         _flushHold = FlushPendingHold;
+        _flushTap = FlushTap;
         _keys = layout.Keys.Select(k => k.IsStick ? Keys.None : Enum.Parse<Keys>(k.Key)).ToArray();
         Alpha = (float)layout.Opacity;
         SetWillNotDraw(false);
@@ -105,6 +109,31 @@ internal sealed class PcTouchOverlay : View
         if (e is null || Width <= 0 || Height <= 0) return false;
         var action = e.ActionMasked;
         if (action == MotionEventActions.Cancel) { ResetInput(); return true; }
+        if (Zoom.Captured)
+        {
+            // The pair owns the gesture until the last finger lifts. Do not let
+            // either pointer turn into a click or a virtual button after a lift.
+            if (action is MotionEventActions.PointerUp or MotionEventActions.PointerDown) _pairIntact = false;
+            if (_pairIntact && action == MotionEventActions.Move && e.PointerCount == 2) Zoom.Move(Span(e));
+            if (action == MotionEventActions.Up) Zoom.End();
+            return true;
+        }
+        if (Zoom.Pending)
+        {
+            if (action == MotionEventActions.PointerDown && e.PointerCount == 2 &&
+                _layout.HitTest(e.GetX(e.ActionIndex), e.GetY(e.ActionIndex), Width, Height) < 0 &&
+                Zoom.Capture(Span(e), Height * .05))
+            {
+                RemoveCallbacks(_flushTap);
+                _pairIntact = true;
+                _input.End(_input.MouseId);
+                return true;
+            }
+            if (action == MotionEventActions.Move &&
+                Math.Abs(e.GetX() - Zoom.X) + Math.Abs(e.GetY() - Zoom.Y) < Height * .02f) return true;
+            RemoveCallbacks(_flushTap);
+            FlushTap();
+        }
         if (action == MotionEventActions.Move)
         {
             bool changed = false;
@@ -124,7 +153,9 @@ internal sealed class PcTouchOverlay : View
         if (action is MotionEventActions.Down or MotionEventActions.PointerDown)
         {
             _input.Begin(id, x, y, Width, Height, !_hidden);
-            if (_input.MouseId == id) SendMouse(x, y, action);
+            if (_input.MouseId == id && action == MotionEventActions.Down && !_hidden && Zoom.Defer(x, y, Height))
+                PostDelayed(_flushTap, 100);
+            else if (_input.MouseId == id) SendMouse(x, y, action);
             else if (_input.OwnsKey(id)) PushKeys();
         }
         else if (action is MotionEventActions.Up or MotionEventActions.PointerUp)
@@ -135,6 +166,20 @@ internal sealed class PcTouchOverlay : View
             if (wasKey) PushKeys();
         }
         return true;
+    }
+
+    private static double Span(MotionEvent e)
+    {
+        var dx = e.GetX(0) - e.GetX(1);
+        var dy = e.GetY(0) - e.GetY(1);
+        return Math.Sqrt(dx * dx + dy * dy);
+    }
+
+    private void FlushTap()
+    {
+        if (!Zoom.Pending) return;
+        if (Zoom.Flush()) SendMouse(Zoom.X, Zoom.Y, MotionEventActions.Down);
+        else _input.End(_input.MouseId);
     }
 
     private void SendMouse(float x, float y, MotionEventActions action)
@@ -204,6 +249,8 @@ internal sealed class PcTouchOverlay : View
 
     public void ResetInput()
     {
+        RemoveCallbacks(_flushTap);
+        Zoom.End(cancel: true);
         RemoveCallbacks(_flushHold);
         _menuScroll.Reset();
         _input.Reset();
