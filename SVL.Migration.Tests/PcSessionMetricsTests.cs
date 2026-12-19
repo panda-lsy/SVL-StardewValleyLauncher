@@ -14,19 +14,22 @@ public sealed class PcSessionMetricsTests
         run.EnableErrorGroups();
         Assert.IsTrue(run.HasPreviewSummary);
         const string failure = "Error connecting to Steam.\r\nFailed loading type '': DllNotFoundException: steam_api64";
-        run.Observe("game", failure + "\r\n   at Steamworks.SteamAPI.Init()", 4);
-        run.DrawSample(0, 0);
+        StringAssert.Contains(run.Observe("game", failure + "\r\n   at Steamworks.SteamAPI.Init()", 4), "单机");
+        run.DrawSample(12, 2048, 8, 77);
         var first = run.LastDrawSample!;
+        StringAssert.Contains(first, "errorsBeyondSteamInit=0");
+        StringAssert.Contains(first, "xnbDetached=8; openDescriptors=77");
         StringAssert.Contains(first, "steamApiMissing=1");
         run.Observe("unknown", failure, 4);
         run.Observe("game", failure + "_helper", 4);
         run.Observe("game", "Other error: DllNotFoundException: steam_api64", 4);
-        run.Observe("game", failure, 4);
+        Assert.IsNull(run.Observe("game", failure, 4));
         Assert.AreEqual(first, run.LastDrawSample);
         var log = run.DrawSample(1, 0);
         StringAssert.Contains(log, "observedErrors=5;");
         Assert.IsFalse(log.Contains("steamApiMissing"));
         StringAssert.Contains(run.LastDrawSample!, "steamApiMissing=2");
+        StringAssert.Contains(run.LastDrawSample!, "errorsBeyondSteamInit=4");
         StringAssert.Contains(run.LastDrawSample!, "game/connecting to Steam/DllNotFoundException:3");
         Assert.IsFalse(run.LastDrawSample!.Contains("_helper"));
     }

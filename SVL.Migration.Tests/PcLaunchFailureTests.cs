@@ -7,6 +7,15 @@ namespace SVL.Migration.Tests;
 public sealed class PcLaunchFailureTests
 {
     [TestMethod]
+    public void MissingSteamRuntimeIsNotAStoreLoginFailure()
+    {
+        var failure = new TypeInitializationException("Steamworks", new DllNotFoundException("steam_api64"));
+        StringAssert.Contains(PcLaunchFailure.Describe(failure), "单机");
+        Assert.AreEqual("steam_api64_helper", PcLaunchFailure.Describe(new DllNotFoundException("steam_api64_helper")));
+        Assert.AreEqual("steam_api64", PcLaunchFailure.Describe(new IOException("steam_api64")));
+    }
+
+    [TestMethod]
     public void WrappedDetourFailure_ReportsCompatibilityWithoutFallback()
     {
         var failure = new AggregateException(new System.Reflection.TargetInvocationException(

@@ -6,6 +6,11 @@ public static class PcLaunchFailure
     public static string Describe(Exception error)
     {
         ArgumentNullException.ThrowIfNull(error);
+        if (error.GetBaseException() is DllNotFoundException dll &&
+            (dll.Message.Trim() is "steam_api64" or "steam_api" ||
+             dll.Message.Contains("Unable to load shared library 'steam_api64'", StringComparison.Ordinal) ||
+             dll.Message.Contains("Unable to load shared library 'steam_api'", StringComparison.Ordinal)))
+            return "游戏或 Mod 需要桌面版 Steamworks，Android PC 宿主不提供 Steam 联机服务。请检查该组件的单机兼容性；重新登录下载账号无法解决此问题。";
         // 包括 Reflection、TypeInitialization 和 Aggregate 包装异常。
         var detail = error.ToString();
         if (detail.Contains("MonoMod.RuntimeDetour", StringComparison.Ordinal) ||

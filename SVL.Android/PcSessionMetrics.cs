@@ -9,7 +9,7 @@ internal sealed class PcSessionMetrics
 {
     private readonly Stopwatch _elapsed = Stopwatch.StartNew();
     private readonly string _run = Guid.NewGuid().ToString("N")[..10];
-    private int _mods = -1, _packs = -1, _errors, _reportedSmapiError;
+    private int _mods = -1, _packs = -1, _errors, _reportedSmapiError, _reportedSteamBoundary;
     private ErrorGroups? _groups;
     internal void EnableErrorGroups() => _groups ??= new();
     internal bool HasPreviewSummary => _groups is not null;
@@ -29,6 +29,9 @@ internal sealed class PcSessionMetrics
         {
             if (_groups is { } groups) groups.Add(source, message);
             else Interlocked.Increment(ref _errors);
+            if (source == "game" && ErrorGroups.IsMissingSteamApi(message.AsSpan()) &&
+                Interlocked.Exchange(ref _reportedSteamBoundary, 1) == 0)
+                return "当前为单机模式，桌面 Steam 联机和成就不可用";
             // Only the first SMAPI error needs a UI dispatch. Never suppress the
             // original Monitor.Log call or remove repeats from the counters.
             return source == "SMAPI" && Interlocked.Exchange(ref _reportedSmapiError, 1) == 0
@@ -57,7 +60,8 @@ internal sealed class PcSessionMetrics
     }
 
     // Called on the render thread only, at first draw and at sparse checkpoints.
-    internal string DrawSample(int openedXnb, long managedBytes)
+    internal string DrawSample(int openedXnb, long managedBytes, int detachedXnb = 0, int descriptors = -1,
+        string audioCounters = "")
     {
         var ms = _elapsed.ElapsedMilliseconds;
         if (_firstFrameMs < 0) _firstFrameMs = ms;
@@ -67,7 +71,8 @@ internal sealed class PcSessionMetrics
             $"harmony={Harmony}; mods={Volatile.Read(ref _mods)}; packs={Volatile.Read(ref _packs)}; " +
             $"observedErrors={errors}; xnbOpens={openedXnb}; " +
             $"managedBytes={managedBytes}; sampledPeakBytes={_peakManaged}";
-        Volatile.Write(ref _lastDrawSample, sample + details);
+        Volatile.Write(ref _lastDrawSample, _groups == null ? sample :
+            sample + details + $"; xnbDetached={detachedXnb}; openDescriptors={descriptors}" + audioCounters);
         return sample;
     }
 
@@ -116,9 +121,10 @@ internal sealed class PcSessionMetrics
         }
 
         // Only annotate the game's own Steam init failure. Keep it in the error total.
-        private static bool IsMissingSteamApi(ReadOnlySpan<char> text)
+        internal static bool IsMissingSteamApi(ReadOnlySpan<char> text)
         {
             if (!text.StartsWith("Error connecting to Steam.", StringComparison.Ordinal)) return false;
+            if (text.Length > 4096) text = text[..4096];
             const string marker = "DllNotFoundException: steam_api64";
             foreach (var line in text.EnumerateLines())
                 if (line.TrimEnd().EndsWith(marker, StringComparison.Ordinal)) return true;
@@ -138,7 +144,9 @@ internal sealed class PcSessionMetrics
             {
                 var groups = string.Join(",", _counts.Select(p =>
                     $"{p.Key.Source}/{p.Key.Phase}/{p.Key.Type}:{p.Value}"));
-                return (_total, $"; errorGroups=[{groups}]; overflow={_overflow}; steamApiMissing={_steamApiMissing}");
+                // Only one known startup event is expected. A retry loop is a regression too.
+                return (_total, $"; errorGroups=[{groups}]; overflow={_overflow}; steamApiMissing={_steamApiMissing}" +
+                    $"; errorsBeyondSteamInit={_total - Math.Min(1, _steamApiMissing)}");
             }
         }
     }
