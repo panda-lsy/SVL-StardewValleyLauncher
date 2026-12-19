@@ -53,6 +53,23 @@ public sealed class SvlPcGameContentSourceTests
     }
 
     [TestMethod]
+    public void TinyStreamsReleaseFileBeforeDecodeAndNeverCacheReplacements()
+    {
+        WriteXnb("small.xnb");
+        WriteXnb("big.xnb", declaredLength: 4097);
+        using (var file = File.OpenWrite(Path.Combine(_content, "big.xnb"))) file.SetLength(4097);
+        var source = new SvlPcGameContentSource(_root);
+        using var small = source.OpenXnb("small");
+        Assert.IsFalse(small.CanWrite);
+        WriteXnb("small.xnb", valid: false);
+        Assert.ThrowsException<InvalidDataException>(() => source.OpenXnb("small"));
+        Assert.AreEqual((int)'X', small.ReadByte());
+        using var big = source.OpenXnb("big");
+        Assert.IsInstanceOfType<FileStream>(big);
+        Assert.AreEqual(1, source.DetachedStreams);
+    }
+
+    [TestMethod]
     public void RejectsTraversalAndAbsolutePaths()
     {
         WriteXnb("Animals/BabyChicken.xnb");
@@ -119,6 +136,6 @@ public sealed class SvlPcGameContentSourceTests
                 Assert.AreEqual((int)'N', first.ReadByte());
             });
         }
-        Console.WriteLine($"XNB assets={keys.Length}; independent opens={keys.Length * 6}");
+        Console.WriteLine($"XNB assets={keys.Length}; independent opens={keys.Length * 6}; detached={source.DetachedStreams}");
     }
 }

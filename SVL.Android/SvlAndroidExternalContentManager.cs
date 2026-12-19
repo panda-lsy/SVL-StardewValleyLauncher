@@ -15,6 +15,7 @@ public class SvlAndroidExternalContentManager : ContentManager
     private static SvlPcGameContentSource? _currentGameSource;
     private static int _openedAssets;
     internal static int OpenedAssets => Volatile.Read(ref _openedAssets);
+    internal static int DetachedAssets => Volatile.Read(ref _currentGameSource)?.DetachedStreams ?? 0;
     private readonly SvlPcGameContentSource _source;
 
     /// <summary>

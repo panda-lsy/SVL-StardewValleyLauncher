@@ -14,6 +14,11 @@ public sealed record SvlXnbHeader(
 
 public sealed class SvlPcGameContentSource
 {
+    // Dialogue and data files often fit within one FileStream buffer. Detach those
+    // streams before decoding; never retain a cross-request cache of Mod assets.
+    private const int DetachedLimit = 4096;
+    private int _detached;
+    public int DetachedStreams => Volatile.Read(ref _detached);
     private readonly string _root;
     private readonly IReadOnlyDictionary<string, string> _xnbAssets;
 
@@ -55,19 +60,38 @@ public sealed class SvlPcGameContentSource
     }
 
     /// <summary>解析并打开一个 XNB 文件；拒绝绝对路径、父目录跳转和非 XNB 文件。</summary>
-    public Stream OpenXnb(string assetName)
+    private FileStream OpenFile(string assetName)
     {
         var key = NormalizeAssetName(assetName);
         if (!_xnbAssets.TryGetValue(key, out var path))
             throw new FileNotFoundException("未找到 PC 游戏 XNB 资源：" + key);
 
-        if (!IsInsideContentDirectory(Path.GetFullPath(path)) ||
-            (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+        var info = new FileInfo(path);
+        if (!info.Exists) throw new FileNotFoundException("未找到 PC 游戏 XNB 资源：" + key);
+        if (!IsInsideContentDirectory(info.FullName) || (info.Attributes & FileAttributes.ReparsePoint) != 0)
             throw new UnauthorizedAccessException("拒绝打开指向 Content 目录外的资源：" + key);
 
-        var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read,
+            bufferSize: info.Length <= DetachedLimit ? 1 : 4096);
+    }
+
+    public Stream OpenXnb(string assetName)
+    {
+        var stream = OpenFile(assetName);
         try
         {
+            var length = stream.Length;
+            if (length <= DetachedLimit)
+            {
+                var bytes = new byte[(int)length];
+                stream.ReadExactly(bytes);
+                stream.Dispose();
+                var snapshot = new MemoryStream(bytes, writable: false);
+                _ = ParseHeader(snapshot);
+                snapshot.Position = 0;
+                Interlocked.Increment(ref _detached);
+                return snapshot;
+            }
             // 早发现损坏或伪造的资源；MonoGame ContentManager 负责后续完整解码。
             _ = ParseHeader(stream);
             stream.Position = 0;
@@ -82,7 +106,7 @@ public sealed class SvlPcGameContentSource
 
     public SvlXnbHeader ReadHeader(string assetName)
     {
-        using var stream = OpenXnb(assetName);
+        using var stream = OpenFile(assetName);
         return ParseHeader(stream);
     }
 
@@ -119,11 +143,10 @@ public sealed class SvlPcGameContentSource
             name.IndexOfAny([':', '\0']) >= 0)
             throw new ArgumentException("不得使用绝对路径或非法资源路径。", nameof(name));
 
-        var segments = name.Replace('\\', '/').Split('/');
-        if (segments.Any(s => s.Length == 0 || s is "." or ".."))
-            throw new ArgumentException("资源路径含非法空段或父目录跳转。", nameof(name));
-
-        var normalized = string.Join('/', segments);
+        var normalized = name.Replace('\\', '/');
+        foreach (var range in normalized.AsSpan().Split('/'))
+            if (normalized.AsSpan()[range] is "" or "." or "..")
+                throw new ArgumentException("资源路径含非法空段或父目录跳转。", nameof(name));
         return normalized.EndsWith(".xnb", StringComparison.OrdinalIgnoreCase)
             ? normalized[..^4] : normalized;
     }
