@@ -24,13 +24,7 @@ public static class SvlPcMonoGameCompatHooks
     private static readonly ConditionalWeakTable<GameWindow, TextInputSubscriptions>
         TextInputBridges = new();
 
-    private sealed class SvlReverbParameterState
-    {
-        public Dictionary<int, float> Values { get; } = [];
-    }
-
-    private static readonly ConditionalWeakTable<AudioEngine, SvlReverbParameterState>
-        ReverbSettingsByEngine = new();
+    private static readonly object NoReverb = new();
 
     public static void RegisterExiting(Game game, EventHandler<EventArgs> handler)
     {
@@ -107,28 +101,30 @@ public static class SvlPcMonoGameCompatHooks
 
     /// <summary>
     /// PC 3.8.0 的 AudioEngine.GetReverbSettings 不存在于当前 Android MonoGame。
-    /// 游戏启动读取的是混响配置快照。先提供标准零配置值以避免读取接口缺失，
-    /// 并显式保留“没有实现 DSP 混响”的限制。
+    /// 传递当前引擎的实际 DSP 设置；没有混响预设的音库仍播放干声。
     /// </summary>
     public static object ReadReverbSettings(AudioEngine engine)
     {
         ArgumentNullException.ThrowIfNull(engine);
-        // Android MonoGame 内部 ReverbSettings 与 PC 公开可索引版本并非同一 ABI，
-        // 不能返回该内部类型强转，改为保持游戏所需参数的 SVL 私有状态。
-        return ReverbSettingsByEngine.GetValue(engine, static _ => new SvlReverbParameterState());
+        return (object?)engine._reverbSettings ?? NoReverb;
     }
 
     /// <summary>
-    /// 替代 PC ReverbSettings.set_Item(int,float)，保证不引用 Android 内部类型。
-    /// 记录游戏对混响的请求；此阶段未将参数应用到 Android DSP。
+    /// 保留 PC 调用侧的 object ABI，由 Android 引擎按 DSP 参数范围限幅。
     /// </summary>
     public static void WriteReverbSetting(object settings, int index, float value)
     {
-        if (settings is not SvlReverbParameterState state)
-            throw new ArgumentException("混响对象并非 SVL 配置桥所创建。", nameof(settings));
-        if (index < 0 || index > 255 || !float.IsFinite(value))
+        if (index < 0 || index > 21 || !float.IsFinite(value))
             throw new ArgumentOutOfRangeException(nameof(index), "无效混响参数。");
-        lock (state.Values) state.Values[index] = value;
+        if (settings is ReverbSettings dsp)
+        {
+            dsp[index] = value;
+#if SVL_PC_PREVIEW
+            SvlPcXact.ObserveParameter(index);
+#endif
+        }
+        else if (!ReferenceEquals(settings, NoReverb))
+            throw new ArgumentException("混响对象并非 SVL 配置桥所创建。", nameof(settings));
     }
 
     private static EventInfo GetExitEvent() =>

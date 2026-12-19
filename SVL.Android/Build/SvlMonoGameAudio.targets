@@ -33,6 +33,39 @@
             open.IsVirtual = true;
             open.IsNewSlot = true;
             module.GetType(audio + "DynamicSoundEffectInstance").IsSealed = false;
+            // Keep the PC bridge on the same DSP settings that AudioEngine.Update consumes.
+            var reverb = module.GetType(audio + "ReverbSettings");
+            reverb.IsPublic = true;
+            module.GetType(audio + "AudioEngine").Fields.Single(f =>
+                f.Name == "_reverbSettings" && f.FieldType.FullName == reverb.FullName).IsPublic = true;
+
+            // 3.8.5.1 applies reverb gain but skips XACT decay. Insert the missing
+            // Effect call inside the existing EFX availability guard, next to density.
+            var apply = module.GetType(audio + "SoundEffect").Methods.Single(m => m.Name == "PlatformSetReverbSettings");
+            var ops = apply.Body.Instructions;
+            var density = ops.Single(i => i.Operand is MethodReference r && r.Name == "get_DensityPct");
+            var densityStart = density.Previous.Previous.Previous.Previous;
+            var effect = density.Next.Next.Next.Operand as MethodReference;
+            if (densityStart.OpCode != OpCodes.Dup || densityStart.Next.OpCode != OpCodes.Ldsfld ||
+                ((FieldReference)densityStart.Next.Operand).Name != "ReverbEffect" || effect == null ||
+                effect.FullName != "System.Void MonoGame.OpenAL.EffectsExtension::Effect(System.UInt32,MonoGame.OpenAL.EfxEffectf,System.Single)")
+                throw new InvalidDataException("Unexpected MonoGame reverb layout.");
+            var decay = (int)module.GetType("MonoGame.OpenAL.EfxEffectf").Fields.Single(f => f.Name == "DecayTime").Constant;
+            var min = ops.Select(i => i.Operand).OfType<MethodReference>().First(m =>
+                m.FullName == "System.Single System.Math::Min(System.Single,System.Single)");
+            var max = new MethodReference("Max", min.ReturnType, min.DeclaringType);
+            foreach (var p in min.Parameters) max.Parameters.Add(new ParameterDefinition(p.ParameterType));
+            var dsp = apply.Body.GetILProcessor();
+            dsp.InsertBefore(densityStart, dsp.Create(OpCodes.Dup));
+            dsp.InsertBefore(densityStart, dsp.Create(OpCodes.Ldsfld, (FieldReference)densityStart.Next.Operand));
+            dsp.InsertBefore(densityStart, dsp.Create(OpCodes.Ldc_I4, decay));
+            dsp.InsertBefore(densityStart, dsp.Create(OpCodes.Ldarg_0));
+            dsp.InsertBefore(densityStart, dsp.Create(OpCodes.Callvirt, reverb.Methods.Single(m => m.Name == "get_DecayTimeSec")));
+            dsp.InsertBefore(densityStart, dsp.Create(OpCodes.Ldc_R4, 0.1f));
+            dsp.InsertBefore(densityStart, dsp.Create(OpCodes.Call, max));
+            dsp.InsertBefore(densityStart, dsp.Create(OpCodes.Ldc_R4, 20f));
+            dsp.InsertBefore(densityStart, dsp.Create(OpCodes.Call, min));
+            dsp.InsertBefore(densityStart, dsp.Create(OpCodes.Callvirt, effect));
             // The default WaveBank requests XACT instances from the pool.
             // The streaming subclass must select the same gain/pitch semantics.
             module.GetType(audio + "SoundEffectInstance").Fields.Single(f =>

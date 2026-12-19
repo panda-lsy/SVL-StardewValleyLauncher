@@ -1,3 +1,4 @@
+using System.Buffers;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Audio;
 using MonoGame.Framework.Content;
@@ -15,6 +16,21 @@ public static class SvlPcXact
     private static string? _root;
     private static PcWaveBankWarmup? _warmup;
     private static int _opened;
+#if SVL_PC_PREVIEW
+    private static int _preset, _written, _chunks, _warmHits;
+    internal static void ObserveParameter(int index) => Interlocked.Or(ref _written, 1 << index);
+
+    // Called on the game thread during sparse Draw samples. A nonzero OpenAL
+    // effect ID means creation, not proof that a particular cue is audible.
+    internal static string Sample()
+    {
+        var effect = typeof(SoundEffect).GetField("ReverbEffect", System.Reflection.BindingFlags.Static |
+            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
+        var created = _preset > 0 && effect?.GetValue(null) is uint id && id != 0;
+        return $"; xactPreset={_preset}; reverbWrites={Volatile.Read(ref _written):X}; efxCreated={created}" +
+            $"; warmBanks={_warmHits}; tracks={Volatile.Read(ref _opened)}; audioChunks={Volatile.Read(ref _chunks)}";
+    }
+#endif
 
     internal static void Mount(string content, PcWaveBankWarmup? warmup = null)
     {
@@ -23,6 +39,10 @@ public static class SvlPcXact
             _root = Path.Combine(content, "XACT");
             _warmup = warmup;
             _opened = 0;
+#if SVL_PC_PREVIEW
+            _preset = -1;
+            _written = _chunks = _warmHits = 0;
+#endif
         }
     }
 
@@ -63,7 +83,11 @@ public static class SvlPcXact
                 byte[] bytes;
                 if (file.EndsWith(".xwb", StringComparison.Ordinal))
                 {
-                    bank = _warmup?.Take(input) ?? new PcWaveBank(input);
+                    bank = _warmup?.Take(input);
+#if SVL_PC_PREVIEW
+                    if (bank != null) _warmHits++;
+#endif
+                    bank ??= new PcWaveBank(input);
                     bytes = bank.DirectoryBytes;
                 }
                 else
@@ -92,7 +116,12 @@ public static class SvlPcXact
     public static AudioEngine Engine(string path) => Create(path, "FarmerSounds.xgs", _ =>
     {
         SoundEffect.Initialize();
-        return new AudioEngine(Alias);
+        var engine = new AudioEngine(Alias);
+#if SVL_PC_PREVIEW
+        _preset = engine._reverbSettings != null ? 1 : 0;
+#endif
+        Log.Info(Tag, engine._reverbSettings is null ? "XACT 未提供混响预设，使用干声" : "XACT 混响参数已接入引擎");
+        return engine;
     });
 
     public static SoundBank Sounds(AudioEngine engine, string path) =>
@@ -134,6 +163,8 @@ public static class SvlPcXact
         private readonly PcWaveBank.Track _track;
         private readonly int _index;
         private readonly byte[] _buffer;
+        private readonly int _chunkSize;
+        private int _closed;
         private readonly FileStream _file;
         private int _submitted;
         private bool _ended;
@@ -146,9 +177,18 @@ public static class SvlPcXact
             _isXAct = true;
             _track = track;
             _index = index;
-            _buffer = new byte[track.BytesPerChunk];
+            _chunkSize = Math.Min(track.Length, track.BytesPerChunk);
             _file = Open(path, file);
-            _file.Position = track.Offset;
+            try
+            {
+                _file.Position = track.Offset;
+                _buffer = ArrayPool<byte>.Shared.Rent(_chunkSize);
+            }
+            catch
+            {
+                _file.Dispose();
+                throw;
+            }
             BufferNeeded += Refill;
         }
 
@@ -157,6 +197,11 @@ public static class SvlPcXact
             if (State != SoundState.Stopped) { base.Play(); return; }
             try
             {
+                if (_submitted > 0 && PendingBufferCount == 0)
+                {
+                    _file.Position = _track.Offset;
+                    _ended = false;
+                }
                 // Prime before starting the OpenAL source. XACT sets IsLooped just before Play.
                 while (PendingBufferCount < 3 && !_ended) SubmitNext();
                 if (PendingBufferCount > 0) base.Play();
@@ -185,13 +230,17 @@ public static class SvlPcXact
 
         private void SubmitNext()
         {
-            int n = PcWaveBank.ReadChunk(_file, _track, _buffer, IsLooped);
+            // Pool capacity may exceed one chunk; never feed stale bytes to OpenAL.
+            int n = PcWaveBank.ReadChunk(_file, _track, _buffer.AsSpan(0, _chunkSize), IsLooped);
             if (n == 0) { _ended = true; return; }
             var pcm = _track.IsAdpcm
                 ? AudioLoader.ConvertMsAdpcmToPcm(_buffer, 0, n, _track.Channels, _track.BlockBytes)
                 : _buffer;
             var size = _track.IsAdpcm ? pcm.Length : n;
             SubmitBuffer(pcm, 0, size);
+#if SVL_PC_PREVIEW
+            Interlocked.Increment(ref _chunks);
+#endif
             if (++_submitted is 6 or 60 && Volatile.Read(ref _opened) <= 16)
                 Log.Info(Tag, $"音轨 #{_index} 已提交 {_submitted} 块，待播放 {PendingBufferCount}，" +
                     $"非静音={pcm.AsSpan(0, size).ContainsAnyExcept((byte)0)}，音量={Volume:F2}");
@@ -199,11 +248,12 @@ public static class SvlPcXact
 
         protected override void Dispose(bool disposing)
         {
-            if (IsDisposed) return;
+            if (IsDisposed || Interlocked.Exchange(ref _closed, 1) != 0) return;
             if (disposing)
             {
                 BufferNeeded -= Refill;
                 _file?.Dispose();
+                if (_buffer is not null) ArrayPool<byte>.Shared.Return(_buffer);
             }
             base.Dispose(disposing);
         }

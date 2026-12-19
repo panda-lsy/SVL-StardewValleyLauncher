@@ -25,7 +25,7 @@ internal sealed class PcWaveBankWarmup
                 var length = stream.Length;
                 var bank = new PcWaveBank(stream);
                 if (length == stream.Length && modified == File.GetLastWriteTimeUtc(stream.SafeFileHandle))
-                    result._prepared.Add(path, new(length, modified, bank));
+                    result._prepared.Add(stream.Name, new(length, modified, bank));
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
             {

@@ -62,6 +62,19 @@ internal static class AndroidTrimCheck
 
         // Game1.oldPadState is resolved during SMAPI startup, before game creation.
         linked.RequireType("MonoGame.Framework", "Microsoft.Xna.Framework.Input.GamePadState");
+        const string audio = "Microsoft.Xna.Framework.Audio.";
+        var engine = linked.RequireType("MonoGame.Framework", audio + "AudioEngine");
+        var reverb = linked.RequireType("MonoGame.Framework", audio + "ReverbSettings");
+        if (!reverb.IsPublic || !engine.Fields.Any(f => f.IsPublic && f.Name == "_reverbSettings" &&
+                f.FieldType.FullName == reverb.FullName))
+            throw new InvalidDataException("Missing MonoGame XACT reverb bridge.");
+        linked.RequireMethod("MonoGame.Framework", reverb.FullName, "set_Item", "System.Int32", "System.Single");
+        var sound = linked.RequireType("MonoGame.Framework", audio + "SoundEffect");
+        var apply = sound.Methods.SingleOrDefault(m => m.Name == "PlatformSetReverbSettings");
+        foreach (var getter in new[] { "get_DecayTimeSec", "get_ReverbGainDb" })
+            if (apply?.HasBody != true || !apply.Body.Instructions.Any(i =>
+                    i.Operand is MethodReference m && m.DeclaringType.FullName == reverb.FullName && m.Name == getter))
+                throw new InvalidDataException($"Missing XACT reverb mapping: {getter}.");
         // SMAPI 4.5.2 ModContentManager.LoadRawImageData is loaded after linking.
         // Avalonia alone doesn't retain the Stream overload or premultiplied pixels.
         var bitmap = linked.RequireType("SkiaSharp", "SkiaSharp.SKBitmap");

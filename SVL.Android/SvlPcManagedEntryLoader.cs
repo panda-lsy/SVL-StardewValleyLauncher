@@ -77,12 +77,15 @@ internal sealed class SvlPcManagedEntryLoader : IDisposable
             // Resolve only metadata on the worker. Game static initializers may touch the UI.
             _baseConstructor = _runnerType!.GetConstructor(Type.EmptyTypes)
                 ?? throw new MissingMethodException(_gameTypeName, ".ctor");
-            _audioWarmup = PcWaveBankWarmup.Prepare(_gameContent.ContentDirectory, shouldCancel);
-            report($"已预读 {_audioWarmup.Count} 个原版音频索引");
         }
         else _smapi.PrepareEntry(Metrics);
         if (shouldCancel?.Invoke() == true) return;
         _smapi?.CreateCore();
+        if (shouldCancel?.Invoke() == true) return;
+        // Both runners mount the same Base XACT banks. Pre-read only the index;
+        // Take rechecks file length and modification time after any Mod setup.
+        _audioWarmup = PcWaveBankWarmup.Prepare(_gameContent.ContentDirectory, shouldCancel);
+        report($"已预读 {_audioWarmup.Count} 个游戏音频索引");
     }
 
     // 在后台线程提前解析类型与签名；不创建 Game、图形 Surface 或音频设备。

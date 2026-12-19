@@ -318,8 +318,7 @@ internal static class SvlPcMonoGameRuntimePatcher
                         audioRef.DeclaringType.FullName == "Microsoft.Xna.Framework.Audio.AudioEngine" &&
                         audioRef.Name == "GetReverbSettings")
                     {
-                        // 原栈 AudioEngine → ReverbSettings；新方法返回 SVL 配置对象。
-                        // 不能将其转换为 Android 内部 ReverbSettings（与 PC 版不同 ABI）。
+                        // 保持 object 桥接，避免在 PC 调用侧绑定不同版本的混响 ABI。
                         if ((instruction.OpCode != OpCodes.Call && instruction.OpCode != OpCodes.Callvirt) ||
                             !audioRef.HasThis || audioRef.Parameters.Count != 0)
                             throw new NotSupportedException("未知的 GetReverbSettings 调用签名。");
@@ -334,7 +333,7 @@ internal static class SvlPcMonoGameRuntimePatcher
                         reverbRef.Name == "set_Item")
                     {
                         // 原栈 ReverbSettings,int,float；新方法接收 object,int,float，
-                        // 因而无需访问当前 Android MonoGame 不公开的 ReverbSettings。
+                        // 由 SVL 桥接到当前引擎的实际 DSP 参数。
                         if ((instruction.OpCode != OpCodes.Call && instruction.OpCode != OpCodes.Callvirt) ||
                             !reverbRef.HasThis || reverbRef.Parameters.Count != 2 ||
                             reverbRef.Parameters[0].ParameterType.MetadataType != MetadataType.Int32 ||

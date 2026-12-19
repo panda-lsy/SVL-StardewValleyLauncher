@@ -210,7 +210,18 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         private void Sample(bool writeLog = true)
         {
             if (metrics is null) return;
-            var summary = metrics.DrawSample(SvlAndroidExternalContentManager.OpenedAssets, GC.GetTotalMemory(false));
+            var descriptors = -1;
+            var audioCounters = "";
+#if SVL_PC_PREVIEW
+            audioCounters = SvlPcXact.Sample();
+#endif
+            if (metrics.HasPreviewSummary)
+            {
+                try { descriptors = Directory.EnumerateFileSystemEntries("/proc/self/fd").Count(); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+            var summary = metrics.DrawSample(SvlAndroidExternalContentManager.OpenedAssets, GC.GetTotalMemory(false),
+                SvlAndroidExternalContentManager.DetachedAssets, descriptors, audioCounters);
             if (writeLog) global::Android.Util.Log.Info("SVL.PcHost", summary);
         }
         public override void Draw(GameTime gameTime)
