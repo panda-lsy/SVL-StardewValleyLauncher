@@ -31,7 +31,7 @@ internal static class SvlAndroidNativeLoadProbe
     private const int MaxLines = 800;
 
     internal static string Run(string? packageName, long build, string? fingerprint,
-        int contentAssetCount, string reportPath, Action<string> record, CancellationToken token)
+        string reportPath, Action<string> record, CancellationToken token)
     {
         var lines = new List<string>();
         DirectoryInfo? scratch = null;
@@ -44,8 +44,9 @@ internal static class SvlAndroidNativeLoadProbe
 
             var apkPaths = AndroidSmapiPreparation.ResolveVerifiedApkPaths(packageName, build, fingerprint, token);
             var runtimeRoot = AndroidSmapiPreparation.RuntimeRoot(packageName!, build);
-            var prepared = AndroidSmapiRuntime.Inspect(runtimeRoot, contentAssetCount, token)
+            var prepared = AndroidSmapiRuntime.InspectInstalled(runtimeRoot, apkPaths, token)
                 ?? throw new InvalidOperationException("No prepared native SMAPI runtime found.");
+            AndroidSmapiPreparation.ResolveVerifiedApkPaths(packageName, build, fingerprint, token);
             lines.Add($"prepared={prepared.Version}; dir={prepared.Directory}");
 
             var dependencies = AndroidSmapiHostDependencyAudit.Inspect(prepared.Directory, token);

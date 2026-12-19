@@ -233,6 +233,15 @@ public sealed class AndroidGameAssemblyStoreInspectorTests
             using var zip = AndroidSmapiBundleTests.CreateZip("android/", true);
             var result = await AndroidSmapiRuntime.PrepareAsync(zip, [package, assets], root, () => { });
             Assert.AreEqual(result, AndroidSmapiRuntime.Inspect(root, 1));
+            Assert.AreEqual(result, AndroidSmapiRuntime.InspectInstalled(root, [assets, package]));
+            var changed = payloads.ToArray();
+            changed[1] = AndroidSmapiBundleTests.CreateAssembly(false, "StardewValley.GameData");
+            var updated = MakeApk(directory.FullName, "changed.apk", (Arm64Store, CreateStore(images: changed, v3: v3)));
+            Assert.ThrowsException<InvalidDataException>(() => AndroidSmapiRuntime.InspectInstalled(root, [assets, updated]));
+            Assert.ThrowsException<InvalidDataException>(() => AndroidSmapiRuntime.InspectInstalled(root, [package]));
+            Assert.ThrowsException<OperationCanceledException>(() =>
+                AndroidSmapiRuntime.InspectInstalled(root, [assets, package], new CancellationToken(true)));
+            Assert.AreEqual(result, AndroidSmapiRuntime.InspectInstalled(root, [package, assets]));
             Assert.AreEqual(1, result.ContentCount);
             var main = Path.Combine(result.Directory, "game", "StardewValley.dll");
             CollectionAssert.AreEqual(game, await File.ReadAllBytesAsync(main));

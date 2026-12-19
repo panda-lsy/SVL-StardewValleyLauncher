@@ -11,6 +11,7 @@ namespace SVL.Android;
 public static class PcSmapiStatus
 {
     internal static Action<string>? Report;
+    internal static PcSessionMetrics? Metrics;
     internal static string? BaseDirectory;
     internal static string? InstanceDirectory;
 
@@ -29,11 +30,8 @@ public static class PcSmapiStatus
     // 只把启动阶段传给遮罩，不把 Mod 自定义内容、路径、聊天或账号信息复制到系统日志。
     public static void Observe(string source, string? message, int level)
     {
-        if (Report == null || source != "SMAPI" || message == null) return;
-        if (message.StartsWith("Loading mod", StringComparison.OrdinalIgnoreCase)) Report("SMAPI 正在加载 Mod");
-        else if (message.StartsWith("Loaded ", StringComparison.Ordinal) && message.Contains(" mod") &&
-                 int.TryParse(message.Split(' ')[1], out var count)) Report($"SMAPI 已加载 {count} 个 Mod");
-        else if (level == 4) Report("SMAPI 报告错误，请查看 SMAPI 日志");
+        if (Metrics?.Observe(source, message, level) is { } stage)
+            Report?.Invoke(stage);
     }
 }
 
@@ -89,16 +87,18 @@ internal sealed class PcSmapiHost : IDisposable
     }
 
     // 先解析固定版本入口及成员；不执行静态构造器、Mod 或游戏对象构造。
-    public void PrepareEntry()
+    public void PrepareEntry(PcSessionMetrics metrics)
     {
         _report("正在解析 SMAPI 入口程序集");
         PcSmapiStatus.Report = _report;
+        PcSmapiStatus.Metrics = metrics;
         PcSmapiStatus.BaseDirectory = PcSmapiInstance.BaseOf(_instance);
         PcSmapiStatus.InstanceDirectory = _instance;
 #if SVL_A7_PCSMAPI_HARMONY || SVL_PCSMAPI_HARMONY
         SvlAndroidMonoModSystem.EnsureInstalled(msg => global::Android.Util.Log.Info("SVL.PcHost", msg));
-        global::Android.Util.Log.Info("SVL.PcHost",
-            $"Host Harmony active: {typeof(HarmonyLib.Harmony).Assembly.GetName().Version}; compiled={System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled}");
+        metrics.SetHarmony(typeof(HarmonyLib.Harmony).Assembly.GetName().Version,
+            System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled);
+        global::Android.Util.Log.Info("SVL.PcHost", $"Host Harmony active: {metrics.Harmony}");
 #endif
         AssemblyLoadContext.Default.Resolving += Resolve;
         using var input = new MemoryStream(_entry, writable: false);
@@ -228,6 +228,7 @@ internal sealed class PcSmapiHost : IDisposable
         finally
         {
             PcSmapiStatus.Report = null;
+            PcSmapiStatus.Metrics = null;
             PcSmapiStatus.BaseDirectory = PcSmapiStatus.InstanceDirectory = null;
             AssemblyLoadContext.Default.Resolving -= Resolve;
         }

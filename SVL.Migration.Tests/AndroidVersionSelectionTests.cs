@@ -43,6 +43,8 @@ public sealed class AndroidVersionSelectionTests
             var process = new FakeProcess();
             var home = new LaunchPageViewModel(locator, process, store, locale, images);
             Assert.IsTrue(home.CanLaunchGame);
+            StringAssert.Contains(home.StatusHeadline, "单机");
+            StringAssert.Contains(home.StatusSubline, "暂不支持 Steam 联机和成就");
             await home.LaunchGameCommand.ExecuteAsync(null);
             Assert.AreEqual((pc, false, true), platform.Started);
             var card = instances.PathEntries.Single().Instances.Single(i => i.IsSmapiInstance);
@@ -52,6 +54,8 @@ public sealed class AndroidVersionSelectionTests
             await home.LaunchGameCommand.ExecuteAsync(null);
             Assert.AreEqual((pc, false, true), platform.Started, "过期的首页不能启动另一个版本");
             home.RefreshFromSettingsAndEnvironment();
+            StringAssert.Contains(home.StatusSubline, "本实例的 Mods");
+            StringAssert.Contains(home.StatusSubline, "暂不支持 Steam 联机和成就");
             await home.LaunchGameCommand.ExecuteAsync(null);
             Assert.AreEqual((version, true, true), platform.Started);
             Assert.IsFalse(process.Launched);

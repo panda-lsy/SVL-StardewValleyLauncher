@@ -95,4 +95,30 @@ public sealed class SvlPcGameContentSourceTests
         Console.WriteLine($"SVL 外部 XNB Content 挂载成功：{source.AssetCount} 个；示例头 XNB{header.Platform}, 版本 {header.FormatVersion}, 压缩={header.IsCompressed}");
         Assert.IsTrue(header.Platform is 'w' or 'x' or 'a');
     }
+
+    [TestMethod]
+    public void OptionalOwnedGame_ReopensXnbStreamsInParallelWithoutSharingPositions()
+    {
+        var game = Environment.GetEnvironmentVariable("SVL_REAL_GAME_DIRECTORY");
+        if (string.IsNullOrWhiteSpace(game)) return;
+        var source = new SvlPcGameContentSource(game);
+        var keys = source.AssetNames.ToArray();
+        Assert.IsTrue(keys.Length > 100);
+        var options = new ParallelOptions { MaxDegreeOfParallelism = 4 };
+        for (var pass = 0; pass < 3; pass++)
+        {
+            Parallel.ForEach(keys, options, key =>
+            {
+                using var first = source.OpenXnb(key);
+                using var second = source.OpenXnb(key + ".xnb");
+                Assert.AreEqual(0L, first.Position);
+                Assert.AreEqual((int)'X', first.ReadByte());
+                Assert.AreEqual(0L, second.Position);
+                Assert.AreEqual(first.Length, second.Length);
+                Assert.AreEqual((int)'X', second.ReadByte());
+                Assert.AreEqual((int)'N', first.ReadByte());
+            });
+        }
+        Console.WriteLine($"XNB assets={keys.Length}; independent opens={keys.Length * 6}");
+    }
 }

@@ -17,6 +17,8 @@ internal sealed class PcCharacterInput : GameComponent
                                          BindingFlags.Instance | BindingFlags.Static;
     private readonly Activity _activity;
     private readonly PcTouchOverlay _overlay;
+    private readonly PcTitleMenuInput _titleInput = new();
+    private bool _keysHidden;
     private readonly PropertyInfo _subMenu, _selected, _text;
     private readonly Type _editor;
     private readonly (FieldInfo Field, string Label)[] _fields;
@@ -76,16 +78,19 @@ internal sealed class PcCharacterInput : GameComponent
                 global::Android.Util.Log.Info("SVL.PcAudio", "PC 音频后端：" + bank.GetType().Name);
             }
             var menu = _subMenu.GetValue(null);
-            if (!_editor.IsInstanceOfType(menu)) menu = null;
-            if (!ReferenceEquals(menu, _currentMenu))
+            var isEditor = _editor.IsInstanceOfType(menu);
+            var hideKeys = isEditor || _titleInput.HideKeys(menu);
+            if (!isEditor) menu = null;
+            if (!ReferenceEquals(menu, _currentMenu) || hideKeys != _keysHidden)
             {
                 _currentMenu = menu;
+                _keysHidden = hideKeys;
                 _editing = null;
                 Interlocked.Increment(ref _ticket);
                 _activity.RunOnUiThread(() =>
                 {
                     _dialog?.Dismiss();
-                    _overlay.HideKeys(menu is not null);
+                    _overlay.HideKeys(hideKeys);
                 });
             }
             var result = Interlocked.Exchange(ref _result, null);

@@ -14,6 +14,7 @@ public class SvlAndroidExternalContentManager : ContentManager
 {
     private static SvlPcGameContentSource? _currentGameSource;
     private static int _openedAssets;
+    internal static int OpenedAssets => Volatile.Read(ref _openedAssets);
     private readonly SvlPcGameContentSource _source;
 
     /// <summary>
@@ -24,6 +25,7 @@ public class SvlAndroidExternalContentManager : ContentManager
     {
         ArgumentNullException.ThrowIfNull(source);
         var existing = Interlocked.CompareExchange(ref _currentGameSource, source, null);
+        if (existing is null) Interlocked.Exchange(ref _openedAssets, 0);
         if (existing is not null && !ReferenceEquals(existing, source))
             throw new InvalidOperationException("已有另一套 PC 版游戏资源挂载；请先结束当前宿主。");
     }

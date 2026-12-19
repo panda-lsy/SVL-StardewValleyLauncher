@@ -13,20 +13,26 @@ public static class SvlPcXact
     private const string Alias = "svl-xact";
     private static readonly object Gate = new();
     private static string? _root;
+    private static PcWaveBankWarmup? _warmup;
     private static int _opened;
 
-    internal static void Mount(string content)
+    internal static void Mount(string content, PcWaveBankWarmup? warmup = null)
     {
         lock (Gate)
         {
             _root = Path.Combine(content, "XACT");
+            _warmup = warmup;
             _opened = 0;
         }
     }
 
     internal static void Unmount()
     {
-        lock (Gate) _root = null;
+        lock (Gate)
+        {
+            _root = null;
+            _warmup = null;
+        }
     }
 
     // MonoGame Android copies TitleContainer streams into memory. Pass only the
@@ -42,12 +48,7 @@ public static class SvlPcXact
     private static FileStream Open(string path, string file)
     {
         var root = _root ?? throw new InvalidOperationException("没有挂载 PC 音频资源。");
-        if (path != Path.Combine(root, file) ||
-            (File.GetAttributes(Path.GetDirectoryName(root)!) & FileAttributes.ReparsePoint) != 0 ||
-            (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0 ||
-            (File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
-            throw new InvalidDataException("拒绝访问非当前游戏的音频资源。");
-        return File.OpenRead(path);
+        return PcWaveBankWarmup.Open(root, path, file);
     }
 
     private static T Create<T>(string path, string file, Func<PcWaveBank?, T> factory)
@@ -62,7 +63,7 @@ public static class SvlPcXact
                 byte[] bytes;
                 if (file.EndsWith(".xwb", StringComparison.Ordinal))
                 {
-                    bank = new PcWaveBank(input);
+                    bank = _warmup?.Take(input) ?? new PcWaveBank(input);
                     bytes = bank.DirectoryBytes;
                 }
                 else

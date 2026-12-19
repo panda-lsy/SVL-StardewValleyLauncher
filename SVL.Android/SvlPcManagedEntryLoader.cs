@@ -20,6 +20,9 @@ internal sealed class SvlPcManagedEntryLoader : IDisposable
     private bool _disposed;
     private Game? _createdRunner;
     private Type? _runnerType;
+    private ConstructorInfo? _baseConstructor;
+    private PcWaveBankWarmup? _audioWarmup;
+    internal PcSessionMetrics Metrics { get; } = new();
     private PcSmapiHost? _smapi;
     private string? _gameTypeName;
     private string? _assemblyPath;
@@ -69,7 +72,15 @@ internal sealed class SvlPcManagedEntryLoader : IDisposable
         if (shouldCancel?.Invoke() == true) return;
         report("正在解析游戏程序集");
         PrepareRunnerType();
-        _smapi?.PrepareEntry();
+        if (_smapi is null)
+        {
+            // Resolve only metadata on the worker. Game static initializers may touch the UI.
+            _baseConstructor = _runnerType!.GetConstructor(Type.EmptyTypes)
+                ?? throw new MissingMethodException(_gameTypeName, ".ctor");
+            _audioWarmup = PcWaveBankWarmup.Prepare(_gameContent.ContentDirectory, shouldCancel);
+            report($"已预读 {_audioWarmup.Count} 个原版音频索引");
+        }
+        else _smapi.PrepareEntry(Metrics);
         if (shouldCancel?.Invoke() == true) return;
         _smapi?.CreateCore();
     }
@@ -130,10 +141,13 @@ internal sealed class SvlPcManagedEntryLoader : IDisposable
         // 原版 Program.Main 会设置 GameRunner.instance，随后才调用 Run/Initialize。
         // 缺少该步骤，Game1 构造器通过 GameRunner.instance.GetNewInstanceID() 会空引用。
         SvlAndroidExternalContentManager.Activate(_gameContent);
-        SvlPcXact.Mount(_gameContent.ContentDirectory);
+        SvlPcXact.Mount(_gameContent.ContentDirectory, _audioWarmup);
+        _audioWarmup = null;
         _activeContentSource = true;
-        var runner = (_smapi != null ? _smapi.CreateRunner() : Activator.CreateInstance(gameType) as Game)
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var runner = (_smapi != null ? _smapi.CreateRunner() : _baseConstructor?.Invoke(null) as Game)
             ?? throw new InvalidOperationException("无法创建 PC 版 GameRunner 实例。");
+        Metrics.ConstructorMs = (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         // GameRunner 原构造器保留 MonoGame 默认 APK ContentManager，只能搜索
         // APK Assets。运行原版 PC 资源前必须以 SVL 私有 XNB 内容源取代它。
         runner.Content = new SvlAndroidExternalContentManager(runner.Services, _gameContent);

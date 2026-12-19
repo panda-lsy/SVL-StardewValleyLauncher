@@ -51,7 +51,7 @@ internal sealed class AndroidSmapiPreparation(AppUserSettingsStore settings) : I
         {
             var inspected = await Task.Run(() =>
             {
-                var prepared = AndroidSmapiRuntime.Inspect(RuntimeRoot(game), report.ContentAssetCount, token);
+                var prepared = AndroidSmapiRuntime.InspectInstalled(RuntimeRoot(game), game.ApkPaths, token);
                 var dependencies = prepared is null ? null : AndroidSmapiHostDependencyAudit.Inspect(prepared.Directory, token);
                 var host = AppDomain.CurrentDomain.GetAssemblies().Select(assembly => assembly.GetName())
                     .Where(name => name.Name is not null && name.Version is not null)
@@ -111,7 +111,7 @@ internal sealed class AndroidSmapiPreparation(AppUserSettingsStore settings) : I
             }, token);
             VerifyUnchanged(game);
             summary += inspected.prepared is null ? "\n此游戏构建尚未准备运行文件，请导入 Android SMAPI ZIP。"
-                : "\n" + FormatPrepared(inspected.prepared) + "\n" + inspected.dependencies!.ToDiagnosticText()
+                : "\n" + FormatPrepared(inspected.prepared) + "\n已核对本机 APK 的 3 个游戏程序集。仅表示文件一致，不代表已获启动授权。\n" + inspected.dependencies!.ToDiagnosticText()
                     + "\n" + AndroidSmapiHostResolutionPlan.ToDiagnosticText(inspected.plan!)
                     + "\n" + inspected.next;
         }

@@ -37,6 +37,20 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
     private Action? _pendingStart;
     private PcLaunchOverlay? _launchOverlay;
 
+#if SVL_PC_PREVIEW
+    // Some devices omit the game process from logcat. Only expose an existing
+    // aggregate for this Activity, never the launch arguments or raw SMAPI log.
+    public override void Dump(string prefix, Java.IO.FileDescriptor? fd, Java.IO.PrintWriter writer, string[]? args)
+    {
+        if (args?.Contains("svl-pc-summary", StringComparer.Ordinal) == true)
+        {
+            writer.Println(prefix + (_entryLoader?.Metrics.LastDrawSample ?? "PC no draw sample"));
+            return;
+        }
+        base.Dump(prefix, fd, writer, args);
+    }
+#endif
+
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
@@ -77,6 +91,9 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                     overlay.Report($"已挂载 {content.AssetCount} 个 XNB 资源");
                     if (!execute) return;
                     loader = new SvlPcManagedEntryLoader(candidate, content);
+#if SVL_PC_PREVIEW
+                    if (smapi) loader.Metrics.EnableErrorGroups();
+#endif
                     loader.Prepare(instance, overlay.Report, () => IsFinishing || IsDestroyed);
                     if (IsFinishing || IsDestroyed) return;
                     overlay.Report("正在读取触控配置");
@@ -138,7 +155,8 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
             }
             surface.RequestFocus();
             overlay.Report("正在等待游戏首帧");
-            var frame = new FirstFrame(_game, overlay);
+            var frame = new FirstFrame(_game, overlay, _entryLoader?.Metrics,
+                Intent?.GetBooleanExtra(ExtraDebug, false) == true);
             _game.Components.Add(frame);
             _game.Run();
             SvlResumeGame();
@@ -180,11 +198,20 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         overlay.Fail(ex);
     }
 
-    private sealed class FirstFrame(Game game, PcLaunchOverlay overlay) : DrawableGameComponent(game)
+    private sealed class FirstFrame(Game game, PcLaunchOverlay overlay, PcSessionMetrics? metrics, bool monitor)
+        : DrawableGameComponent(game)
     {
         public bool HasDrawn { get; private set; }
         private readonly List<double> _intervals = new(720);
         private long _first, _last;
+        private double _sampleAt = 30;
+        private bool _pacingDone;
+        private void Sample(bool writeLog = true)
+        {
+            if (metrics is null) return;
+            var summary = metrics.DrawSample(SvlAndroidExternalContentManager.OpenedAssets, GC.GetTotalMemory(false));
+            if (writeLog) global::Android.Util.Log.Info("SVL.PcHost", summary);
+        }
         public override void Draw(GameTime gameTime)
         {
             var now = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -194,15 +221,28 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                 _first = now;
                 overlay.Report("游戏首帧已绘制");
                 overlay.Complete();
+                Sample();
             }
 
             // A short post-start sample only; no changes to GameTime or fixed simulation step.
             var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime(_first, now).TotalSeconds;
+            if (_pacingDone)
+            {
+                if (elapsed >= _sampleAt)
+                {
+                    Sample(writeLog: monitor);
+                    _sampleAt = elapsed + 30;
+                }
+                return;
+            }
             if (elapsed < 3) return;
             if (_last != 0) _intervals.Add(System.Diagnostics.Stopwatch.GetElapsedTime(_last, now).TotalMilliseconds);
             _last = now;
             if (elapsed < 13 && _intervals.Count < 1440) return;
-            Visible = false;
+            _pacingDone = true;
+            // Keep the isolated SMAPI preview's on-demand summary fresh without logging it.
+            Visible = metrics is not null && (monitor || metrics.HasPreviewSummary);
+            Sample();
             var result = "game Draw callback pacing (not GPU presented FPS) " +
                 FrameIntervalSummary.FromMilliseconds(_intervals, 1000d / 60).Format();
             global::Android.Util.Log.Info("SVL.FramePacing", result);

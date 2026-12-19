@@ -86,6 +86,29 @@ public static class AndroidSmapiRuntime
         return new(path, version, build, contentCount);
     }
 
+    /// <summary>Check the three prepared images against the current ARM64 splits, even
+    /// after a same-version reinstall. This is a consistency check, not a license check.</summary>
+    public static AndroidSmapiRuntimeInfo? InspectInstalled(string root, IReadOnlyList<string> apks,
+        CancellationToken token = default)
+    {
+        var prepared = Inspect(root, 0, token);
+        if (prepared is null) return null;
+        var remaining = new HashSet<string>(Required, StringComparer.Ordinal);
+        var report = AndroidGameAssemblyStoreInspector.InspectInstalledArchives(apks, "arm64-v8a", (name, bytes) =>
+        {
+            token.ThrowIfCancellationRequested();
+            var current = DecodeAndVerify(name, bytes);
+            using var saved = File.OpenRead(Path.Combine(prepared.Directory, "game", name));
+            if (!remaining.Remove(name) || saved.Length != current.Length ||
+                !SHA256.HashData(saved).AsSpan().SequenceEqual(SHA256.HashData(current)))
+                throw new InvalidDataException($"已安装的 {name} 与暂存版本不同，请重新准备 Android SMAPI。");
+        }, token);
+        token.ThrowIfCancellationRequested();
+        if (!report.IsComplete || !report.HasSupportedStore || remaining.Count != 0)
+            throw new InvalidDataException("当前游戏分包不完整，无法核对 Android SMAPI。");
+        return prepared with { ContentCount = report.ContentAssetCount };
+    }
+
     internal static byte[] DecodeAndVerify(string name, byte[] image, bool gameAssembly = true)
     {
         if (image.AsSpan().StartsWith("XALZ"u8))

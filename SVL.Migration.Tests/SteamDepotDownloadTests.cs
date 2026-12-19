@@ -215,18 +215,26 @@ public sealed class SteamDepotDownloadTests
         childInfo.Environment[ChildRootVariable] = _root;
         using var child = Process.Start(childInfo);
         Assert.IsNotNull(child);
+        Process worker = null;
         try
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
-            while (!File.Exists(Path.Combine(_root, SavedChunkMarker)) && !child.HasExited)
+            var marker = Path.Combine(_root, SavedChunkMarker);
+            while (!File.Exists(marker) && !child.HasExited)
                 await Task.Delay(25, timeout.Token);
             Assert.IsFalse(child.HasExited, "The child must remain in flight until killed.");
+            worker = Process.GetProcessById(int.Parse(File.ReadAllText(marker)));
             Assert.IsFalse(File.Exists(Path.Combine(Staging, "crash.bin")));
         }
         finally
         {
+            // dotnet vstest launches a separate testhost which owns the download lock.
+            // Waiting for the CLI alone can race that worker's final handle cleanup.
+            using var testHost = worker;
             if (!child.HasExited) child.Kill(entireProcessTree: true);
             await child.WaitForExitAsync();
+            if (testHost is not null)
+                await testHost.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
         }
 
         var requests = new ConcurrentBag<byte>();
@@ -252,7 +260,10 @@ public sealed class SteamDepotDownloadTests
                 return await CopyAsync(source, buffer, token);
             }, () => PlentyOfSpace, progress =>
             {
-                if (progress.SessionDownloadedBytes > 0) File.WriteAllText(Path.Combine(root, SavedChunkMarker), "");
+                if (progress.SessionDownloadedBytes <= 0) return;
+                var marker = Path.Combine(root, SavedChunkMarker);
+                File.WriteAllText(marker + ".tmp", Environment.ProcessId.ToString());
+                File.Move(marker + ".tmp", marker);
             }, CancellationToken.None);
     }
 

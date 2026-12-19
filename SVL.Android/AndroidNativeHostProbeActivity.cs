@@ -10,7 +10,8 @@ using SVL.Core.Platform.Services;
 
 namespace SVL.Android;
 
-// A6 synthetic host: no game DLL, SMAPI, save directory or external native library is loaded.
+// A6 uses a synthetic game. The opt-in Debug A7 buttons separately inspect assemblies
+// or initialize SMAPI paths; neither launches Game1, SCore or a user mod.
 [Activity(Label = "SVL · Android 宿主诊断", Process = ":nativeprobe",
     Theme = "@android:style/Theme.NoTitleBar.Fullscreen", Exported = false, MainLauncher = false,
     ScreenOrientation = ScreenOrientation.SensorLandscape,
@@ -38,9 +39,13 @@ public sealed class AndroidNativeHostProbeActivity : AndroidGameActivity
         var root = new FrameLayout(this);
         _status = new TextView(this) { Text = "A6 独立宿主：正在初始化", TextSize = 16 };
         _status.SetTextColor(global::Android.Graphics.Color.White);
+        var header = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        header.SetBackgroundColor(global::Android.Graphics.Color.Argb(220, 28, 36, 48));
         var bar = new LinearLayout(this) { Orientation = Orientation.Horizontal };
-        bar.SetBackgroundColor(global::Android.Graphics.Color.Argb(220, 28, 36, 48));
-        bar.AddView(_status, new LinearLayout.LayoutParams(0, -2, 1));
+        var scroll = new HorizontalScrollView(this);
+        scroll.AddView(bar);
+        header.AddView(scroll);
+        header.AddView(_status);
         var audio = new Button(this) { Text = "测试音频" };
         audio.Click += (_, _) => _game?.RequestAudio();
         bar.AddView(audio);
@@ -73,9 +78,33 @@ public sealed class AndroidNativeHostProbeActivity : AndroidGameActivity
 #endif
 #if SVL_A7_NATIVE_LOAD_PROBE
         var nativeLoadProbe = new Button(this) { Text = "A7.6 加载" };
+        var early = new Button(this) { Text = "SMAPI 预初始化" };
+        early.Click += async (_, _) =>
+        {
+            early.Enabled = nativeLoadProbe.Enabled = false;
+            try
+            {
+                var token = _lifetime.Token;
+                Record("A7.6d 正在核对分包与 SMAPI 私有路径…");
+                await Task.Run(() => VerifyBootstrap(package, build, fingerprint, token), token);
+                token.ThrowIfCancellationRequested();
+                Record("A7.6d 路径初始化、Activity 绑定与释放通过。未启动游戏或加载 Mod。");
+            }
+            catch (System.OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                Record("A7.6d 预初始化失败：" + (ex is InvalidDataException or NotSupportedException
+                    ? ex.Message : ex.GetBaseException().GetType().Name));
+            }
+            finally
+            {
+                if (!IsDestroyed) early.Enabled = nativeLoadProbe.Enabled = true;
+            }
+        };
+        bar.AddView(early, 0);
         nativeLoadProbe.Click += async (_, _) =>
         {
-            nativeLoadProbe.Enabled = false;
+            early.Enabled = nativeLoadProbe.Enabled = false;
             try
             {
                 var content = _content;
@@ -86,14 +115,14 @@ public sealed class AndroidNativeHostProbeActivity : AndroidGameActivity
                 }
                 var reportPath = Path.Combine(CacheDir!.AbsolutePath, "android-native-load-probe.txt");
                 await Task.Run(() => SvlAndroidNativeLoadProbe.Run(
-                    package, build, fingerprint, content.RawAssetCount, reportPath, Record, _lifetime.Token),
+                    package, build, fingerprint, reportPath, Record, _lifetime.Token),
                     _lifetime.Token);
             }
             catch (System.OperationCanceledException) { }
             catch (Exception ex) { Record("A7.6b native load probe failure " + ex.GetType().Name + ": " + ex.Message); }
             finally
             {
-                if (!IsDestroyed) nativeLoadProbe.Enabled = true;
+                if (!IsDestroyed) early.Enabled = nativeLoadProbe.Enabled = true;
             }
         };
         bar.AddView(nativeLoadProbe);
@@ -101,7 +130,7 @@ public sealed class AndroidNativeHostProbeActivity : AndroidGameActivity
         var close = new Button(this) { Text = "结束诊断" };
         close.Click += (_, _) => Finish();
         bar.AddView(close);
-        root.AddView(bar, new FrameLayout.LayoutParams(-1, -2, GravityFlags.Top));
+        root.AddView(header, new FrameLayout.LayoutParams(-1, -2, GravityFlags.Top));
         SetContentView(root);
         root.Post(async () =>
         {
@@ -142,6 +171,42 @@ public sealed class AndroidNativeHostProbeActivity : AndroidGameActivity
             catch (Exception ex) { Record("failure " + ex.GetType().Name); }
         });
     }
+
+#if SVL_A7_NATIVE_LOAD_PROBE
+    private void VerifyBootstrap(string? package, long build, string? fingerprint, CancellationToken token)
+    {
+        var apks = AndroidSmapiPreparation.ResolveVerifiedApkPaths(package, build, fingerprint, token);
+        var root = AndroidSmapiPreparation.RuntimeRoot(package!, build);
+        var runtime = AndroidSmapiRuntime.InspectInstalled(root, apks, token)
+            ?? throw new InvalidDataException("请先准备 Android SMAPI 4.3.2.1。");
+        if (runtime.Version != new Version(4, 3, 2, 1) || runtime.BuildCode != 1762834431)
+            throw new NotSupportedException("预初始化仅支持 Android SMAPI 4.3.2.1。");
+        AndroidSmapiPreparation.ResolveVerifiedApkPaths(package, build, fingerprint, token);
+        NativeSmapiBootstrap.Verify(Path.Combine(runtime.Directory, "smapi"), token, (assembly, _) =>
+        {
+            // Bind only SMAPI's Activity slot. Don't call the getter: its fallback
+            // references the game's MainActivity, deliberately unavailable here.
+            var tool = assembly.GetType("StardewModdingAPI.Mobile.SMAPIActivityTool", throwOnError: true)!;
+            var field = tool.GetField("_activity", System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+            if (field is null || field.FieldType != typeof(Activity) || field.GetValue(null) is not null)
+                throw new InvalidDataException("SMAPI Activity 初始状态不符。");
+            try
+            {
+                field.SetValue(null, this);
+                if (!ReferenceEquals(field.GetValue(null), this))
+                    throw new InvalidDataException("SMAPI Activity 绑定失败。");
+                token.ThrowIfCancellationRequested();
+            }
+            finally { field.SetValue(null, null); }
+            if (field.GetValue(null) is not null)
+                throw new InvalidDataException("SMAPI Activity 未释放。");
+        });
+        AndroidSmapiPreparation.ResolveVerifiedApkPaths(package, build, fingerprint, token);
+        if (AndroidSmapiRuntime.Inspect(root, runtime.ContentCount, token) != runtime)
+            throw new InvalidDataException("预初始化期间运行文件发生变化。");
+    }
+#endif
 
 #if SVL_A7_HARMONY_PROBE
     // This code is only compiled into an explicitly opted-in Debug preview.

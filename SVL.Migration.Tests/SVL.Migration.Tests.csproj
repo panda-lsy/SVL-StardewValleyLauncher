@@ -3,6 +3,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <DefineConstants>$(DefineConstants);SVL_TEST_NATIVE_BOOTSTRAP</DefineConstants>
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
@@ -12,6 +13,7 @@
     <PackageReference Include="MSTest.TestAdapter" Version="3.6.4" />
     <PackageReference Include="MSTest.TestFramework" Version="3.6.4" />
     <PackageReference Include="Avalonia.Headless" Version="11.2.8" />
+    <PackageReference Include="dnlib" Version="4.5.0" PrivateAssets="all" />
     <PackageReference Include="SteamKit2" Version="3.5.0" />
     <PackageReference Include="coverlet.collector" Version="6.0.2">
       <PrivateAssets>all</PrivateAssets>
@@ -27,6 +29,10 @@
     <Compile Include="..\SVL.Android\SteamMobileDepotCatalog.cs" Link="SteamMobileDepotCatalog.cs" />
     <Compile Include="..\SVL.Android\SteamMobileCdnDirectory.cs" Link="SteamMobileCdnDirectory.cs" />
     <Compile Include="..\SVL.Android\SteamMobileDepotInstallPaths.cs" Link="SteamMobileDepotInstallPaths.cs" />
+    <Compile Include="..\SVL.Android\NativeSmapiBootstrap.cs" Link="NativeSmapiBootstrap.cs" />
+    <Compile Include="..\SVL.Android\PcSessionMetrics.cs" Link="PcSessionMetrics.cs" />
+    <Compile Include="..\SVL.Android\PcTitleMenuInput.cs" Link="PcTitleMenuInput.cs" />
+    <Compile Include="..\SVL.Android\PcWaveBankWarmup.cs" Link="PcWaveBankWarmup.cs" />
   </ItemGroup>
 
   <ItemGroup>

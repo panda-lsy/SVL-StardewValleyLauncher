@@ -246,11 +246,11 @@ public partial class LaunchPageViewModel : ObservableObject
 
         if (PlatformInstalledGames.Current is not null && !_isAndroidSelected)
         {
-            StatusHeadline = _pcSupported ? "Steam 电脑版" : "电脑版 · 当前版本无法启动";
+            StatusHeadline = _pcSupported ? "Steam 电脑版 · 单机" : "电脑版 · 当前版本无法启动";
             StatusSubline = _pcLaunchError ?? (!_pcSupported
                 ? "请在「版本选择」中选择由 SVL 在手机上安装的 Steam 电脑版。"
-                : _pcSmapi ? "仅加载本实例的 Mods。可在「版本选择」切回原版 Base。"
-                : "点击「启动游戏」直接运行原版。可在顶部「键位」调整触控布局。");
+                : _pcSmapi ? "仅加载本实例的 Mods。暂不支持 Steam 联机和成就。"
+                : "可在顶部「键位」调整触控布局。暂不支持 Steam 联机和成就。");
             return;
         }
 

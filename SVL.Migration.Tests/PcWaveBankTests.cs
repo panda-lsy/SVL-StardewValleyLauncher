@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using SVL.Android;
 using SVL.Core.Platform.Services;
 
 namespace SVL.Migration.Tests;
@@ -73,16 +74,52 @@ public sealed class PcWaveBankTests
     }
 
     [TestMethod]
+    public void WarmupIsOneShotAndFallsBackAfterChangesOrCancellation()
+    {
+        var content = Directory.CreateTempSubdirectory("svl-xact-");
+        try
+        {
+            var xact = content.CreateSubdirectory("XACT").FullName;
+            var path = Path.Combine(xact, "Wave Bank.xwb");
+            File.WriteAllBytes(path, Sample());
+            File.WriteAllBytes(Path.Combine(xact, "Wave Bank(1.4).xwb"), [1, 2, 3]);
+            Assert.AreEqual(0, PcWaveBankWarmup.Prepare(content.FullName, () => true).Count);
+            var prepared = PcWaveBankWarmup.Prepare(content.FullName, null);
+            Assert.AreEqual(1, prepared.Count);
+            using (var stream = File.OpenRead(path))
+            {
+                Assert.AreEqual(2, prepared.Take(stream)!.Tracks.Count);
+                Assert.IsNull(prepared.Take(stream));
+                Assert.AreEqual(0L, stream.Position);
+            }
+            var changed = PcWaveBankWarmup.Prepare(content.FullName, null);
+            File.SetLastWriteTimeUtc(path, File.GetLastWriteTimeUtc(path).AddMinutes(-2));
+            using (var reopened = File.OpenRead(path))
+                Assert.IsNull(changed.Take(reopened));
+            var truncated = PcWaveBankWarmup.Prepare(content.FullName, null);
+            File.WriteAllBytes(path, [1]);
+            using var invalid = File.OpenRead(path);
+            Assert.IsNull(truncated.Take(invalid));
+        }
+        finally { content.Delete(true); }
+    }
+
+    [TestMethod]
     public void OptionalOwnedGame_ReadFirstAndLastBlocksOfAllTracks()
     {
         var dir = Environment.GetEnvironmentVariable("SVL_REAL_GAME_DIRECTORY");
         if (string.IsNullOrEmpty(dir)) return;
         var manifest = SvlPcXactAudioInspector.Inspect(dir);
         Assert.IsTrue(manifest.CanInitialize);
+        var warmup = PcWaveBankWarmup.Prepare(Path.Combine(dir, "Content"), null);
+        Assert.AreEqual(2, warmup.Count);
         foreach (var path in manifest.WaveBankFiles)
         {
             using var stream = File.OpenRead(path);
             var bank = new PcWaveBank(stream);
+            var prepared = warmup.Take(stream);
+            Assert.IsNotNull(prepared);
+            CollectionAssert.AreEqual(bank.DirectoryBytes, prepared.DirectoryBytes);
             Assert.AreEqual((long)bank.DirectoryBytes.Length, stream.Position);
             foreach (var track in bank.Tracks)
             {
