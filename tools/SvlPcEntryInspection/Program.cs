@@ -1,9 +1,20 @@
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 
+if (args is ["--check-android-trim", .. var inputs])
+    return AndroidTrimCheck.Run(inputs);
+
+if (args is ["--inspect-native", var gameDirectory] && Directory.Exists(gameDirectory))
+{
+    var report = SVL.Core.Platform.Services.AndroidPcNativeDependencyAuditor.Inspect(gameDirectory);
+    Console.WriteLine(report.ToDiagnosticText());
+    return report.MissingAssemblies.Count == 0 ? 0 : 1;
+}
+
 if (args.Length is < 1 or > 2 || !File.Exists(args[0]))
 {
     Console.Error.WriteLine("Usage: SvlPcEntryInspection <owned-game-dll> [official-android-monogame-dll]");
+    Console.Error.WriteLine("       SvlPcEntryInspection --inspect-native <owned-game-directory>");
     return 2;
 }
 

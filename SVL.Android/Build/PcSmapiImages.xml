@@ -1,0 +1,19 @@
+<linker>
+  <!-- PC SMAPI 4.5.2 loads PNG assets after install. Preserve its image reader's
+       exact dependencies, not all of SkiaSharp or a second desktop runtime. -->
+  <assembly fullname="SkiaSharp">
+    <type fullname="SkiaSharp.SKBitmap">
+      <method signature="SkiaSharp.SKBitmap Decode(System.IO.Stream)" />
+      <method signature="SkiaSharp.SKColor[] get_Pixels()" />
+      <method signature="System.Int32 get_Width()" />
+      <method signature="System.Int32 get_Height()" />
+    </type>
+    <type fullname="SkiaSharp.SKPMColor">
+      <method signature="SkiaSharp.SKPMColor[] PreMultiply(SkiaSharp.SKColor[])" />
+      <method signature="System.Byte get_Red()" />
+      <method signature="System.Byte get_Green()" />
+      <method signature="System.Byte get_Blue()" />
+      <method signature="System.Byte get_Alpha()" />
+    </type>
+  </assembly>
+</linker>

@@ -7,9 +7,15 @@ on:
       - 'SVL.Android/**'
       - 'SVL.Avalonia/**'
       - 'SVL.Core.Platform/**'
+      - 'tools/SvlPcEntryInspection/**'
       - 'SVL.Avalonia/Assets/Icons/icon.png'
       - '.github/workflows/package-android-preview.yml'
   workflow_dispatch:
+    inputs:
+      pc_smapi_harmony:
+        description: "Enable experimental PC SMAPI / Harmony (ARM64, profiled AOT)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -42,7 +48,19 @@ jobs:
         run: >-
           dotnet publish SVL.Android/SVL.Android.csproj -c Release
           -f net10.0-android -p:RuntimeIdentifier=android-arm64
+          -p:AndroidSdkDirectory="$ANDROID_HOME"
+          -p:SvlEnablePcSmapiHarmony=${{ inputs.pc_smapi_harmony && 'true' || 'false' }}
           -p:AndroidPackageFormat=apk
+      - name: Check linked PC SMAPI host contracts
+        if: inputs.pc_smapi_harmony
+        run: |
+          dotnet run --project tools/SvlPcEntryInspection -c Release -- --check-android-trim \
+            SVL.Android/obj/Release/net10.0-android/android-arm64/linked
+          apk=SVL.Android/bin/Release/net10.0-android/android-arm64/publish/io.qzz.svl.launcher-Signed.apk
+          "$ANDROID_HOME/build-tools/36.1.0/zipalign" -c -P 16 4 "$apk"
+          for lib in libsvl_icache.so libaot-System.Private.CoreLib.dll.so libmonosgen-2.0.so; do
+            unzip -tq "$apk" "lib/arm64-v8a/$lib"
+          done
       - name: Verify test signature
         run: >-
           "$ANDROID_HOME/build-tools/36.1.0/apksigner" verify --verbose
@@ -50,7 +68,7 @@ jobs:
       - name: Upload preview
         uses: actions/upload-artifact@v7
         with:
-          name: SVL-Android-ARM64-preview-test-signed
+          name: SVL-Android-ARM64-preview${{ inputs.pc_smapi_harmony && '-pc-smapi' || '' }}-test-signed
           path: SVL.Android/bin/Release/net10.0-android/android-arm64/publish/io.qzz.svl.launcher-Signed.apk
           if-no-files-found: error
           retention-days: 14

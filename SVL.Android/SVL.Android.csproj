@@ -6,10 +6,16 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationId>io.qzz.svl.launcher</ApplicationId>
+    <!-- The Android incremental manifest cache does not include ApplicationId.
+         Never reuse the launcher's merged manifest when switching to the Steam preview. -->
+    <IntermediateOutputPath Condition="'$(ApplicationId)' == 'io.qzz.svl.steaminstallpreview' And '$(IntermediateOutputPath)' == ''">$(BaseIntermediateOutputPath)$(Configuration)/steaminstallpreview/</IntermediateOutputPath>
+    <DefineConstants Condition="'$(ApplicationId)' == 'io.qzz.svl.steaminstallpreview'">$(DefineConstants);SVL_PC_PREVIEW</DefineConstants>
     <ApplicationVersion>1</ApplicationVersion>
     <ApplicationDisplayVersion>0.1.0-preview</ApplicationDisplayVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
-    <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
+    <!-- Keep the existing non-Harmony build settings. The ARM64 PC host uses the
+         SDK profile instead of compiling every retained plugin API ahead of time. -->
+    <AndroidEnableProfiledAot Condition="'$(Configuration)' != 'Release' Or '$(SvlEnablePcSmapiHarmony)' != 'true'">false</AndroidEnableProfiledAot>
     <!-- 可侧载 Debug APK 必须内嵌托管程序集；默认 Fast Deployment 只在 IDE/adb 快速部署时可用。
          否则手机直接安装 APK 会在 .__override__ 目录找不到程序集并以 SIGABRT 崩溃。 -->
     <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
@@ -47,8 +53,8 @@
                         LogicalName="SVL.Native.Metadata.System.Runtime.ref" />
     </ItemGroup>
   </Target>
-  <!-- Debug previews enable official MIT Harmony 2.4.3 + MonoMod 1.3.6 ARM64 runtime
-       for isolated PC SMAPI 4.5.2 instances. Release remains opt-out until AOT/trimming is verified. -->
+  <!-- ARM64 PC SMAPI uses Mono JIT for imported assemblies and Harmony dynamic methods.
+       Release remains opt-in until the signed preview has passed device validation. -->
   <PropertyGroup>
     <SvlEnablePcSmapiHarmony Condition="'$(SvlEnablePcSmapiHarmony)' == '' And '$(Configuration)' == 'Debug'">true</SvlEnablePcSmapiHarmony>
   </PropertyGroup>
@@ -57,6 +63,29 @@
     <UseInterpreter>false</UseInterpreter>
     <AndroidUseInterpreter>false</AndroidUseInterpreter>
   </PropertyGroup>
+  <ItemGroup Condition="'$(SvlEnablePcSmapiHarmony)' == 'true' And '$(Configuration)' == 'Release'">
+    <!-- The linker cannot see the Steam game, SMAPI or mods loaded after installation.
+         Root both type forwarders and implementations. Recheck with SvlPcEntryInspection
+         when changing the runtime pack or supported PC payloads. -->
+    <!-- Game1 and SMAPI access the patched Android MonoGame and the host's
+         Harmony/Cecil APIs through types unknown when the launcher is linked. -->
+    <TrimmerRootAssembly Include="MonoGame.Framework;0Harmony;MonoMod.Core;MonoMod.Utils;Mono.Cecil" RootMode="All" />
+    <TrimmerRootDescriptor Include="Build/PcSmapiImages.xml" />
+    <!-- Loaded only by external mods: dynamic binding, PDB inspection, asset
+         caches, MediaTypeNames, JSON streams and the optional IPC client. -->
+    <TrimmerRootAssembly Include="Microsoft.CSharp;System.Reflection.Metadata;System.Collections.Concurrent;System.Net.Mail;System.Text.Json;System.IO.Pipes" RootMode="All" />
+    <TrimmerRootAssembly Include="mscorlib;netstandard;System;System.Core;System.Runtime;System.Private.CoreLib" RootMode="All" />
+    <TrimmerRootAssembly Include="System.Buffers;System.Memory;System.Numerics;System.Runtime.Numerics;System.Runtime.InteropServices.RuntimeInformation" RootMode="All" />
+    <TrimmerRootAssembly Include="System.Collections;System.Collections.Immutable;System.Collections.NonGeneric;System.Collections.Specialized;System.ObjectModel" RootMode="All" />
+    <TrimmerRootAssembly Include="System.ComponentModel.EventBasedAsync;System.ComponentModel.Primitives;System.ComponentModel.TypeConverter" RootMode="All" />
+    <TrimmerRootAssembly Include="System.Console;System.Diagnostics.FileVersionInfo;System.Diagnostics.Process;System.Diagnostics.TraceSource" RootMode="All" />
+    <TrimmerRootAssembly Include="System.IO.FileSystem;System.IO.FileSystem.Watcher;System.Threading.Tasks.Extensions" RootMode="All" />
+    <TrimmerRootAssembly Include="System.Linq;System.Linq.Expressions;System.Text.RegularExpressions;System.Reflection.Emit;System.Reflection.Emit.Lightweight;System.Reflection.Emit.ILGeneration" RootMode="All" />
+    <TrimmerRootAssembly Include="System.Data.Common;System.Runtime.Serialization.Formatters;System.Runtime.Serialization.Primitives;System.Private.DataContractSerialization" RootMode="All" />
+    <TrimmerRootAssembly Include="System.Net.Http;System.Net.NameResolution;System.Net.NetworkInformation;System.Net.Requests;System.Net.Sockets" RootMode="All" />
+    <TrimmerRootAssembly Include="System.Security.Cryptography;System.Security.Cryptography.Algorithms;System.Security.Cryptography.Csp;System.Security.Cryptography.Primitives" RootMode="All" />
+    <TrimmerRootAssembly Include="System.Xml;System.Xml.XmlSerializer;System.Xml.XPath.XDocument;System.Xml.ReaderWriter;System.Xml.XDocument;System.Private.Xml;System.Private.Xml.Linq" RootMode="All" />
+  </ItemGroup>
   <!-- Opt-in debug-only synthetic Harmony probe. Never included in ordinary builds. -->
   <PropertyGroup Condition="'$(SvlEnableA7HarmonyProbe)' == 'true' And '$(Configuration)' == 'Debug'">
     <DefineConstants>$(DefineConstants);SVL_A7_HARMONY_PROBE</DefineConstants>
@@ -101,6 +130,9 @@
     <Reference Include="MonoMod.Iced" HintPath="$(_SvlA7V243Dir)/MonoMod.Iced.dll" Private="true" />
   </ItemGroup>
   <ItemGroup Condition="'$(SvlEnableA7NativeLoadProbe)' == 'true' And '$(Configuration)' == 'Debug' And '$(SvlA7HarmonyStack)' == 'v243'">
+    <!-- Write just the pinned preflight image without resolving game enum metadata. -->
+    <PackageReference Include="dnlib" Version="4.5.0" GeneratePathProperty="true" ExcludeAssets="compile;runtime" />
+    <Reference Include="dnlib" HintPath="$(Pkgdnlib)/lib/net6.0/dnlib.dll" Private="true" />
     <Reference Include="Newtonsoft.Json" HintPath="$(_SvlA7AuditDir)/candidates/Newtonsoft.Json.dll" Private="true" />
     <Reference Include="Newtonsoft.Json.Bson" HintPath="$(_SvlA7AuditDir)/candidates/Newtonsoft.Json.Bson.dll" Private="true" />
     <Reference Include="Microsoft.Extensions.DependencyInjection.Abstractions" HintPath="$(_SvlA7AuditDir)/host-candidates/Microsoft.Extensions.DependencyInjection.Abstractions.dll" Private="true" />

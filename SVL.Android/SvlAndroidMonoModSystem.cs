@@ -13,7 +13,7 @@ using MonoMod.Utils;
 namespace SVL.Android;
 
 /// <summary>
-/// Opt-in debug-only MonoMod 1.3.6 Android ARM64 system and runtime adapter.
+/// MonoMod 1.3.6 Android ARM64 adapter shared by the PC SMAPI host and Debug probes.
 /// Uses Bionic SetLastError=true P/Invokes and libsvl_icache.so for cache coherency.
 /// </summary>
 internal sealed class SvlAndroidMonoModSystem : ISystem
@@ -74,6 +74,10 @@ internal sealed class SvlAndroidMonoModSystem : ISystem
         lock (InitGate)
         {
             if (_installed) return;
+
+            if (RuntimeInformation.ProcessArchitecture != Architecture.Arm64 ||
+                !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled)
+                throw new PlatformNotSupportedException("PC SMAPI 的 Harmony 需要 ARM64 Mono JIT，无法使用解释器或纯 AOT 运行。");
 
             var flagsVerified = false;
             var handlePtr = probeMethod.MethodHandle.Value;

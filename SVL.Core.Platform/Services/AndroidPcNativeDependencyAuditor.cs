@@ -52,7 +52,8 @@ public static class AndroidPcNativeDependencyAuditor
     private static readonly string[] DesktopOnlyNames =
     [
         "user32", "gdi32", "kernel32", "ole32", "winmm", "imm32", "xinput",
-        "sdl2", "openal32", "fna3d", "steam_api64", "galaxy64", "dxgi", "d3d11",
+        "sdl2", "openal32", "fna3d", "steam_api", "steam_api64", "sdkencryptedappticket64",
+        "galaxy64", "dxgi", "d3d11",
         "lwjgl_lz4"
     ];
 
@@ -62,17 +63,26 @@ public static class AndroidPcNativeDependencyAuditor
         var imports = new List<AndroidPcNativeImport>();
         var warnings = new List<string>();
         var missing = new List<string>();
-        foreach (var file in InputAssemblies)
+        // The Steam build imports native APIs through its managed wrapper, not the game DLL.
+        // Other distributions need not ship that wrapper.
+        const string steamWrapper = "Steamworks.NET.dll";
+        var referencesSteam = false;
+        foreach (var file in InputAssemblies.Append(steamWrapper))
         {
             var path = Path.Combine(root, file);
             if (!File.Exists(path))
             {
-                missing.Add(file);
+                if (file != steamWrapper || referencesSteam) missing.Add(file);
                 continue;
             }
 
             try
             {
+                if (file == steamWrapper && File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
+                {
+                    warnings.Add(file + " 为链接，已跳过可选依赖扫描");
+                    continue;
+                }
                 using var stream = File.OpenRead(path);
                 using var pe = new PEReader(stream);
                 if (!pe.HasMetadata)
@@ -82,6 +92,9 @@ public static class AndroidPcNativeDependencyAuditor
                 }
 
                 var metadata = pe.GetMetadataReader();
+                if (file == "Stardew Valley.dll")
+                    referencesSteam = metadata.AssemblyReferences.Any(handle =>
+                        metadata.StringComparer.Equals(metadata.GetAssemblyReference(handle).Name, "Steamworks.NET"));
                 foreach (var methodHandle in metadata.MethodDefinitions)
                 {
                     var method = metadata.GetMethodDefinition(methodHandle);
@@ -106,6 +119,8 @@ public static class AndroidPcNativeDependencyAuditor
             }
         }
 
+        if (imports.Any(x => x.AssemblyFile == steamWrapper && x.EntryPoint == "SteamAPI_Init"))
+            warnings.Add("游戏依赖桌面 Steamworks，Android 暂不支持 Steam 联机和成就。此项与下载账号登录无关，不代表单机启动失败。");
         var desktop = imports.Select(x => x.Library)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Where(IsDesktopLibrary)

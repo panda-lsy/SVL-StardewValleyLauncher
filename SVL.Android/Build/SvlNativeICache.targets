@@ -1,5 +1,5 @@
 <Project>
-  <!-- Opt-in debug-only ARM64 instruction cache flush shim compiled reproducibly
+  <!-- ARM64 instruction cache flush shim for the PC host and opt-in debug probes, built
        from local MIT/public-domain C source for MonoMod/Harmony on Android.
        Paths using $(IntermediateOutputPath) are evaluated inside targets so SDK
        output path inference has already run. -->
@@ -29,7 +29,7 @@
     <Error Condition="!Exists('$(_SvlICacheSource)')"
            Text="Native icache source missing: $(_SvlICacheSource)" />
     <Error Condition="!Exists('$(_SvlNdkClang)')"
-           Text="Android NDK clang not found at '$(_SvlNdkClang)'. Pass -p:AndroidNdkDirectory=... when using SvlA7HarmonyStack=v243." />
+           Text="Android NDK clang not found at '$(_SvlNdkClang)'. For PC Harmony or the v243 probe, pass -p:AndroidNdkDirectory=... or set AndroidSdkDirectory with NDK 28.2.13676358 installed." />
     <MakeDir Directories="$(IntermediateOutputPath)svl-icache/arm64-v8a" />
     <Exec Command="&quot;$(_SvlNdkClang)&quot; -shared -fPIC -O2 -Wall -Wextra -Werror -Wl,-z,max-page-size=16384 -o &quot;$(IntermediateOutputPath)svl-icache/arm64-v8a/libsvl_icache.so&quot; &quot;$(_SvlICacheSource)&quot;" />
   </Target>
