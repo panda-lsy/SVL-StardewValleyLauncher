@@ -85,13 +85,34 @@ public class SvlAndroidNativeContentManager : ContentManager
 
     protected override Stream OpenStream(string assetName)
     {
-        if (_textureAsset is null) return _source.OpenXnb(assetName);
+        if (_textureAsset is null)
+        {
+            try
+            {
+                return _source.OpenXnb(assetName);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                throw new ContentLoadException("The content file was not found: " + assetName, ex);
+            }
+        }
         if (!string.Equals(assetName.Replace('\\', '/'), _textureAsset, StringComparison.Ordinal))
             throw new InvalidDataException("Unexpected texture resource.");
-        using var original = _source.OpenXnb(assetName);
-        var (stream, info) = AndroidPackedTextureProbe.Normalize(original);
-        _decoded = info;
-        return stream;
+        Stream original;
+        try
+        {
+            original = _source.OpenXnb(assetName);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw new ContentLoadException("The content file was not found: " + assetName, ex);
+        }
+        using (original)
+        {
+            var (stream, info) = AndroidPackedTextureProbe.Normalize(original);
+            _decoded = info;
+            return stream;
+        }
     }
 
     internal bool ProbeFarmMap()

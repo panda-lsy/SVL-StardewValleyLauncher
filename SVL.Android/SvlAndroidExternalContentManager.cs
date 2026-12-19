@@ -60,7 +60,15 @@ public class SvlAndroidExternalContentManager : ContentManager
 
     protected override Stream OpenStream(string assetName)
     {
-        var input = _source.OpenXnb(assetName);
+        Stream input;
+        try
+        {
+            input = _source.OpenXnb(assetName);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            throw new ContentLoadException("The content file was not found: " + assetName, ex);
+        }
         var opened = Interlocked.Increment(ref _openedAssets);
         if (opened <= 8)
             global::Android.Util.Log.Info("SVL.PcContent",
