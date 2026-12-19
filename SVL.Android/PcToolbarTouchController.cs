@@ -6,10 +6,16 @@ using SVL.Core.Platform.Services;
 
 namespace SVL.Android;
 
+internal static class PcMenuScrollState
+{
+    public static PcScrollableMenuBounds Current;
+}
+
 /// <summary>
 /// 在每帧游戏更新结束时运行：
-/// 1) 处理顶部物品栏的「首次点击使用态 / 再次点击描述态」切换；
-/// 2) 推进 SvlPcAndroidMouseBridge 的帧状态，保证同一帧内游戏和 Mod 读到一致的 MouseState。
+/// 1) 发布当前可见可滚动菜单的轨道与箭头边界（PcMenuScrollState.Current）；
+/// 2) 处理顶部物品栏的「首次点击使用态 / 再次点击描述态」切换；
+/// 3) 推进 SvlPcAndroidMouseBridge 的帧状态，保证同一帧内游戏和 Mod 读到一致的 MouseState。
 /// </summary>
 internal sealed class PcToolbarTouchController : GameComponent
 {
@@ -32,7 +38,20 @@ internal sealed class PcToolbarTouchController : GameComponent
     private readonly Action<object?, object?>? _setHoverItem;
     private readonly Action<object?, object?>? _setHoverTitle;
     private readonly Func<object?, object?>? _getBounds;
+    private readonly Type? _gameMenuType;
+    private readonly MethodInfo? _getCurrentPage;
+    private readonly Type? _titleMenuType;
+    private readonly Func<object?, object?>? _getTitleSubMenu;
+    private readonly Dictionary<Type, ScrollMenuAccessors?> _scrollAccessorCache = [];
     private bool _toolbarDisabled;
+
+    private sealed record ScrollMenuAccessors(
+        Func<object?, object?>? GetRunner,
+        Func<object?, object?>? GetScrollBar,
+        Func<object?, object?>? GetUpArrow,
+        Func<object?, object?>? GetDownArrow,
+        Func<object?, object?>? GetRectFromComponent,
+        Func<object?, object?>? GetRectFromScrollBar);
 
     private PcToolbarTouchController(Game game) : base(game)
     {
@@ -81,6 +100,11 @@ internal sealed class PcToolbarTouchController : GameComponent
             _setHoverItem = ResolveSetter(_toolbarType!, "hoverItem");
             _setHoverTitle = ResolveSetter(_toolbarType!, "hoverTitle");
             _getBounds = ResolveGetter(clickableComponent!, "bounds");
+            _gameMenuType = assembly.GetType("StardewValley.Menus.GameMenu");
+            _getCurrentPage = _gameMenuType?.GetMethod("GetCurrentPage", Members, Type.EmptyTypes);
+            _titleMenuType = assembly.GetType("StardewValley.Menus.TitleMenu");
+            if (_titleMenuType is not null)
+                _getTitleSubMenu = ResolveGetter(_titleMenuType, "subMenu");
 
             if (_getGameMode is null) missing.Add("Game1.gameMode");
             if (_getOnScreenMenus is null) missing.Add("Game1.onScreenMenus");
@@ -131,13 +155,18 @@ internal sealed class PcToolbarTouchController : GameComponent
     {
         try
         {
+            var uiScale = GetUiScale();
+            var activeMenu = _getActiveClickableMenu?.Invoke(null);
+            UpdateScrollableMenuBounds(activeMenu, uiScale);
+
             if (_toolbarReady && !_toolbarDisabled)
-                UpdateToolbarPolicy();
+                UpdateToolbarPolicy(activeMenu, uiScale);
         }
         catch (Exception ex)
         {
             _toolbarDisabled = true;
             _policy.Reset();
+            PcMenuScrollState.Current = PcScrollableMenuBounds.Inactive;
             global::Android.Util.Log.Warn("SVL.PcInput", "物品栏触控适配已停用：" + ex.GetBaseException().GetType().Name);
         }
         finally
@@ -146,11 +175,118 @@ internal sealed class PcToolbarTouchController : GameComponent
         }
     }
 
-    private void UpdateToolbarPolicy()
+    private void UpdateScrollableMenuBounds(object? activeMenu, float uiScale)
+    {
+        var page = UnwrapActiveMenu(activeMenu);
+        if (page is null)
+        {
+            PcMenuScrollState.Current = PcScrollableMenuBounds.Inactive;
+            return;
+        }
+
+        var type = page.GetType();
+        if (!_scrollAccessorCache.TryGetValue(type, out var accessors))
+        {
+            accessors = BuildScrollAccessors(type);
+            _scrollAccessorCache[type] = accessors;
+        }
+
+        if (accessors is null)
+        {
+            PcMenuScrollState.Current = PcScrollableMenuBounds.Inactive;
+            return;
+        }
+
+        var runner = TryReadRect(accessors.GetRunner?.Invoke(page), null);
+        var scrollBarRect = TryReadRect(accessors.GetScrollBar?.Invoke(page), accessors.GetRectFromScrollBar ?? accessors.GetRectFromComponent);
+        var upRect = TryReadRect(accessors.GetUpArrow?.Invoke(page), accessors.GetRectFromComponent);
+        var downRect = TryReadRect(accessors.GetDownArrow?.Invoke(page), accessors.GetRectFromComponent);
+
+        if (runner is not { Width: > 0, Height: > 0 } track)
+        {
+            if (scrollBarRect is { Width: > 0, Height: > 0 } sb)
+            {
+                var top = upRect is { Height: > 0 } u ? u.Bottom : sb.Top;
+                var bottom = downRect is { Height: > 0 } d && d.Top > top ? d.Top : sb.Bottom;
+                track = new Rectangle(sb.X, top, sb.Width, Math.Max(sb.Height, bottom - top));
+            }
+            else if (upRect is { Width: > 0, Height: > 0 } u && downRect is { Width: > 0, Height: > 0 } d && d.Top > u.Bottom)
+            {
+                track = new Rectangle(u.X, u.Bottom, Math.Max(u.Width, d.Width), d.Top - u.Bottom);
+            }
+            else
+            {
+                PcMenuScrollState.Current = PcScrollableMenuBounds.Inactive;
+                return;
+            }
+        }
+
+        var up = upRect ?? Rectangle.Empty;
+        var down = downRect ?? Rectangle.Empty;
+        PcMenuScrollState.Current = new PcScrollableMenuBounds(
+            Active: true,
+            TrackLeft: track.X * uiScale,
+            TrackTop: track.Y * uiScale,
+            TrackWidth: track.Width * uiScale,
+            TrackHeight: track.Height * uiScale,
+            UpLeft: up.X * uiScale,
+            UpTop: up.Y * uiScale,
+            UpWidth: up.Width * uiScale,
+            UpHeight: up.Height * uiScale,
+            DownLeft: down.X * uiScale,
+            DownTop: down.Y * uiScale,
+            DownWidth: down.Width * uiScale,
+            DownHeight: down.Height * uiScale,
+            UiScale: uiScale);
+    }
+
+    private object? UnwrapActiveMenu(object? activeMenu)
+    {
+        if (activeMenu is null) return null;
+        if (_gameMenuType is not null && _gameMenuType.IsInstanceOfType(activeMenu) && _getCurrentPage is not null)
+            return _getCurrentPage.Invoke(activeMenu, null);
+        if (_titleMenuType is not null && _titleMenuType.IsInstanceOfType(activeMenu) && _getTitleSubMenu is not null)
+            return _getTitleSubMenu(null);
+        return activeMenu;
+    }
+
+    private ScrollMenuAccessors? BuildScrollAccessors(Type type)
+    {
+        var runner = ResolveGetter(type, "scrollBarRunner");
+        var scrollBar = ResolveGetter(type, "scrollBar") ?? ResolveGetter(type, "Scrollbar") ?? ResolveGetter(type, "ScrollBar");
+        var upArrow = ResolveGetter(type, "upArrow");
+        var downArrow = ResolveGetter(type, "downArrow");
+        if (runner is null && scrollBar is null) return null;
+
+        Func<object?, object?>? rectFromScrollBar = null;
+        if (scrollBar is not null)
+        {
+            var sbMemberType = type.GetProperty("scrollBar", Members)?.PropertyType
+                ?? type.GetField("scrollBar", Members)?.FieldType
+                ?? type.GetProperty("Scrollbar", Members)?.PropertyType
+                ?? type.GetField("Scrollbar", Members)?.FieldType
+                ?? type.GetProperty("ScrollBar", Members)?.PropertyType
+                ?? type.GetField("ScrollBar", Members)?.FieldType;
+            if (sbMemberType is not null && sbMemberType != typeof(Rectangle))
+                rectFromScrollBar = ResolveGetter(sbMemberType, "bounds") ?? ResolveGetter(sbMemberType, "Bounds");
+        }
+
+        return new ScrollMenuAccessors(runner, scrollBar, upArrow, downArrow, _getBounds, rectFromScrollBar);
+    }
+
+    private static Rectangle? TryReadRect(object? value, Func<object?, object?>? componentBounds)
+    {
+        if (value is null) return null;
+        if (value is Rectangle rect) return rect;
+        if (componentBounds is not null && componentBounds(value) is Rectangle nested) return nested;
+        return null;
+    }
+
+    private void UpdateToolbarPolicy(object? activeMenu, float uiScale)
     {
         var mode = Convert.ToByte(_getGameMode!(null));
         var hudVisible = _getDisplayHud?.Invoke(null) is not false;
-        var hasMenu = _getActiveClickableMenu?.Invoke(null) is not null;
+        var hasMenu = activeMenu is not null;
         var hudActive = mode == PlayingGameMode && hudVisible && !hasMenu;
         if (!hudActive)
         {
@@ -174,7 +310,6 @@ internal sealed class PcToolbarTouchController : GameComponent
 
         var mouse = SvlPcAndroidMouseBridge.GetState();
         var isDown = mouse.LeftButton == ButtonState.Pressed;
-        var uiScale = GetUiScale();
         var uiX = (int)(mouse.X / uiScale);
         var uiY = (int)(mouse.Y / uiScale);
         var hitSlot = HitTestSlot(toolbar, uiX, uiY);

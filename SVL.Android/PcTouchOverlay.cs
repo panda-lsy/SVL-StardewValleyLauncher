@@ -14,6 +14,8 @@ internal sealed class PcTouchOverlay : View
     private readonly Keys[] _keys;
     private readonly Paint _paint = new(PaintFlags.AntiAlias) { TextAlign = Paint.Align.Center };
     private readonly PcTouchInput _input;
+    private readonly PcMenuScrollPolicy _menuScroll = new();
+    private readonly Action _flushHold;
     private readonly HashSet<Keys> _pressed = [];
     private readonly HashSet<Keys> _buttons = [];
     private bool _hidden;
@@ -31,6 +33,7 @@ internal sealed class PcTouchOverlay : View
         _game = game;
         _layout = layout;
         _input = new PcTouchInput(layout);
+        _flushHold = FlushPendingHold;
         _keys = layout.Keys.Select(k => k.IsStick ? Keys.None : Enum.Parse<Keys>(k.Key)).ToArray();
         Alpha = (float)layout.Opacity;
         SetWillNotDraw(false);
@@ -142,12 +145,67 @@ internal sealed class PcTouchOverlay : View
             x = Math.Clamp(x * buffer.BackBufferWidth / Width, 0, buffer.BackBufferWidth - 1);
             y = Math.Clamp(y * buffer.BackBufferHeight / Height, 0, buffer.BackBufferHeight - 1);
         }
-        if (action == MotionEventActions.Move) SvlPcAndroidMouseBridge.OnMove(x, y);
-        else SvlPcAndroidMouseBridge.OnTouch(x, y, action is MotionEventActions.Down or MotionEventActions.PointerDown);
+
+        var nowMs = global::Android.OS.SystemClock.UptimeMillis();
+        PcTouchMouseAction[] actions;
+        if (action == MotionEventActions.Move)
+        {
+            actions = _menuScroll.Move(x, y, nowMs);
+            if (!_menuScroll.HasPendingHold) RemoveCallbacks(_flushHold);
+        }
+        else if (action is MotionEventActions.Down or MotionEventActions.PointerDown)
+        {
+            RemoveCallbacks(_flushHold);
+            actions = _menuScroll.Begin(x, y, nowMs, PcMenuScrollState.Current);
+            if (_menuScroll.HasPendingHold) PostDelayed(_flushHold, 190);
+        }
+        else
+        {
+            RemoveCallbacks(_flushHold);
+            actions = _menuScroll.End(x, y, nowMs, canceled: action == MotionEventActions.Cancel);
+        }
+
+        DispatchMouseActions(actions);
+    }
+
+    private void FlushPendingHold()
+    {
+        if (!_menuScroll.HasPendingHold) return;
+        DispatchMouseActions(_menuScroll.Tick(global::Android.OS.SystemClock.UptimeMillis()));
+    }
+
+    private static void DispatchMouseActions(PcTouchMouseAction[] actions)
+    {
+        foreach (var act in actions)
+        {
+            switch (act.Kind)
+            {
+                case PcTouchMouseActionKind.Press:
+                    SvlPcAndroidMouseBridge.OnTouch((float)act.X, (float)act.Y, down: true);
+                    break;
+                case PcTouchMouseActionKind.Move:
+                    SvlPcAndroidMouseBridge.OnMove((float)act.X, (float)act.Y);
+                    break;
+                case PcTouchMouseActionKind.Release:
+                    SvlPcAndroidMouseBridge.OnTouch((float)act.X, (float)act.Y, down: false);
+                    break;
+                case PcTouchMouseActionKind.Tap:
+                    SvlPcAndroidMouseBridge.OnTap((float)act.X, (float)act.Y);
+                    break;
+                case PcTouchMouseActionKind.ScrollWheel:
+                    SvlPcAndroidMouseBridge.AddScrollWheel(act.WheelDelta);
+                    break;
+                case PcTouchMouseActionKind.Cancel:
+                    SvlPcAndroidMouseBridge.OnTouch(0, 0, down: false, canceled: true);
+                    break;
+            }
+        }
     }
 
     public void ResetInput()
     {
+        RemoveCallbacks(_flushHold);
+        _menuScroll.Reset();
         _input.Reset();
         SvlPcAndroidKeyboardBridge.Reset();
         SvlPcAndroidMouseBridge.Reset();

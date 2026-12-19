@@ -13,6 +13,7 @@ public static class SvlPcAndroidMouseBridge
     private static readonly object Sync = new();
     private static int _x;
     private static int _y;
+    private static int _scrollWheel;
     private static bool _touched;
     private static bool _down;
     private static bool _releasePending;
@@ -52,6 +53,31 @@ public static class SvlPcAndroidMouseBridge
         }
     }
 
+    /// <summary>原子触发一次单帧点击（按下+抬起），供菜单手势区分轻点与滑动滚动。</summary>
+    public static void OnTap(float x, float y)
+    {
+        lock (Sync)
+        {
+            _x = Math.Max(0, (int)Math.Round(x));
+            _y = Math.Max(0, (int)Math.Round(y));
+            _touched = true;
+            _down = false;
+            _pressSampled = false;
+            _releasePending = true;
+        }
+    }
+
+    /// <summary>累加虚拟滚轮增量（±120 为一格），不干扰游戏原有滚轮基线。</summary>
+    public static void AddScrollWheel(int delta)
+    {
+        if (delta == 0) return;
+        lock (Sync)
+        {
+            _touched = true;
+            _scrollWheel = unchecked(_scrollWheel + delta);
+        }
+    }
+
     public static MouseState GetState()
     {
         // 安卓原始 MouseState 的其他按键、滚轮等信息尽量保留。
@@ -81,7 +107,7 @@ public static class SvlPcAndroidMouseBridge
                 _frameSawRelease = true;
             }
 
-            return new MouseState(_x, _y, raw.ScrollWheelValue,
+            return new MouseState(_x, _y, unchecked(raw.ScrollWheelValue + _scrollWheel),
                 pressed ? ButtonState.Pressed : ButtonState.Released,
                 raw.MiddleButton, raw.RightButton, raw.XButton1, raw.XButton2);
         }
@@ -165,11 +191,12 @@ public static class SvlPcAndroidMouseBridge
         }
     }
 
-    internal static void Reset()
+    internal static void Reset(bool resetScrollWheel = false)
     {
         lock (Sync)
         {
             _x = _y = 0;
+            if (resetScrollWheel) _scrollWheel = 0;
             _touched = _down = _releasePending = _pressSampled = _frameEmittedPress = _frameSawRelease = false;
         }
     }

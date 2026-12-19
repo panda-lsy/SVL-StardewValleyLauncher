@@ -289,7 +289,8 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         _launchOverlay?.StopMonitoring();
         _launchOverlay = null;
         _characterInput?.CloseEditor();
-        SvlPcAndroidMouseBridge.Reset();
+        PcMenuScrollState.Current = PcScrollableMenuBounds.Inactive;
+        SvlPcAndroidMouseBridge.Reset(resetScrollWheel: true);
         SvlPcAndroidKeyboardBridge.Reset();
         _entryLoader?.Dispose();
         _entryLoader = null;
