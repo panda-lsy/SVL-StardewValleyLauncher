@@ -17,6 +17,10 @@ public static class SvlPcAndroidMouseBridge
     private static bool _down;
     private static bool _releasePending;
     private static bool _pressSampled;
+    private static bool _frameEmittedPress;
+    private static bool _frameSawRelease;
+    [ThreadStatic]
+    private static bool _inBridge;
 
     public static void OnTouch(float x, float y, bool down, bool canceled = false)
     {
@@ -51,28 +55,106 @@ public static class SvlPcAndroidMouseBridge
     public static MouseState GetState()
     {
         // 安卓原始 MouseState 的其他按键、滚轮等信息尽量保留。
-        var raw = Mouse.GetState();
+        MouseState raw;
+        var prev = _inBridge;
+        _inBridge = true;
+        try { raw = Mouse.GetState(); }
+        finally { _inBridge = prev; }
+
         lock (Sync)
         {
             if (!_touched) return raw;
 
             var pressed = _down;
             if (_down)
-                _pressSampled = true;
+            {
+                _frameEmittedPress = true;
+            }
             else if (_releasePending && !_pressSampled)
             {
-                // DOWN 和 UP 都发生在上一帧间隔内，补发一次真实的按下状态。
+                // DOWN 和 UP 都发生在上一帧间隔内，本帧内所有调用都看到 Pressed。
                 pressed = true;
-                _pressSampled = true;
+                _frameEmittedPress = true;
             }
             else
-                _releasePending = false;
+            {
+                _frameSawRelease = true;
+            }
 
             return new MouseState(_x, _y, raw.ScrollWheelValue,
                 pressed ? ButtonState.Pressed : ButtonState.Released,
                 raw.MiddleButton, raw.RightButton, raw.XButton1, raw.XButton2);
         }
     }
+
+    /// <summary>在每帧游戏更新结束时推进按压状态，保证同一帧内游戏和 Mod 读到一致的 MouseState。</summary>
+    public static void EndGameFrame()
+    {
+        lock (Sync)
+        {
+            if (_frameEmittedPress)
+            {
+                _pressSampled = true;
+                if (!_down) _releasePending = false;
+                _frameEmittedPress = false;
+            }
+            else if (_frameSawRelease && !_down)
+            {
+                _releasePending = false;
+            }
+            _frameSawRelease = false;
+        }
+    }
+
+#if SVL_A7_PCSMAPI_HARMONY || SVL_PCSMAPI_HARMONY
+    private static bool _mousePatched;
+
+    /// <summary>
+    /// 通过 Harmony 拦截 Microsoft.Xna.Framework.Input.Mouse.GetState()，
+    /// 让未经 IL 改写的外部 Mod（如 GMCM）也能读取虚拟触控鼠标状态。
+    /// </summary>
+    public static bool TryPatchMonoGameMouse(Action<string> log)
+    {
+        if (_mousePatched) return true;
+        try
+        {
+            var target = typeof(Mouse).GetMethod(nameof(Mouse.GetState), Type.EmptyTypes);
+            var prefix = typeof(SvlPcAndroidMouseBridge).GetMethod(nameof(PrefixGetState),
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            if (target is null || prefix is null)
+            {
+                log("Mouse.GetState patch skipped: method missing.");
+                return false;
+            }
+
+            var harmony = new HarmonyLib.Harmony("io.qzz.svl.mouse-bridge");
+            harmony.Patch(target, prefix: new HarmonyLib.HarmonyMethod(prefix));
+            _mousePatched = true;
+            log("Patched Microsoft.Xna.Framework.Input.Mouse.GetState() via Harmony.");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            log($"Mouse.GetState patch failed: {ex.GetType().Name}: {ex.Message}");
+            return false;
+        }
+    }
+
+    private static bool PrefixGetState(ref MouseState __result)
+    {
+        if (_inBridge) return true;
+        _inBridge = true;
+        try
+        {
+            __result = GetState();
+            return false;
+        }
+        finally
+        {
+            _inBridge = false;
+        }
+    }
+#endif
 
     public static void SetPosition(int x, int y)
     {
@@ -88,7 +170,7 @@ public static class SvlPcAndroidMouseBridge
         lock (Sync)
         {
             _x = _y = 0;
-            _touched = _down = _releasePending = _pressSampled = false;
+            _touched = _down = _releasePending = _pressSampled = _frameEmittedPress = _frameSawRelease = false;
         }
     }
 }

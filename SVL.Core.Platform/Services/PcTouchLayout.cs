@@ -60,15 +60,41 @@ public sealed record PcTouchLayout(int Schema, string Name, double Opacity, PcTo
         new("W", .145, .58, .14), new("A", .06, .735, .14),
         new("S", .145, .89, .14), new("D", .23, .735, .14),
         new("X", .84, .81, .15), new("C", .93, .73, .16),
-        new("E", .84, .59, .13), new("Escape", .93, .49, .12)
+        new("Escape", .04, .075, .10), new("Tab", .118, .075, .10),
+        new("E", .04, .205, .10), new("T", .118, .205, .10),
+        new("M", .778, .075, .10)
     ]);
 
-    public static PcTouchLayout WithJoystick() => new(1, "摇杆布局", .65,
+    public static PcTouchLayout WithJoystick(string name = "摇杆布局") => new(1, name, .65,
     [
         new(PcTouchKey.Stick, .155, .735, .39),
-        .. Standard().Keys.Where(k => !k.IsDirection),
-        new("M", .84, .385, .115), new("Tab", .93, .305, .115)
+        .. Standard().Keys.Where(k => !k.IsDirection)
     ]);
+
+    private static readonly PcTouchKey[] LegacyStandardKeys =
+    [
+        new("W", .145, .58, .14), new("A", .06, .735, .14),
+        new("S", .145, .89, .14), new("D", .23, .735, .14),
+        new("X", .84, .81, .15), new("C", .93, .73, .16),
+        new("E", .84, .59, .13), new("Escape", .93, .49, .12)
+    ];
+
+    private static readonly PcTouchKey[] LegacyJoystickKeys =
+    [
+        new(PcTouchKey.Stick, .155, .735, .39),
+        new("X", .84, .81, .15), new("C", .93, .73, .16),
+        new("E", .84, .59, .13), new("Escape", .93, .49, .12),
+        new("M", .84, .385, .115), new("Tab", .93, .305, .115)
+    ];
+
+    internal PcTouchLayout UpgradeLegacyPreset()
+    {
+        if (Keys.SequenceEqual(LegacyStandardKeys))
+            return this with { Keys = Standard(Name).Keys };
+        if (Keys.SequenceEqual(LegacyJoystickKeys))
+            return this with { Keys = WithJoystick(Name).Keys };
+        return this;
+    }
 
     public int HitTest(double x, double y, double width, double height)
     {
@@ -132,11 +158,12 @@ public sealed record PcTouchProfiles(int Active, PcTouchLayout[] Profiles)
 
     public static PcTouchProfiles Load(string path)
     {
-        if (!File.Exists(path)) return new(0, [PcTouchLayout.Standard()]);
+        if (!File.Exists(path)) return new(0, [PcTouchLayout.WithJoystick(), PcTouchLayout.Standard()]);
         var data = JsonSerializer.Deserialize<PcTouchProfiles>(File.ReadAllBytes(path))
             ?? throw new InvalidDataException("键位方案为空。");
         data.Validate();
-        return data;
+        var upgraded = data.Profiles.Select(p => p.UpgradeLegacyPreset()).ToArray();
+        return data with { Profiles = upgraded };
     }
 
     public void Save(string path)

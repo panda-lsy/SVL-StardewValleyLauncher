@@ -238,6 +238,7 @@ public sealed partial class MainWindowContentView : UserControl
         _shellVm = vm;
         if (_shellVm is not null)
             _shellVm.PropertyChanged += OnShellVmPropertyChanged;
+        SyncFullScreenShell();
     }
 
     private void DetachShellVm()
@@ -269,6 +270,33 @@ public sealed partial class MainWindowContentView : UserControl
 
         if (e.PropertyName == nameof(MainWindowViewModel.ShowTaskNavSoftHint))
             SyncNavTaskPulse();
+
+        if (e.PropertyName == nameof(MainWindowViewModel.IsKeymapFullScreen))
+            SyncFullScreenShell();
+    }
+
+    private void SyncFullScreenShell()
+    {
+        var fullScreen = _shellVm?.IsKeymapFullScreen == true;
+        if (this.FindControl<Grid>("ShellRoot") is { } root && root.RowDefinitions.Count > 0)
+            root.RowDefinitions[0].Height = new GridLength(fullScreen ? 0 : (_isMobileShell ? 40 : 48));
+        if (this.FindControl<Grid>("ShellContent") is { } content)
+            content.Margin = fullScreen ? new Thickness(0) : new Thickness(_isMobileShell ? 6 : 16);
+        if (this.FindControl<Border>("ShellPagePanel") is { } panel)
+        {
+            if (fullScreen)
+            {
+                panel.CornerRadius = new CornerRadius(0);
+                panel.BorderThickness = new Thickness(0);
+                panel.Padding = new Thickness(0);
+            }
+            else
+            {
+                panel.ClearValue(Border.CornerRadiusProperty);
+                panel.ClearValue(Border.BorderThicknessProperty);
+                panel.ClearValue(Border.PaddingProperty);
+            }
+        }
     }
 
     private void SyncNavTaskPulse()

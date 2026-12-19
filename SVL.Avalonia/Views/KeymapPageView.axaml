@@ -1,75 +1,227 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:SVL.Avalonia.ViewModels"
-             x:Class="SVL.Avalonia.Views.KeymapPageView" x:DataType="vm:KeymapPageViewModel">
+             x:Class="SVL.Avalonia.Views.KeymapPageView"
+             x:DataType="vm:KeymapPageViewModel">
   <UserControl.Styles>
-    <Style Selector="Button">
-      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+    <Style Selector="Button.kmBtn">
       <Setter Property="HorizontalContentAlignment" Value="Center"/>
-      <Setter Property="Padding" Value="8,4"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Padding" Value="10,5"/>
       <Setter Property="MinHeight" Value="34"/>
       <Setter Property="FontSize" Value="13"/>
     </Style>
-    <Style Selector="ComboBox">
+    <Style Selector="Button.kmCard">
       <Setter Property="HorizontalAlignment" Value="Stretch"/>
-      <Setter Property="MinHeight" Value="34"/>
-      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="Padding" Value="10,8"/>
+      <Setter Property="Margin" Value="0,0,0,6"/>
+      <Setter Property="CornerRadius" Value="8"/>
+      <Setter Property="BorderThickness" Value="1.2"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+      <Setter Property="Background" Value="{DynamicResource CardBrush}"/>
+    </Style>
+    <Style Selector="Button.kmCard.active">
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+      <Setter Property="Background" Value="#24D47748"/>
+    </Style>
+    <Style Selector="Button.fsTool">
+      <Setter Property="Padding" Value="9,4"/>
+      <Setter Property="MinHeight" Value="32"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="CornerRadius" Value="8"/>
+      <Setter Property="Background" Value="#30FFFFFF"/>
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+    <Style Selector="Button.fsDone">
+      <Setter Property="Padding" Value="14,4"/>
+      <Setter Property="MinHeight" Value="32"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="CornerRadius" Value="8"/>
+      <Setter Property="Background" Value="#FF1B9D8B"/>
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="BorderThickness" Value="0"/>
     </Style>
   </UserControl.Styles>
-  <Grid ColumnDefinitions="Auto,*">
-    <Border Classes="hintCard" Width="180" Margin="0,0,10,0">
-      <ScrollViewer HorizontalScrollBarVisibility="Disabled">
-        <StackPanel Spacing="6" Margin="0,0,6,0">
-          <TextBlock Classes="hintTitle" Text="键位方案"/>
-          <ComboBox ItemsSource="{Binding Names}" SelectedItem="{Binding Name, Mode=TwoWay}"/>
-          <UniformGrid Columns="2">
-            <Button Content="新建" Command="{Binding ProfileCommand}" CommandParameter="新建" Margin="0,0,3,6"/>
-            <Button Content="复制" Command="{Binding ProfileCommand}" CommandParameter="复制" Margin="3,0,0,6"/>
-            <Button Content="重命名" Command="{Binding ProfileCommand}" CommandParameter="重命名" Margin="0,0,3,6"/>
-            <Button Content="删除" Command="{Binding ProfileCommand}" CommandParameter="删除" Margin="3,0,0,6"/>
-            <Button Content="导入" Click="Import" Margin="0,0,3,0"/>
-            <Button Content="导出" Click="Export" Margin="3,0,0,0"/>
-          </UniformGrid>
-          <Separator/>
-          <TextBlock Text="按键透明度" FontSize="13"/>
-          <UniformGrid Columns="2">
-            <Button Content="− 5%" Command="{Binding FadeCommand}" CommandParameter="-" Margin="0,0,3,0"/>
-            <Button Content="+ 5%" Command="{Binding FadeCommand}" CommandParameter="+" Margin="3,0,0,0"/>
-          </UniformGrid>
-        </StackPanel>
-      </ScrollViewer>
-    </Border>
-    <Grid Grid.Column="1" RowDefinitions="Auto,*,Auto,Auto">
-      <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,6">
-        <TextBlock Text="{Binding GameLabel}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                   IsVisible="{Binding !MultipleGames}" FontSize="13"/>
-        <ComboBox ItemsSource="{Binding Games}" SelectedItem="{Binding Game, Mode=TwoWay}"
-                  IsVisible="{Binding MultipleGames}" Margin="0,0,8,0"/>
-        <Button Grid.Column="1" Content="调试启动 PC 版" IsEnabled="{Binding CanLaunch}"
-                Command="{Binding LaunchCommand}" Background="{DynamicResource AccentBrush}" Foreground="White"/>
-      </Grid>
-      <Grid Grid.Row="1" x:Name="PreviewArea">
-        <Border Background="#17242A" CornerRadius="8" x:Name="Screen" ClipToBounds="True"
-                HorizontalAlignment="Center" VerticalAlignment="Center">
-          <Grid>
-            <TextBlock Text="拖动调整位置" HorizontalAlignment="Center" VerticalAlignment="Center"
-                       Foreground="#90FFFFFF" FontSize="12"/>
-            <Canvas x:Name="KeysCanvas" Background="Transparent"/>
+
+  <Grid>
+    <!-- 列表与预览视图 -->
+    <Grid ColumnDefinitions="228,*" IsVisible="{Binding !IsFullScreenEditing}">
+      <!-- 左侧：摇杆/按键布局列表 -->
+      <Border Classes="hintCard" Margin="0,0,10,0" Padding="10">
+        <Grid RowDefinitions="Auto,*,Auto">
+          <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+            <TextBlock Classes="hintTitle" Text="摇杆布局" VerticalAlignment="Center"/>
+            <Border Grid.Column="1" CornerRadius="10" Padding="7,2" Background="#22D47748">
+              <TextBlock Text="{Binding ProfileCountText}" FontSize="11" Foreground="{DynamicResource AccentBrush}"/>
+            </Border>
           </Grid>
-        </Border>
+
+          <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Disabled">
+            <ItemsControl ItemsSource="{Binding ProfileItems}">
+              <ItemsControl.ItemTemplate>
+                <DataTemplate x:DataType="vm:KeymapProfileItem">
+                  <Button Classes="kmCard"
+                          Classes.active="{Binding IsSelected}"
+                          Tag="{Binding Index}"
+                          Click="SelectProfileCard">
+                    <StackPanel Spacing="3">
+                      <Grid ColumnDefinitions="*,Auto">
+                        <TextBlock Text="{Binding Name}"
+                                   FontSize="13"
+                                   TextTrimming="CharacterEllipsis"
+                                   Foreground="{DynamicResource TextPrimaryBrush}"
+                                   VerticalAlignment="Center"/>
+                        <Border Grid.Column="1"
+                                CornerRadius="6"
+                                Padding="5,1"
+                                Margin="6,0,0,0"
+                                Background="#1F1B9D8B">
+                          <TextBlock Text="{Binding KindLabel}"
+                                     FontSize="10"
+                                     Foreground="{DynamicResource AccentBrush}"/>
+                        </Border>
+                      </Grid>
+                      <TextBlock Text="{Binding Summary}"
+                                 FontSize="11"
+                                 Foreground="{DynamicResource TextSecondaryBrush}"/>
+                    </StackPanel>
+                  </Button>
+                </DataTemplate>
+              </ItemsControl.ItemTemplate>
+            </ItemsControl>
+          </ScrollViewer>
+
+          <StackPanel Grid.Row="2" Spacing="6" Margin="0,8,0,0">
+            <UniformGrid Columns="2">
+              <Button Classes="kmBtn" Content="＋ 摇杆" Command="{Binding AddJoystickProfileCommand}" Margin="0,0,3,0"/>
+              <Button Classes="kmBtn" Content="＋ 双手" Command="{Binding AddStandardProfileCommand}" Margin="3,0,0,0"/>
+            </UniformGrid>
+            <Button Classes="kmBtn" Content="导入 JSON 备份" Click="Import" HorizontalAlignment="Stretch"/>
+          </StackPanel>
+        </Grid>
+      </Border>
+
+      <!-- 右侧：当前布局预览与操作 -->
+      <Grid Grid.Column="1" RowDefinitions="Auto,*,Auto,Auto">
+        <Grid ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+          <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <TextBlock Text="{Binding Name}" FontSize="15" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+            <Border CornerRadius="6" Padding="7,2" Background="#22D47748" VerticalAlignment="Center">
+              <TextBlock Text="{Binding ActiveKindLabel}" FontSize="11" Foreground="{DynamicResource AccentBrush}"/>
+            </Border>
+          </StackPanel>
+          <Button Grid.Column="1"
+                  Classes="kmBtn"
+                  Content="全屏编辑"
+                  Command="{Binding EnterFullScreenEditCommand}"
+                  Background="{DynamicResource AccentBrush}"
+                  Foreground="White"
+                  Padding="16,6"/>
+        </Grid>
+
+        <Grid Grid.Row="1" x:Name="PreviewArea">
+          <Border x:Name="PreviewScreen"
+                  Background="#142026"
+                  CornerRadius="10"
+                  BorderBrush="#2EFFFFFF"
+                  BorderThickness="1"
+                  ClipToBounds="True"
+                  HorizontalAlignment="Center"
+                  VerticalAlignment="Center"
+                  Cursor="Hand"
+                  PointerPressed="PreviewScreen_PointerPressed">
+            <Grid>
+              <Canvas x:Name="PreviewHudCanvas" IsHitTestVisible="False"/>
+              <Canvas x:Name="PreviewKeysCanvas" IsHitTestVisible="False"/>
+              <Border HorizontalAlignment="Center"
+                      VerticalAlignment="Center"
+                      CornerRadius="12"
+                      Padding="10,4"
+                      Background="#66000000"
+                      IsHitTestVisible="False">
+                <TextBlock Text="点击进入全屏编辑" FontSize="11" Foreground="#CCFFFFFF"/>
+              </Border>
+            </Grid>
+          </Border>
+        </Grid>
+
+        <WrapPanel Grid.Row="2" Orientation="Horizontal" Margin="0,8,0,0">
+          <Button Classes="kmBtn" Content="备份" Click="Export" Margin="0,0,6,0" MinWidth="74"/>
+          <Button Classes="kmBtn" Content="复制" Command="{Binding DuplicateProfileCommand}" Margin="0,0,6,0" MinWidth="74"/>
+          <Button Classes="kmBtn" Content="重命名" Command="{Binding RenameProfileCommand}" Margin="0,0,6,0" MinWidth="74"/>
+          <Button Classes="kmBtn" Content="删除" Command="{Binding DeleteProfileCommand}" IsEnabled="{Binding CanDeleteProfile}" Margin="0,0,10,0" MinWidth="74"/>
+          <Border VerticalAlignment="Center" Padding="8,4" CornerRadius="6" Background="{DynamicResource CardBrush}">
+            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+              <TextBlock Text="不透明度" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}"/>
+              <TextBlock Text="{Binding ActiveOpacityText}" FontSize="12" VerticalAlignment="Center"/>
+              <Button Classes="kmBtn" Content="−" Command="{Binding FadeCommand}" CommandParameter="-" MinHeight="28" Padding="8,2"/>
+              <Button Classes="kmBtn" Content="＋" Command="{Binding FadeCommand}" CommandParameter="+" MinHeight="28" Padding="8,2"/>
+            </StackPanel>
+          </Border>
+        </WrapPanel>
+
+        <TextBlock Grid.Row="3"
+                   Text="{Binding Status}"
+                   FontSize="12"
+                   TextWrapping="Wrap"
+                   MaxLines="2"
+                   Margin="0,5,0,0"
+                   Foreground="{DynamicResource TextSecondaryBrush}"/>
       </Grid>
-      <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Margin="0,6,0,0">
-        <StackPanel Orientation="Horizontal" Spacing="5">
-          <ComboBox x:Name="KeyChoice" Width="112" ItemsSource="{Binding Choices}" SelectionChanged="ChooseKey"/>
-          <Button Content="缩小" Command="{Binding ResizeCommand}" CommandParameter="-"/>
-          <Button Content="放大" Command="{Binding ResizeCommand}" CommandParameter="+"/>
-          <Button Content="＋ 按键" Command="{Binding AddKeyCommand}"/>
-          <Button Content="移除" Command="{Binding RemoveKeyCommand}"/>
-          <Button Content="新建摇杆方案" Command="{Binding AddJoystickProfileCommand}"/>
+    </Grid>
+
+    <!-- 全屏可视化编辑视图 -->
+    <Grid Background="#121D22" IsVisible="{Binding IsFullScreenEditing}">
+      <Canvas x:Name="FullScreenHudCanvas" IsHitTestVisible="False" IsVisible="{Binding ShowHudGuides}"/>
+      <Canvas x:Name="FullScreenKeysCanvas" Background="Transparent"/>
+
+      <!-- 顶部居中悬浮工具栏（紧贴物品栏下方，避开 Esc/Tab/E/T、M、摇杆与 X/C） -->
+      <Border HorizontalAlignment="Center"
+              VerticalAlignment="Top"
+              Margin="0,58,0,0"
+              CornerRadius="16"
+              Padding="8,6"
+              Background="#D4101A20"
+              BorderBrush="#40FFFFFF"
+              BorderThickness="1"
+              IsVisible="{Binding IsEditorToolbarExpanded}">
+        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+          <ComboBox x:Name="KeyChoice"
+                    Width="84"
+                    MinHeight="32"
+                    FontSize="12"
+                    ItemsSource="{Binding Choices}"
+                    SelectionChanged="ChooseKey"/>
+          <Button Classes="fsTool" Content="缩小" Command="{Binding ResizeCommand}" CommandParameter="-"/>
+          <Button Classes="fsTool" Content="放大" Command="{Binding ResizeCommand}" CommandParameter="+"/>
+          <Button Classes="fsTool" Content="更淡" Command="{Binding FadeCommand}" CommandParameter="-"/>
+          <Button Classes="fsTool" Content="更实" Command="{Binding FadeCommand}" CommandParameter="+"/>
+          <Button Classes="fsTool" Content="＋ 按键" Command="{Binding AddKeyCommand}"/>
+          <Button Classes="fsTool" Content="移除" Command="{Binding RemoveKeyCommand}"/>
+          <Button Classes="fsTool" Content="参考线" Command="{Binding ToggleHudGuidesCommand}"/>
+          <Button Classes="fsTool" Content="收起" Command="{Binding ToggleEditorToolbarCommand}"/>
+          <Button Classes="fsDone" Content="完成" Command="{Binding ExitFullScreenEditCommand}"/>
         </StackPanel>
-      </ScrollViewer>
-      <TextBlock Grid.Row="3" Text="{Binding Status}" FontSize="12" TextWrapping="Wrap" MaxLines="2"
-                 Margin="0,4,0,0" Foreground="{DynamicResource TextSecondaryBrush}"/>
+      </Border>
+
+      <!-- 收起态悬浮胶囊 -->
+      <Border HorizontalAlignment="Center"
+              VerticalAlignment="Top"
+              Margin="0,58,0,0"
+              CornerRadius="16"
+              Padding="10,6"
+              Background="#C8101A20"
+              BorderBrush="#40FFFFFF"
+              BorderThickness="1"
+              IsVisible="{Binding !IsEditorToolbarExpanded}">
+        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <TextBlock Text="{Binding FullScreenStatus}" FontSize="12" Foreground="#E6FFFFFF" VerticalAlignment="Center"/>
+          <Button Classes="fsTool" Content="展开工具" Command="{Binding ToggleEditorToolbarCommand}"/>
+          <Button Classes="fsDone" Content="完成" Command="{Binding ExitFullScreenEditCommand}"/>
+        </StackPanel>
+      </Border>
     </Grid>
   </Grid>
 </UserControl>

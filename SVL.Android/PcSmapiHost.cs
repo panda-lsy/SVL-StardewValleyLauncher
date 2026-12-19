@@ -96,6 +96,7 @@ internal sealed class PcSmapiHost : IDisposable
         PcSmapiStatus.InstanceDirectory = _instance;
 #if SVL_A7_PCSMAPI_HARMONY || SVL_PCSMAPI_HARMONY
         SvlAndroidMonoModSystem.EnsureInstalled(msg => global::Android.Util.Log.Info("SVL.PcHost", msg));
+        SvlPcAndroidMouseBridge.TryPatchMonoGameMouse(msg => global::Android.Util.Log.Info("SVL.PcHost", msg));
         metrics.SetHarmony(typeof(HarmonyLib.Harmony).Assembly.GetName().Version,
             System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled);
         global::Android.Util.Log.Info("SVL.PcHost", $"Host Harmony active: {metrics.Harmony}");

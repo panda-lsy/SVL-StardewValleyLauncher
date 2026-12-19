@@ -28,6 +28,8 @@ public partial class MainWindowViewModel : ObservableObject
     public KeymapPageViewModel? KeymapPage { get; }
     public bool HasKeymapPage => KeymapPage is not null;
     public bool IsKeymapPage => CurrentPage == "键位";
+    public bool IsKeymapFullScreen => IsKeymapPage && KeymapPage?.IsFullScreenEditing == true;
+    public bool ShowShellHeader => !IsKeymapFullScreen;
 
     public InstancesPageViewModel InstancesPage { get; }
 
@@ -157,6 +159,18 @@ public partial class MainWindowViewModel : ObservableObject
         Func<string, bool>? openWebUrl = null)
     {
         KeymapPage = keymapPage;
+        if (KeymapPage is not null)
+        {
+            KeymapPage.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(KeymapPageViewModel.IsFullScreenEditing))
+                {
+                    OnPropertyChanged(nameof(IsKeymapFullScreen));
+                    OnPropertyChanged(nameof(ShowShellHeader));
+                    RefreshFloatingTaskButtonState();
+                }
+            };
+        }
         _platformInfoService = new PlatformInfoService();
         _gameInstallPathLocator = new GameInstallPathLocator();
         var externalProcessService = new ExternalProcessService(openWebUrl);
@@ -456,7 +470,11 @@ public partial class MainWindowViewModel : ObservableObject
         OnPropertyChanged(nameof(IsDownloadPage));
         OnPropertyChanged(nameof(IsTasksPage));
         OnPropertyChanged(nameof(IsSettingsPage));
+        if (!IsKeymapPage && KeymapPage?.IsFullScreenEditing == true)
+            KeymapPage.IsFullScreenEditing = false;
         OnPropertyChanged(nameof(IsKeymapPage));
+        OnPropertyChanged(nameof(IsKeymapFullScreen));
+        OnPropertyChanged(nameof(ShowShellHeader));
         OnPropertyChanged(nameof(ShowBackButton));
         OnPropertyChanged(nameof(ShowResourceDetailHeaderTitle));
         OnPropertyChanged(nameof(ShowBrandIdentity));
@@ -1166,7 +1184,6 @@ public partial class MainWindowViewModel : ObservableObject
     private void NavigateToKeymap()
     {
         if (KeymapPage is null) return;
-        KeymapPage.RefreshGames(_settingsStore.Load().PreferredInstancePath);
         NavigateToPage("键位", KeymapPage, clearBackStack: true);
     }
 
@@ -1179,6 +1196,11 @@ public partial class MainWindowViewModel : ObservableObject
     [RelayCommand]
     private void NavigateBack()
     {
+        if (IsKeymapFullScreen && KeymapPage is not null)
+        {
+            KeymapPage.IsFullScreenEditing = false;
+            return;
+        }
         if (_backStack.Count <= 0)
         {
             return;

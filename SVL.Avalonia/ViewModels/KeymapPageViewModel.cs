@@ -5,28 +5,43 @@ using SVL.Core.Platform.Services;
 
 namespace SVL.Avalonia.ViewModels;
 
+public sealed record KeymapProfileItem(
+    int Index,
+    string Name,
+    string KindLabel,
+    string Summary,
+    bool IsSelected,
+    bool HasJoystick);
+
 public sealed partial class KeymapPageViewModel : ObservableObject
 {
     private readonly string _path;
     private readonly IPlatformDialogBridge _dialogs;
-    private readonly Func<string[]> _findGames;
-    private readonly Action<string> _launch;
     private PcTouchProfiles _data;
     private bool _refreshing;
     private bool _loadFailed;
-    [ObservableProperty] private string _status = "拖动按键调整位置，改动自动保存";
-    [ObservableProperty] private string[] _games = [];
-    [ObservableProperty] private string? _game;
+
+    [ObservableProperty] private string _status = "选择布局后点击「全屏编辑」即可拖动按键";
     [ObservableProperty] private int _selected;
     [ObservableProperty] private string[] _names = [];
+    [ObservableProperty] private IReadOnlyList<KeymapProfileItem> _profileItems = [];
+    [ObservableProperty] private bool _isFullScreenEditing;
+    [ObservableProperty] private bool _isEditorToolbarExpanded = true;
+    [ObservableProperty] private bool _showHudGuides = true;
 
-    public bool CanLaunch => Game is not null && !_loadFailed;
     public PcTouchLayout Layout => _data.Current;
-    public PcTouchKey SelectedKey => Layout.Keys[Selected];
+    public int ActiveIndex => _data.Active;
+    public int ProfileCount => _data.Profiles.Length;
+    public string ProfileCountText => $"{_data.Profiles.Length} 套";
+    public string ActiveKindLabel => Layout.Keys.Any(k => k.IsStick) ? "摇杆" : "方向键";
+    public string ActiveOpacityText => $"{Layout.Opacity:P0}";
+    public string SelectedKeyLabel => SelectedKey.Label;
+    public string FullScreenStatus => $"{Layout.Name} · {SelectedKey.Label} · 不透明度 {Layout.Opacity:P0}";
+    public bool CanDeleteProfile => _data.Profiles.Length > 1 && !_loadFailed;
+    public PcTouchKey SelectedKey => Layout.Keys[Math.Clamp(Selected, 0, Layout.Keys.Length - 1)];
     public IReadOnlyList<string> Choices { get; } = PcTouchLayout.Choices
         .Select(k => k == PcTouchKey.Stick ? "摇杆" : k).ToArray();
-    public string GameLabel => Game is null ? "未检测到 Steam 原版" : "Stardew Valley  ·  Steam 电脑版";
-    public bool MultipleGames => Games.Length > 1;
+
     public string Name
     {
         get => Layout.Name;
@@ -38,42 +53,63 @@ public sealed partial class KeymapPageViewModel : ObservableObject
         }
     }
 
-    public KeymapPageViewModel(string path, IPlatformDialogBridge dialogs, Func<string[]> findGames, Action<string> launch)
+    public KeymapPageViewModel(string path, IPlatformDialogBridge dialogs)
     {
         _path = path;
         _dialogs = dialogs;
-        _findGames = findGames;
-        _launch = launch;
         try { _data = PcTouchProfiles.Load(path); }
         catch (Exception ex)
         {
-            _data = new(0, [PcTouchLayout.Standard()]);
+            _data = new(0, [PcTouchLayout.WithJoystick(), PcTouchLayout.Standard()]);
             _loadFailed = true;
             Status = "键位文件读取失败，原文件已保留：" + ex.Message;
         }
-        Names = _data.Profiles.Select(x => x.Name).ToArray();
+        RebuildProfileMetadata();
     }
 
-    public void RefreshGames(string preferredPath)
+    partial void OnSelectedChanged(int value)
     {
-        try
+        OnPropertyChanged(nameof(SelectedKey));
+        OnPropertyChanged(nameof(SelectedKeyLabel));
+        OnPropertyChanged(nameof(FullScreenStatus));
+    }
+
+    partial void OnIsFullScreenEditingChanged(bool value)
+    {
+        if (value)
         {
-            var previous = Game;
-            Games = _findGames();
-            Game = Games.FirstOrDefault(g => g == Path.GetFileName(Path.TrimEndingDirectorySeparator(preferredPath)))
-                ?? Games.FirstOrDefault(g => g == previous) ?? Games.FirstOrDefault();
-            OnPropertyChanged(nameof(MultipleGames));
+            IsEditorToolbarExpanded = true;
+            Status = "拖动按键调整位置，改动自动保存";
         }
-        catch (Exception ex) { Games = []; Game = null; Status = "无法读取安装目录：" + ex.Message; }
+        else
+        {
+            Status = $"已保存 · {Layout.Name}（{Layout.Keys.Length} 个按键）";
+        }
     }
 
-    partial void OnGameChanged(string? value)
+    private void RebuildProfileMetadata()
     {
-        OnPropertyChanged(nameof(CanLaunch));
-        OnPropertyChanged(nameof(GameLabel));
+        Names = _data.Profiles.Select(x => x.Name).ToArray();
+        ProfileItems = _data.Profiles.Select((profile, index) =>
+        {
+            var hasStick = profile.Keys.Any(k => k.IsStick);
+            return new KeymapProfileItem(
+                index,
+                profile.Name,
+                hasStick ? "摇杆" : "方向键",
+                $"{profile.Keys.Length} 个按键 · 不透明度 {profile.Opacity:P0}",
+                index == _data.Active,
+                hasStick);
+        }).ToArray();
+        OnPropertyChanged(nameof(ActiveIndex));
+        OnPropertyChanged(nameof(ProfileCount));
+        OnPropertyChanged(nameof(ProfileCountText));
+        OnPropertyChanged(nameof(ActiveKindLabel));
+        OnPropertyChanged(nameof(ActiveOpacityText));
+        OnPropertyChanged(nameof(CanDeleteProfile));
+        OnPropertyChanged(nameof(SelectedKeyLabel));
+        OnPropertyChanged(nameof(FullScreenStatus));
     }
-
-    partial void OnSelectedChanged(int value) => OnPropertyChanged(nameof(SelectedKey));
 
     private void Apply(PcTouchProfiles next, int selected)
     {
@@ -83,10 +119,9 @@ public sealed partial class KeymapPageViewModel : ObservableObject
         {
             next.Save(_path);
             _data = next;
-            Selected = selected;
-            var names = next.Profiles.Select(p => p.Name).ToArray();
-            if (!Names.SequenceEqual(names)) Names = names;
-            Status = $"已保存 · {Layout.Keys.Length} 个按键 · 透明度 {1 - Layout.Opacity:P0}";
+            Selected = Math.Clamp(selected, 0, next.Current.Keys.Length - 1);
+            RebuildProfileMetadata();
+            Status = $"已保存 · {Layout.Keys.Length} 个按键 · 不透明度 {Layout.Opacity:P0}";
         }
         catch (Exception ex) { Status = "保存失败：" + ex.Message; }
         finally
@@ -94,6 +129,9 @@ public sealed partial class KeymapPageViewModel : ObservableObject
             OnPropertyChanged(nameof(Name));
             OnPropertyChanged(nameof(Layout));
             OnPropertyChanged(nameof(SelectedKey));
+            OnPropertyChanged(nameof(SelectedKeyLabel));
+            OnPropertyChanged(nameof(ActiveOpacityText));
+            OnPropertyChanged(nameof(FullScreenStatus));
             _refreshing = false;
         }
     }
@@ -136,15 +174,31 @@ public sealed partial class KeymapPageViewModel : ObservableObject
     }
 
     [RelayCommand]
+    private void SelectProfile(int index)
+    {
+        if (index < 0 || index >= _data.Profiles.Length || index == _data.Active) return;
+        Apply(_data with { Active = index }, 0);
+    }
+
+    [RelayCommand]
+    private void EnterFullScreenEdit() => IsFullScreenEditing = true;
+
+    [RelayCommand]
+    private void ExitFullScreenEdit() => IsFullScreenEditing = false;
+
+    [RelayCommand]
+    private void ToggleEditorToolbar() => IsEditorToolbarExpanded = !IsEditorToolbarExpanded;
+
+    [RelayCommand]
+    private void ToggleHudGuides() => ShowHudGuides = !ShowHudGuides;
+
+    [RelayCommand]
     private void Resize(string direction) =>
         Replace(SelectedKey.WithSize(SelectedKey.Size + (direction == "+" ? .01 : -.01)));
 
     [RelayCommand]
-    private void AddJoystickProfile() => AddProfile(PcTouchLayout.WithJoystick());
-
-    [RelayCommand]
     private void Fade(string direction) => Edit(Layout with
-        { Opacity = Math.Clamp(Layout.Opacity + (direction == "+" ? -.05 : .05), .2, 1) }, Selected);
+        { Opacity = Math.Clamp(Layout.Opacity + (direction == "+" ? .05 : -.05), .2, 1) }, Selected);
 
     [RelayCommand]
     private void AddKey()
@@ -165,47 +219,58 @@ public sealed partial class KeymapPageViewModel : ObservableObject
         Edit(Layout with { Keys = Layout.Keys.Where((_, i) => i != Selected).ToArray() }, 0);
     }
 
+    [RelayCommand]
+    private void AddJoystickProfile() => AddProfile(PcTouchLayout.WithJoystick());
+
+    [RelayCommand]
+    private void AddStandardProfile() => AddProfile(PcTouchLayout.Standard());
+
     public void AddProfile(PcTouchLayout profile)
     {
         if (Names.Length >= PcTouchProfiles.Limit) { Status = "最多保存 32 个方案"; return; }
-        var name = profile.Name.Trim();
+        var baseName = profile.Name.Trim();
+        var name = baseName;
         for (var i = 2; Names.Contains(name); i++)
-            name = $"{profile.Name[..Math.Min(26, profile.Name.Length)]} ({i})";
+            name = $"{baseName[..Math.Min(26, baseName.Length)]} ({i})";
         Apply(new(Names.Length, [.. _data.Profiles, profile with { Name = name }]), 0);
     }
 
     [RelayCommand]
-    private async Task ProfileAsync(string action)
+    private async Task DuplicateProfileAsync()
     {
         try
         {
-            if (action == "删除")
-            {
-                if (Names.Length == 1) { Status = "至少保留一个方案"; return; }
-                if (await _dialogs.ShowConfirmAsync("删除方案", $"删除「{Name}」？未导出的配置将无法恢复。"))
-                    Apply(new(0, _data.Profiles.Where((_, i) => i != _data.Active).ToArray()), 0);
-                return;
-            }
-            var name = (await _dialogs.ShowInputAsync(action + "方案", "请输入方案名称（最多 32 字）",
-                action switch { "新建" => "新方案", "复制" => Name + " 副本", _ => Name }))?.Trim();
+            var suggested = Name + " 副本";
+            var name = (await _dialogs.ShowInputAsync("复制布局", "请输入新布局名称（最多 32 字）", suggested))?.Trim();
             if (string.IsNullOrEmpty(name)) return;
-            if (action == "重命名") Edit(Layout with { Name = name }, Selected);
-            else AddProfile(action == "新建" ? PcTouchLayout.Standard(name) : Layout with { Name = name });
+            AddProfile(Layout with { Name = name });
         }
         catch (Exception ex) { Status = ex.Message; }
     }
 
     [RelayCommand]
-    private async Task LaunchAsync()
+    private async Task RenameProfileAsync()
     {
-        if (Game is not { } id || !CanLaunch) return;
         try
         {
-            if (!await _dialogs.ShowConfirmAsync("调试启动 · Steam PC 原版",
-                $"版本：{id}\n键位：{Name}\n显示启动日志，仅运行原版，不加载 SMAPI 或 Mod。首次加载可能需要几十秒。")) return;
-            _launch(id);
-            Status = "已请求启动，返回后可继续调整键位";
+            var name = (await _dialogs.ShowInputAsync("重命名布局", "请输入新的布局名称（最多 32 字）", Name))?.Trim();
+            if (string.IsNullOrEmpty(name) || name == Name) return;
+            Edit(Layout with { Name = name }, Selected);
         }
-        catch (Exception ex) { Status = "启动失败：" + ex.Message; }
+        catch (Exception ex) { Status = ex.Message; }
+    }
+
+    [RelayCommand]
+    private async Task DeleteProfileAsync()
+    {
+        try
+        {
+            if (Names.Length <= 1) { Status = "至少保留一个布局"; return; }
+            if (!await _dialogs.ShowConfirmAsync("删除布局", $"确定删除「{Name}」？未备份的配置将无法恢复。")) return;
+            var remaining = _data.Profiles.Where((_, i) => i != _data.Active).ToArray();
+            var nextActive = Math.Clamp(_data.Active, 0, remaining.Length - 1);
+            Apply(new(nextActive, remaining), 0);
+        }
+        catch (Exception ex) { Status = ex.Message; }
     }
 }

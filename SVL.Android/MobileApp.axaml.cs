@@ -141,8 +141,7 @@ public sealed partial class MobileApp : global::Avalonia.Application
             PlatformInstalledGames.Current = new AndroidInstalledGames();
             PlatformAndroidSmapi.Current = new AndroidSmapiPreparation(settingsStore);
             var registry = new InstanceRegistryStore(storage);
-            var keymaps = new KeymapPageViewModel(AndroidPcSession.ProfilePath(files), DialogService.PlatformDialogBridge,
-                () => AndroidPcSession.InstalledGames(files), id => AndroidPcSession.Start(files, id));
+            var keymaps = new KeymapPageViewModel(AndroidPcSession.ProfilePath(files), DialogService.PlatformDialogBridge);
             var vm = new MainWindowViewModel(settingsStore, registry, keymaps, OpenWebUrl);
             var pcGameZipImport = new AndroidPcGameZipImport(vm, settingsStore, registry,
                 () => lifetime.MainView is { } view ? TopLevel.GetTopLevel(view)?.StorageProvider : null,

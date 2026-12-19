@@ -57,13 +57,16 @@ public sealed class PcTouchLayoutTests
         try
         {
             var path = Path.Combine(dir.FullName, "pc-touch.json");
-            var vm = new KeymapPageViewModel(path, new TestDialogs(), () => [], _ => { });
+            var vm = new KeymapPageViewModel(path, new TestDialogs());
+            Assert.AreEqual(2, vm.ProfileCount);
+            Assert.AreEqual(0, vm.ActiveIndex);
+            Assert.IsTrue(vm.Layout.Keys.Any(k => k.IsStick));
             vm.AddJoystickProfileCommand.Execute(null);
             vm.Move(.21, .7);
             vm.ResizeCommand.Execute("+");
             var saved = PcTouchProfiles.Load(path);
-            Assert.AreEqual(1, saved.Active);
-            CollectionAssert.AreEqual(PcTouchLayout.Standard().Keys, saved.Profiles[0].Keys);
+            Assert.AreEqual(2, saved.Active);
+            CollectionAssert.AreEqual(PcTouchLayout.Standard().Keys, saved.Profiles[1].Keys);
             var layout = await PcTouchLayout.ImportAsync(new MemoryStream(saved.Current.Export()));
             Assert.IsTrue(layout.Keys[0].IsStick);
             Assert.AreEqual(.4, layout.Keys[0].Size, .00001);
@@ -144,35 +147,82 @@ public sealed class PcTouchLayoutTests
     }
 
     [TestMethod]
-    public async Task EditsPersistAndLaunchRequiresExplicitConfirmation()
+    public async Task EditsPersistAndManageProfilesWithFullScreenState()
     {
         var dir = Directory.CreateTempSubdirectory("svl-touch-");
         try
         {
             var path = Path.Combine(dir.FullName, "pc-touch.json");
-            var dialogs = new TestDialogs();
-            var started = "";
-            var vm = new KeymapPageViewModel(path, dialogs, () => ["game-steam-1", "game-steam-2"], id => started = id);
-            vm.RefreshGames("/games/game-steam-2");
+            var dialogs = new TestDialogs { InputResult = "我的摇杆布局" };
+            var vm = new KeymapPageViewModel(path, dialogs);
+            Assert.IsFalse(vm.IsFullScreenEditing);
+            vm.EnterFullScreenEditCommand.Execute(null);
+            Assert.IsTrue(vm.IsFullScreenEditing);
+            vm.ToggleEditorToolbarCommand.Execute(null);
+            Assert.IsFalse(vm.IsEditorToolbarExpanded);
+            vm.ExitFullScreenEditCommand.Execute(null);
+            Assert.IsFalse(vm.IsFullScreenEditing);
+
+            vm.SelectProfileCommand.Execute(1); // 切换到双手布局
+            Assert.AreEqual(1, vm.ActiveIndex);
             vm.AddProfile(vm.Layout);
             vm.Selected = 0;
             vm.Rebind("A");
             vm.Move(.32, .43);
             vm.AddKeyCommand.Execute(null);
             var read = PcTouchProfiles.Load(path);
-            Assert.AreEqual(2, read.Profiles.Length);
-            Assert.AreNotEqual(read.Profiles[0].Name, read.Current.Name);
-            Assert.AreEqual("W", read.Profiles[0].Keys[0].Key);
+            Assert.AreEqual(3, read.Profiles.Length);
+            Assert.AreNotEqual(read.Profiles[1].Name, read.Current.Name);
+            Assert.AreEqual("W", read.Profiles[1].Keys[0].Key);
             Assert.AreEqual(new PcTouchKey("A", .32, .43, .14), read.Current.Keys[0]);
             Assert.AreEqual("W", read.Current.Keys[1].Key);
-            Assert.AreEqual(9, read.Current.Keys.Length);
-            await vm.LaunchCommand.ExecuteAsync(null);
-            Assert.AreEqual("", started);
+            Assert.AreEqual(PcTouchLayout.Standard().Keys.Length + 1, read.Current.Keys.Length);
+
+            // 重命名并确认删除
+            await vm.RenameProfileCommand.ExecuteAsync(null);
+            Assert.AreEqual("我的摇杆布局", vm.Name);
+            dialogs.Confirm = false;
+            await vm.DeleteProfileCommand.ExecuteAsync(null);
+            Assert.AreEqual(3, PcTouchProfiles.Load(path).Profiles.Length);
             dialogs.Confirm = true;
-            await vm.LaunchCommand.ExecuteAsync(null);
-            Assert.AreEqual("game-steam-2", started);
-            vm.Name = read.Profiles[0].Name;
-            Assert.AreEqual(0, PcTouchProfiles.Load(path).Active);
+            await vm.DeleteProfileCommand.ExecuteAsync(null);
+            Assert.AreEqual(2, PcTouchProfiles.Load(path).Profiles.Length);
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [TestMethod]
+    public void LegacyPresetsUpgradeInPlaceWhileCustomLayoutsStayUnchanged()
+    {
+        var dir = Directory.CreateTempSubdirectory("svl-legacy-");
+        try
+        {
+            var path = Path.Combine(dir.FullName, "pc-touch.json");
+            var legacyStandard = new PcTouchLayout(1, "双手布局", .65,
+            [
+                new("W", .145, .58, .14), new("A", .06, .735, .14),
+                new("S", .145, .89, .14), new("D", .23, .735, .14),
+                new("X", .84, .81, .15), new("C", .93, .73, .16),
+                new("E", .84, .59, .13), new("Escape", .93, .49, .12)
+            ]);
+            var legacyJoystick = new PcTouchLayout(1, "摇杆布局", .7,
+            [
+                new(PcTouchKey.Stick, .155, .735, .39),
+                new("X", .84, .81, .15), new("C", .93, .73, .16),
+                new("E", .84, .59, .13), new("Escape", .93, .49, .12),
+                new("M", .84, .385, .115), new("Tab", .93, .305, .115)
+            ]);
+            var custom = legacyJoystick with { Name = "自定义方案", Keys = [.. legacyJoystick.Keys.Take(6), new("Tab", .5, .2, .12)] };
+            new PcTouchProfiles(1, [legacyStandard, legacyJoystick, custom]).Save(path);
+
+            var loaded = PcTouchProfiles.Load(path);
+            Assert.AreEqual(1, loaded.Active);
+            CollectionAssert.AreEqual(PcTouchLayout.Standard().Keys, loaded.Profiles[0].Keys);
+            CollectionAssert.AreEqual(PcTouchLayout.WithJoystick().Keys, loaded.Profiles[1].Keys);
+            Assert.AreEqual(.7, loaded.Profiles[1].Opacity, .0001);
+            CollectionAssert.AreEqual(custom.Keys, loaded.Profiles[2].Keys);
+            Assert.IsTrue(loaded.Profiles[1].Keys.Any(k => k.Key == "T"));
+            Assert.IsTrue(loaded.Profiles[1].Keys.Any(k => k.Key == "M" && k.X == .778 && k.Y == .075));
         }
         finally { dir.Delete(true); }
     }
@@ -180,8 +230,9 @@ public sealed class PcTouchLayoutTests
     private sealed class TestDialogs : IPlatformDialogBridge
     {
         public bool Confirm;
+        public string? InputResult;
         public Task<bool> ShowConfirmAsync(string title, string message) => Task.FromResult(Confirm);
-        public Task<string?> ShowInputAsync(string title, string message, string defaultValue) => throw new NotSupportedException();
+        public Task<string?> ShowInputAsync(string title, string message, string defaultValue) => Task.FromResult(InputResult);
         public Task ShowMessageAsync(string title, string message) => throw new NotSupportedException();
     }
 }
