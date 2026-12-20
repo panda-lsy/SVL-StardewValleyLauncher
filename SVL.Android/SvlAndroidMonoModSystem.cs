@@ -92,6 +92,11 @@ internal sealed class SvlAndroidMonoModSystem : ISystem
                 record("A7 MonoMethod handle is zero; DisableInlining write disabled");
             }
 
+            // Android .NET 10 Mono 不对 Cecil 生成的动态程序集执行 [IgnoresAccessChecksTo]，
+            // 切换为 DynamicMethod 生成器后，skipVisibility 可让 Harmony 补丁访问游戏私有成员。
+            MonoMod.Switches.SetSwitchValue("DMDType", "dynamicmethod");
+            record("A7 MonoMod DMDType=dynamicmethod (skipVisibility)");
+
             var sys = new SvlAndroidMonoModSystem();
             var arch = PlatformTriple.CreateCurrentArchitecture(sys);
             var innerRt = PlatformTriple.CreateCurrentRuntime(sys, arch);

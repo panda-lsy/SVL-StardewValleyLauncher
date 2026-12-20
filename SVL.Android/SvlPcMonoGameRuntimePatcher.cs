@@ -22,7 +22,7 @@ internal sealed record SvlPcCompatPatchResult(string AssemblyPath, int RemappedF
 /// </summary>
 internal static class SvlPcMonoGameRuntimePatcher
 {
-    private const string PatchVersion = "v13";
+    private const string PatchVersion = "v15";
 
     public static SvlPcCompatPatchResult PatchToPrivateCache(string sourceAssembly, string privateCacheDirectory)
     {
@@ -181,6 +181,12 @@ internal static class SvlPcMonoGameRuntimePatcher
             .GetMethod(nameof(SvlPcAndroidMouseBridge.SetPosition))!);
         var getKeyboardState = module.ImportReference(typeof(SvlPcAndroidKeyboardBridge)
             .GetMethod(nameof(SvlPcAndroidKeyboardBridge.GetState))!);
+        var skiaCreateSurface = module.ImportReference(typeof(SvlPcSkiaCompat)
+            .GetMethod(nameof(SvlPcSkiaCompat.CreateSurface))!);
+        var createOggStreamSoundEffect = module.ImportReference(typeof(SvlPcAudioApiCompat)
+            .GetMethod(nameof(SvlPcAudioApiCompat.CreateOggStreamSoundEffect))!);
+        var soundEffectFromStream = module.ImportReference(typeof(SvlPcAudioApiCompat)
+            .GetMethod(nameof(SvlPcAudioApiCompat.FromStream))!);
         var audioFactories = new[] { nameof(SvlPcXact.Engine), nameof(SvlPcXact.Waves), nameof(SvlPcXact.Sounds) }
             .Select(name => module.ImportReference(typeof(SvlPcXact).GetMethod(name)!))
             .ToDictionary(factory => factory.ReturnType.FullName);
@@ -198,6 +204,33 @@ internal static class SvlPcMonoGameRuntimePatcher
                 // 一些兼容签名需要追加栈类型转换；使用快照防止遍历期插入 IL 导致枚举失效。
                 foreach (var instruction in method.Body.Instructions.ToArray())
                 {
+                    if (instruction.OpCode == OpCodes.Newobj &&
+                        instruction.Operand is MethodReference oggCtor &&
+                        oggCtor.DeclaringType.FullName == "Microsoft.Xna.Framework.Audio.OggStreamSoundEffect" &&
+                        oggCtor.Name == ".ctor" &&
+                        oggCtor.Parameters.Count == 1 &&
+                        oggCtor.Parameters[0].ParameterType.MetadataType == MetadataType.String)
+                    {
+                        instruction.OpCode = OpCodes.Call;
+                        instruction.Operand = createOggStreamSoundEffect;
+                        redirectedEvents++;
+                        continue;
+                    }
+
+                    if (instruction.OpCode == OpCodes.Call &&
+                        instruction.Operand is MethodReference fromStreamRef &&
+                        !fromStreamRef.HasThis &&
+                        fromStreamRef.DeclaringType.FullName == "Microsoft.Xna.Framework.Audio.SoundEffect" &&
+                        fromStreamRef.Name == "FromStream" &&
+                        fromStreamRef.Parameters.Count == 2 &&
+                        fromStreamRef.Parameters[0].ParameterType.FullName == "System.IO.Stream" &&
+                        fromStreamRef.Parameters[1].ParameterType.MetadataType == MetadataType.Boolean)
+                    {
+                        instruction.Operand = soundEffectFromStream;
+                        redirectedEvents++;
+                        continue;
+                    }
+
                     if (instruction.OpCode == OpCodes.Newobj && instruction.Operand is MethodReference ctor &&
                         audioFactories.TryGetValue(ctor.DeclaringType.FullName, out var factory) &&
                         ctor.Parameters.Select(p => p.ParameterType.FullName)
@@ -205,6 +238,23 @@ internal static class SvlPcMonoGameRuntimePatcher
                     {
                         instruction.OpCode = OpCodes.Call;
                         instruction.Operand = factory;
+                        redirectedEvents++;
+                        continue;
+                    }
+
+                    if (instruction.Operand is MethodReference skiaSurfaceRef &&
+                        skiaSurfaceRef.DeclaringType.FullName == "SkiaSharp.SKSurface" &&
+                        skiaSurfaceRef.Name == "Create" &&
+                        !skiaSurfaceRef.HasThis &&
+                        skiaSurfaceRef.Parameters.Count == 4 &&
+                        skiaSurfaceRef.Parameters[0].ParameterType.MetadataType == MetadataType.Int32 &&
+                        skiaSurfaceRef.Parameters[1].ParameterType.MetadataType == MetadataType.Int32 &&
+                        skiaSurfaceRef.Parameters[2].ParameterType.FullName == "SkiaSharp.SKColorType" &&
+                        skiaSurfaceRef.Parameters[3].ParameterType.FullName == "SkiaSharp.SKAlphaType")
+                    {
+                        if (instruction.OpCode != OpCodes.Call)
+                            throw new NotSupportedException("未知的 SkiaSharp.SKSurface.Create IL 指令。");
+                        instruction.Operand = skiaCreateSurface;
                         redirectedEvents++;
                         continue;
                     }

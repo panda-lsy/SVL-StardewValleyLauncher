@@ -182,7 +182,15 @@ internal sealed class SvlPcManagedEntryLoader : IDisposable
             (File.GetAttributes(candidate) & FileAttributes.ReparsePoint) != 0)
             return null;
 
-        return context.LoadFromAssemblyPath(candidate);
+        try
+        {
+            return context.LoadFromAssemblyPath(candidate);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException)
+        {
+            using var stream = File.OpenRead(candidate);
+            return context.LoadFromStream(stream);
+        }
     }
 
     public void Dispose()

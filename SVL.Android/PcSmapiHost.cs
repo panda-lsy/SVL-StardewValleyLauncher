@@ -14,6 +14,19 @@ public static class PcSmapiStatus
     internal static PcSessionMetrics? Metrics;
     internal static string? BaseDirectory;
     internal static string? InstanceDirectory;
+    private static readonly PcSmapiLoadSlices LoadSlices = new(ResumeOnMainLoop);
+    private static global::Android.OS.Handler? _handler;
+
+    private static bool ResumeOnMainLoop(Action resume)
+    {
+        var loop = global::Android.OS.Looper.MainLooper;
+        if (loop is null || !loop.IsCurrentThread) return false;
+        _handler ??= new global::Android.OS.Handler(loop);
+        return _handler.Post(resume);
+    }
+
+    public static int BeforeLoadStep(object loader, byte gameMode, ref bool notified) =>
+        (int)LoadSlices.BeforeStep(loader, gameMode, ref notified, Environment.TickCount64);
 
     // MonoGame 由 APK 提供，SMAPI 从内存加载。Cecil 需要的是原始桌面 API
     // 元数据，不能把 APK 内的模块名当作根目录下的 DLL，也不能执行 PC MonoGame。
@@ -27,9 +40,10 @@ public static class PcSmapiStatus
     };
 
     public static string ModulePath(System.Reflection.Module module) => MetadataPath(module.Assembly);
-    // 只把启动阶段传给遮罩，不把 Mod 自定义内容、路径、聊天或账号信息复制到系统日志。
+    // 只把启动阶段传给遮罩；浮窗与实例日志共享消息源，不把 Mod 日志转发给系统 logcat。
     public static void Observe(string source, string? message, int level)
     {
+        PcSmapiLogBuffer.Append(source, message, level);
         if (Metrics?.Observe(source, message, level) is { } stage)
             Report?.Invoke(stage);
     }
@@ -41,6 +55,12 @@ internal sealed class PcSmapiHost : IDisposable
     private const string Core = "StardewModdingAPI.Framework.SCore";
     private const BindingFlags Members = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
     private const string EntryHash = "D0D40338AFCE227C7C69AF555D7ABD4A7077A4C9CF5FE2C2A94AE685CC79D88A";
+#if SVL_A7_PCSMAPI_HARMONY || SVL_PCSMAPI_HARMONY
+    private static bool _harmonyDiagInstalled;
+    private static int _harmonyDiagCount;
+    [ThreadStatic]
+    private static bool _inHarmonyDiag;
+#endif
     private readonly string _instance;
     private readonly string _libraries;
     private readonly Action<string> _report;
@@ -83,7 +103,15 @@ internal sealed class PcSmapiHost : IDisposable
             "System.Net.Http.Formatting" or "TMXTile" or "VdfConverter")) return null;
         var path = Path.Combine(_libraries, name.Name + ".dll");
         if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return null;
-        return context.LoadFromAssemblyPath(path);
+        try
+        {
+            return context.LoadFromAssemblyPath(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException)
+        {
+            using var stream = File.OpenRead(path);
+            return context.LoadFromStream(stream);
+        }
     }
 
     // 先解析固定版本入口及成员；不执行静态构造器、Mod 或游戏对象构造。
@@ -97,6 +125,38 @@ internal sealed class PcSmapiHost : IDisposable
 #if SVL_A7_PCSMAPI_HARMONY || SVL_PCSMAPI_HARMONY
         SvlAndroidMonoModSystem.EnsureInstalled(msg => global::Android.Util.Log.Info("SVL.PcHost", msg));
         SvlPcAndroidMouseBridge.TryPatchMonoGameMouse(msg => global::Android.Util.Log.Info("SVL.PcHost", msg));
+        SvlPcAndroidShaderBridge.EnsureInstalled(msg =>
+        {
+            PcSmapiLogBuffer.Append("SVL.Shader", msg, 1);
+            global::Android.Util.Log.Info("SVL.PcHost", msg);
+        });
+        SvlPcAndroidGlCompat.EnsureInstalled(msg =>
+        {
+            PcSmapiLogBuffer.Append("SVL.GL", msg, 1);
+            global::Android.Util.Log.Info("SVL.PcHost", msg);
+        });
+        if (!_harmonyDiagInstalled)
+        {
+            _harmonyDiagInstalled = true;
+            AppDomain.CurrentDomain.FirstChanceException += (_, args) =>
+            {
+                if (_inHarmonyDiag || _harmonyDiagCount >= 15) return;
+                if (args.Exception is not HarmonyLib.HarmonyException) return;
+                _inHarmonyDiag = true;
+                try
+                {
+                    var n = Interlocked.Increment(ref _harmonyDiagCount);
+                    if (n > 15) return;
+                    var detail = args.Exception.ToString();
+                    PcSmapiLogBuffer.Append("SVL.Harmony", $"#{n} {detail}", 4);
+                    global::Android.Util.Log.Warn("SVL.PcHost", $"[SVL.Harmony #{n}] {detail}");
+                }
+                finally
+                {
+                    _inHarmonyDiag = false;
+                }
+            };
+        }
         metrics.SetHarmony(typeof(HarmonyLib.Harmony).Assembly.GetName().Version,
             System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled);
         global::Android.Util.Log.Info("SVL.PcHost", $"Host Harmony active: {metrics.Harmony}");
@@ -161,6 +221,7 @@ internal sealed class PcSmapiHost : IDisposable
         Replace(code[2], OpCodes.Nop);
         code[5].Operand = libraries;
         var core = module.GetType(Core);
+        PcSmapiLoadPatch.Apply(core, typeof(PcSmapiStatus).GetMethod(nameof(PcSmapiStatus.BeforeLoadStep))!);
         var mapPath = module.ImportReference(typeof(PcSmapiStatus).GetMethod(nameof(PcSmapiStatus.ModulePath))!);
         var metadataPath = module.ImportReference(typeof(PcSmapiStatus).GetMethod(nameof(PcSmapiStatus.MetadataPath))!);
         foreach (var type in module.GetTypes().Where(t => t.FullName.StartsWith(
