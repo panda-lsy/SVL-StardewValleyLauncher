@@ -673,6 +673,12 @@ public partial class InstancesPageViewModel : ObservableObject
             return;
         }
 
+        if (OperatingSystem.IsAndroid())
+        {
+            _ = OpenPathFolderAndroidAsync(entry.GamePath);
+            return;
+        }
+
         try
         {
             var psi = new ProcessStartInfo
@@ -690,6 +696,14 @@ public partial class InstancesPageViewModel : ObservableObject
         {
             Status = L("Instances.Status.OpenPathFailed", "打开路径失败，请检查系统权限");
         }
+    }
+
+    private async Task OpenPathFolderAndroidAsync(string path)
+    {
+        var opened = await DialogService.OpenFolderAsync(path);
+        Status = opened
+            ? string.Format(L("Instances.Status.PathOpened", "已打开路径: {0}"), path)
+            : L("Instances.Status.OpenPathFailed", "打开路径失败，请检查系统权限");
     }
 
     private void HandleLanguageChanged()

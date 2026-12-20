@@ -73,6 +73,73 @@ public partial class SettingsPageViewModel : ObservableObject
 
     public event Action? DebugConsoleRequested;
     public bool ShowDesktopDebugConsole => PlatformInstalledGames.Current is null;
+    public bool IsAndroidPlatform => OperatingSystem.IsAndroid();
+
+    [ObservableProperty]
+    private string _androidDefaultFileManagerPackage = string.Empty;
+
+    [ObservableProperty]
+    private string _androidDefaultFileManagerLabel = string.Empty;
+
+    public string AndroidDefaultFileManagerDisplayText =>
+        string.IsNullOrWhiteSpace(AndroidDefaultFileManagerPackage)
+            ? "未设置（每次询问）"
+            : string.IsNullOrWhiteSpace(AndroidDefaultFileManagerLabel)
+                ? AndroidDefaultFileManagerPackage
+                : $"{AndroidDefaultFileManagerLabel}（{AndroidDefaultFileManagerPackage}）";
+
+    partial void OnAndroidDefaultFileManagerPackageChanged(string value) =>
+        OnPropertyChanged(nameof(AndroidDefaultFileManagerDisplayText));
+
+    partial void OnAndroidDefaultFileManagerLabelChanged(string value) =>
+        OnPropertyChanged(nameof(AndroidDefaultFileManagerDisplayText));
+
+    public void RefreshAndroidFileManagerDisplay()
+    {
+        try
+        {
+            var latest = _settingsStore.Load();
+            _isApplyingSettings = true;
+            try
+            {
+                AndroidDefaultFileManagerPackage = latest.AndroidDefaultFileManagerPackage ?? string.Empty;
+                AndroidDefaultFileManagerLabel = latest.AndroidDefaultFileManagerLabel ?? string.Empty;
+            }
+            finally
+            {
+                _isApplyingSettings = false;
+            }
+        }
+        catch
+        {
+        }
+    }
+
+    [RelayCommand]
+    private async Task ChooseDefaultFileManagerAsync()
+    {
+        if (DialogService.PlatformDialogBridge is not { } bridge)
+        {
+            StatusMessage = "当前平台不支持选择默认文件管理器";
+            return;
+        }
+
+        var selected = await bridge.PickDefaultFileManagerAsync(AndroidDefaultFileManagerPackage);
+        if (selected is null) return;
+        AndroidDefaultFileManagerPackage = selected.Value.PackageName;
+        AndroidDefaultFileManagerLabel = selected.Value.Label;
+        TryPersistSettings();
+        StatusMessage = $"已将默认文件管理器设为：{selected.Value.Label}";
+    }
+
+    [RelayCommand]
+    private void ClearDefaultFileManager()
+    {
+        AndroidDefaultFileManagerPackage = string.Empty;
+        AndroidDefaultFileManagerLabel = string.Empty;
+        TryPersistSettings();
+        StatusMessage = "已清除默认文件管理器，下次打开文件夹时将重新询问";
+    }
 
     [RelayCommand]
     private void OpenDebugConsole()
@@ -638,6 +705,8 @@ public partial class SettingsPageViewModel : ObservableObject
             : $"当前强调色：{ThemeService.CustomPrimaryColorHex}";
 
         SelectedUiLanguage = string.IsNullOrWhiteSpace(settings.UiLanguage) ? "zh-CN" : settings.UiLanguage;
+        AndroidDefaultFileManagerPackage = settings.AndroidDefaultFileManagerPackage ?? string.Empty;
+        AndroidDefaultFileManagerLabel = settings.AndroidDefaultFileManagerLabel ?? string.Empty;
         _localizationService.ApplyLanguage(SelectedUiLanguage);
         ShowNotifications = settings.ShowNotifications;
         ShowModTypeFilterDisabledNotice = settings.ShowModTypeFilterDisabledNotice;
@@ -720,6 +789,8 @@ public partial class SettingsPageViewModel : ObservableObject
         settings.ShowNotifications = ShowNotifications;
         settings.ShowModTypeFilterDisabledNotice = ShowModTypeFilterDisabledNotice;
         settings.DebugMode = DebugMode;
+        settings.AndroidDefaultFileManagerPackage = AndroidDefaultFileManagerPackage ?? string.Empty;
+        settings.AndroidDefaultFileManagerLabel = AndroidDefaultFileManagerLabel ?? string.Empty;
         settings.MinimizeToTrayOnStartup = MinimizeToTrayOnStartup;
         settings.MinimizeToTrayOnClose = MinimizeToTrayOnClose;
         settings.SettingsTabIndex = Math.Clamp(SelectedTabIndex, 0, Tabs.Count - 1);
@@ -1667,6 +1738,19 @@ public partial class SettingsPageViewModel : ObservableObject
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
         {
             StatusMessage = "设置文件不存在";
+            return;
+        }
+
+        if (OperatingSystem.IsAndroid())
+        {
+            var directory = Path.GetDirectoryName(path);
+            if (string.IsNullOrWhiteSpace(directory))
+            {
+                StatusMessage = "设置目录不可用";
+                return;
+            }
+            _ = DialogService.OpenFolderAsync(directory);
+            StatusMessage = $"已请求打开设置目录: {directory}";
             return;
         }
 

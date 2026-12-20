@@ -6,33 +6,35 @@ namespace SVL.Android;
 
 internal static class AndroidPcSession
 {
-    public static string ProfilePath(string files) => Path.Combine(files, "settings", "pc-touch.json");
+    public static string ProfilePath(string root) => Path.Combine(root, "pc-touch.json");
 
-    public static string[] InstalledGames(string files)
+    public static string[] InstalledGames(string root)
     {
-        var root = Path.Combine(files, "games");
-        SteamMobileDepotInstallPaths.EnsureRegularDirectoryOrMissing(root);
-        if (!Directory.Exists(root)) return [];
-        return Directory.EnumerateDirectories(root, "game-steam-*")
-            .Where(path => IsSteamGame(files, path))
+        var games = Path.Combine(root, "games");
+        SteamMobileDepotInstallPaths.EnsureRegularDirectoryOrMissing(games);
+        if (!Directory.Exists(games)) return [];
+        return Directory.EnumerateDirectories(games, "game-steam-*")
+            .Where(path => IsSteamGame(root, path))
             .Select(path => Path.GetFileName(path)!).Order(StringComparer.Ordinal).ToArray();
     }
 
-    public static bool IsSteamGame(string files, string path)
+    public static bool IsSteamGame(string root, string path)
     {
         const string prefix = "game-steam-";
         var name = Path.GetFileName(path);
         return name.StartsWith(prefix, StringComparison.Ordinal) &&
                ulong.TryParse(name[prefix.Length..].Split('-')[0], NumberStyles.None, CultureInfo.InvariantCulture,
                    out var id) && id > 0 &&
-               SteamMobileDepotInstallPaths.Resolve(files, id) == path &&
+               SteamMobileDepotInstallPaths.Resolve(root, id) == path &&
                SteamMobileDepotInstallPaths.HasGameLayout(path);
     }
 
-    public static void Start(string files, string id, bool smapi = false, bool debug = true, string? version = null)
+    public static void Start(string root, string id, bool smapi = false, bool debug = true, string? version = null)
     {
         var activity = MainActivity.Current ?? throw new InvalidOperationException("请返回启动器后重试。");
-        if (id != Path.GetFileName(id) || !IsSteamGame(files, Path.Combine(files, "games", id)))
+        if (!AndroidSvlStorage.HasAllFilesAccess())
+            throw new IOException("请先授予 SVL「所有文件访问权限」，才能读取 /storage/emulated/0/SVL。");
+        if (id != Path.GetFileName(id) || !IsSteamGame(root, Path.Combine(root, "games", id)))
             throw new IOException("该 Steam 版本已移动或未安装完整。");
         using var intent = new Intent(activity, typeof(PcGameHostProbeActivity));
         intent.PutExtra(PcGameHostProbeActivity.ExtraGameDirectory, id);
@@ -41,6 +43,8 @@ internal static class AndroidPcSession
         intent.PutExtra(PcGameHostProbeActivity.ExtraSmapi, smapi);
         if (smapi) intent.PutExtra(PcGameHostProbeActivity.ExtraVersion, version);
         MobileLaunchTheme.Attach(intent);
+        global::SVL.Avalonia.Services.DebugConsoleService.Instance.Append(
+            smapi ? $"准备启动 PC SMAPI 实例：{version}" : "准备启动 Steam PC 原版");
         activity.StartActivity(intent);
     }
 }

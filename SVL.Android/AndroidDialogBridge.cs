@@ -19,7 +19,9 @@ namespace SVL.Android;
 /// 为同一份桌面 DialogService 提供 Android 原生系统模态框；桌面 Avalonia 对话框保持原样。
 /// 系统对话框可以在 Android SingleView 的正常 Activity 上交互，不创建不受支持的 Window。
 /// </summary>
-internal sealed class AndroidDialogBridge : IPlatformDialogBridge
+internal sealed class AndroidDialogBridge(
+    AppUserSettingsStore? settingsStore = null,
+    Action? onDefaultFileManagerChanged = null) : IPlatformDialogBridge
 {
     public Task<bool> ShowConfirmAsync(string title, string message)
     {
@@ -94,18 +96,21 @@ internal sealed class AndroidDialogBridge : IPlatformDialogBridge
         if (folder is null) return null;
         using (folder)
         {
-            var filesRoot = global::Android.App.Application.Context.FilesDir?.AbsolutePath
-                ?? throw new IOException("无法访问启动器存储目录。");
             var localPath = folder.TryGetLocalPath();
             if (!string.IsNullOrWhiteSpace(localPath) && Directory.Exists(localPath))
             {
                 var full = Path.GetFullPath(localPath);
-                var ownRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(filesRoot));
-                if (full.StartsWith(ownRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal)) return full;
+                if (AndroidSvlStorage.IsInsideRoot(full)) return full;
+            }
+
+            if (!AndroidSvlStorage.HasAllFilesAccess())
+            {
+                await ShowMessageAsync(title, "请先授予 SVL「所有文件访问权限」，才能导入游戏目录到 /storage/emulated/0/SVL。");
+                return null;
             }
 
             if (!await ShowConfirmAsync("导入所选游戏目录",
-                    $"{description}\n\n安卓系统授权的外部目录不能直接作为游戏安装目录。将把“{folder.Name}”复制到 SVL 私有存储，需要额外空间，原目录不会被修改。是否继续？"))
+                    $"{description}\n\n安卓系统授权的外部目录不能直接作为游戏安装目录。将把“{folder.Name}”复制到 /storage/emulated/0/SVL/games，需要额外空间，原目录不会被修改。是否继续？"))
                 return null;
 
             using var cancel = new CancellationTokenSource();
@@ -129,7 +134,8 @@ internal sealed class AndroidDialogBridge : IPlatformDialogBridge
             {
                 var progress = new Progress<string>(message =>
                     MainActivity.Current?.RunOnUiThread(() => ui.Status.Text = message));
-                return await AuthorizedGameFolderImporter.ImportAsync(folder, Path.Combine(filesRoot, "games"), progress, cancel.Token);
+                AndroidSvlStorage.EnsureBaseDirectories();
+                return await AuthorizedGameFolderImporter.ImportAsync(folder, AndroidSvlStorage.GamesPath, progress, cancel.Token);
             }
             catch (OperationCanceledException) { return null; }
             catch (Exception ex)
@@ -146,6 +152,109 @@ internal sealed class AndroidDialogBridge : IPlatformDialogBridge
         using var intent = new Intent(Intent.ActionView, global::Android.Net.Uri.Parse(url));
         intent.AddFlags(ActivityFlags.NewTask);
         global::Android.App.Application.Context.StartActivity(intent);
+    }
+
+    public async Task<bool> OpenFolderAsync(string folderPath)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath)) return false;
+        var context = global::Android.App.Application.Context;
+        var options = AndroidFileManagerLauncher.Discover(context);
+        if (options.Count == 0)
+        {
+            await ShowMessageAsync("无法打开文件夹", $"未检测到可用的文件管理器。\n\n目录路径：{folderPath}");
+            return false;
+        }
+
+        var savedPackage = settingsStore?.Load().AndroidDefaultFileManagerPackage;
+        if (!string.IsNullOrWhiteSpace(savedPackage))
+        {
+            var saved = options.FirstOrDefault(item => string.Equals(item.PackageName, savedPackage, StringComparison.Ordinal));
+            if (!string.IsNullOrWhiteSpace(saved.PackageName))
+            {
+                return AndroidFileManagerLauncher.TryOpenFolder(context, saved, folderPath);
+            }
+        }
+
+        var choice = new TaskCompletionSource<(FileManagerOption Option, bool SetDefault)?>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        ShowOnUiThread(activity =>
+        {
+            var selectedIndex = 0;
+            var labels = options.Select(item => item.Label).ToArray();
+            var builder = CreateBuilder(activity);
+            builder.SetTitle("选择打开文件夹的应用");
+            var header = new TextView(activity)
+            {
+                Text = $"选择打开文件夹的应用\n{folderPath}",
+                TextSize = 15
+            };
+            header.SetPadding(Dp(activity, 24), Dp(activity, 16), Dp(activity, 24), Dp(activity, 8));
+            builder.SetCustomTitle(header);
+            builder.SetSingleChoiceItems(labels, selectedIndex, (_, args) => selectedIndex = args.Which);
+            builder.SetPositiveButton("设为默认并打开", (_, _) =>
+                choice.TrySetResult((options[Math.Clamp(selectedIndex, 0, options.Count - 1)], true)));
+            builder.SetNeutralButton("仅本次", (_, _) =>
+                choice.TrySetResult((options[Math.Clamp(selectedIndex, 0, options.Count - 1)], false)));
+            builder.SetNegativeButton("取消", (_, _) => choice.TrySetResult(null));
+            var dialog = builder.Create() ?? throw new InvalidOperationException("无法创建文件管理器选择对话框。");
+            dialog.CancelEvent += (_, _) => choice.TrySetResult(null);
+            dialog.DismissEvent += (_, _) => choice.TrySetResult(null);
+            ShowResponsive(dialog, activity);
+        }, choice);
+
+        var picked = await choice.Task;
+        if (picked is null) return false;
+        if (picked.Value.SetDefault && settingsStore is not null)
+        {
+            var settings = settingsStore.Load();
+            settings.AndroidDefaultFileManagerPackage = picked.Value.Option.PackageName;
+            settings.AndroidDefaultFileManagerLabel = picked.Value.Option.Label;
+            settingsStore.Save(settings);
+            onDefaultFileManagerChanged?.Invoke();
+        }
+        return AndroidFileManagerLauncher.TryOpenFolder(context, picked.Value.Option, folderPath);
+    }
+
+    public Task<(string PackageName, string Label)?> PickDefaultFileManagerAsync(string? currentPackage)
+    {
+        var completion = new TaskCompletionSource<(string PackageName, string Label)?>(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        ShowOnUiThread(activity =>
+        {
+            var options = AndroidFileManagerLauncher.Discover(activity);
+            if (options.Count == 0)
+            {
+                var empty = CreateBuilder(activity);
+                empty.SetTitle("默认文件管理器");
+                empty.SetMessage("未检测到可用的文件管理器。");
+                empty.SetPositiveButton("确定", (_, _) => completion.TrySetResult(null));
+                var emptyDialog = empty.Create() ?? throw new InvalidOperationException("无法创建对话框。");
+                emptyDialog.DismissEvent += (_, _) => completion.TrySetResult(null);
+                ShowResponsive(emptyDialog, activity);
+                return;
+            }
+
+            var selectedIndex = Array.FindIndex(
+                options.ToArray(),
+                item => string.Equals(item.PackageName, currentPackage, StringComparison.Ordinal));
+            if (selectedIndex < 0) selectedIndex = 0;
+
+            var builder = CreateBuilder(activity);
+            builder.SetTitle("选择默认文件管理器");
+            builder.SetSingleChoiceItems(options.Select(item => $"{item.Label}\n{item.PackageName}").ToArray(),
+                selectedIndex, (_, args) => selectedIndex = args.Which);
+            builder.SetPositiveButton("设为默认", (_, _) =>
+            {
+                var chosen = options[Math.Clamp(selectedIndex, 0, options.Count - 1)];
+                completion.TrySetResult((chosen.PackageName, chosen.Label));
+            });
+            builder.SetNegativeButton("取消", (_, _) => completion.TrySetResult(null));
+            var dialog = builder.Create() ?? throw new InvalidOperationException("无法创建文件管理器对话框。");
+            dialog.CancelEvent += (_, _) => completion.TrySetResult(null);
+            dialog.DismissEvent += (_, _) => completion.TrySetResult(null);
+            ShowResponsive(dialog, activity);
+        }, completion);
+        return completion.Task;
     }
 
     public Task<NexusLoginResult?> ShowNexusLoginAsync(NexusLoginDialogViewModel model)

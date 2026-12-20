@@ -107,6 +107,12 @@ public sealed class AppUserSettings
     /// <summary>Android 系统安装的游戏包名；为空时使用所选 PC 版本。</summary>
     public string AndroidSelectedPackageName { get; set; } = string.Empty;
 
+    /// <summary>Android 打开文件夹时默认使用的文件管理器包名；为空表示每次询问。</summary>
+    public string AndroidDefaultFileManagerPackage { get; set; } = string.Empty;
+
+    /// <summary>Android 默认文件管理器的显示名称。</summary>
+    public string AndroidDefaultFileManagerLabel { get; set; } = string.Empty;
+
     /// <summary>系统安装的 Android 游戏按包名单独保存个性化信息。</summary>
     public Dictionary<string, AndroidInstancePreferences> AndroidInstancePreferences { get; set; } = new(StringComparer.Ordinal);
 

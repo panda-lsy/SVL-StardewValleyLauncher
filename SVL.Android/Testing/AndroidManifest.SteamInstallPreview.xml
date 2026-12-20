@@ -4,10 +4,49 @@
           package="io.qzz.svl.steaminstallpreview">
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+  <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+  <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+  <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
   <queries>
     <package android:name="com.chucklefish.stardewvalley" />
     <package android:name="com.chucklefish.stardewvalleysamsung" />
     <package android:name="com.valvesoftware.android.steam.community" />
+    <package android:name="bin.mt.plus" />
+    <package android:name="bin.mt.plus.canary" />
+    <package android:name="com.android.filemanager" />
+    <package android:name="com.android.documentsui" />
+    <package android:name="com.google.android.documentsui" />
+    <package android:name="ru.zdevs.zarchiver" />
+    <package android:name="ru.zdevs.zarchiver.pro" />
+    <package android:name="pl.solidexplorer2" />
+    <package android:name="com.mixplorer" />
+    <package android:name="com.mixplorer.silver" />
+    <package android:name="nextapp.fx" />
+    <package android:name="me.zhanghai.android.files" />
+    <package android:name="com.mi.android.globalFileexplorer" />
+    <package android:name="com.coloros.filemanager" />
+    <package android:name="com.oneplus.filemanager" />
+    <package android:name="com.huawei.filemanager" />
+    <package android:name="com.sec.android.app.myfiles" />
+    <package android:name="com.estrongs.android.pop" />
+    <intent>
+      <action android:name="android.intent.action.VIEW" />
+      <data android:mimeType="vnd.android.document/directory" />
+    </intent>
+    <intent>
+      <action android:name="android.intent.action.VIEW" />
+      <data android:mimeType="resource/folder" />
+    </intent>
   </queries>
-  <application android:label="SVL Steam 安装预览" android:icon="@drawable/icon" android:allowBackup="false" />
+  <application android:label="SVL Steam 安装预览" android:icon="@drawable/icon" android:allowBackup="false" android:requestLegacyExternalStorage="true">
+    <provider
+      android:name="androidx.core.content.FileProvider"
+      android:authorities="${applicationId}.fileprovider"
+      android:exported="false"
+      android:grantUriPermissions="true">
+      <meta-data
+        android:name="android.support.FILE_PROVIDER_PATHS"
+        android:resource="@xml/svl_file_paths" />
+    </provider>
+  </application>
 </manifest>

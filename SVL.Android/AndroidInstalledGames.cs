@@ -6,16 +6,16 @@ namespace SVL.Android;
 /// <summary>仅检查和启动用户已安装的官方 Android 游戏。</summary>
 internal sealed class AndroidInstalledGames : IPlatformInstalledGames
 {
-    private static string Files => global::Android.App.Application.Context.FilesDir?.AbsolutePath
-        ?? throw new IOException("Android 应用数据目录不可用。");
+    private static string StorageRoot => AndroidSvlStorage.RootPath;
 
-    // Steam 安装器保存 CanonicalPath，旧版选择器可能保存 AbsolutePath。
-    // 仅接受当前应用自己的两种根路径，不对任意外部路径做 realpath 后再放行。
+    // 兼容 RootPath 与其 CanonicalPath（例如 /sdcard 与 /storage/emulated/0）。
     private static bool IsSteamBase(string path)
     {
-        var canonical = global::Android.App.Application.Context.FilesDir!.CanonicalPath;
-        return AndroidPcSession.IsSteamGame(canonical, path) ||
-            (canonical != Files && AndroidPcSession.IsSteamGame(Files, path));
+        if (!AndroidSvlStorage.HasAllFilesAccess()) return false;
+        var root = StorageRoot;
+        var canonical = AndroidSvlStorage.CanonicalRootPath;
+        return AndroidPcSession.IsSteamGame(root, path) ||
+            (canonical != root && AndroidPcSession.IsSteamGame(canonical, path));
     }
 
     public bool SupportsPcGame(string path)
@@ -26,23 +26,25 @@ internal sealed class AndroidInstalledGames : IPlatformInstalledGames
 
     public Task<string> InstallPcSmapiAsync(string path, string zipPath) => Task.Run(() =>
     {
-        if (!IsSteamBase(path)) throw new IOException("请先选择有效的 Steam Base。");
-        return PcSmapiInstance.Install(path, zipPath);
+        var basePath = PcSmapiInstance.BaseOf(path);
+        if (!IsSteamBase(basePath)) throw new IOException("请先选择有效的 Steam Base。");
+        return PcSmapiInstance.Install(basePath, zipPath);
     });
 
     public Task<string> InstallNamedPcSmapiAsync(string path, string zipPath, string instanceName,
         CancellationToken cancellationToken) => Task.Run(() =>
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (!IsSteamBase(path)) throw new IOException("请先选择有效的 Steam Base。");
-        return PcSmapiInstance.Install(path, zipPath, instanceName);
+        var basePath = PcSmapiInstance.BaseOf(path);
+        if (!IsSteamBase(basePath)) throw new IOException("请先选择有效的 Steam Base。");
+        return PcSmapiInstance.Install(basePath, zipPath, instanceName);
     }, cancellationToken);
 
     public void LaunchPcGame(string path, bool smapi, bool debug)
     {
         if (!SupportsPcGame(path)) throw new IOException("请选择 SVL 在手机上安装的 Steam 电脑版。");
         if (smapi != PcSmapiInstance.IsInstance(path)) throw new IOException("启动模式与实例不一致，请重新选择版本。");
-        AndroidPcSession.Start(Files, Path.GetFileName(PcSmapiInstance.BaseOf(path)), smapi, debug,
+        AndroidPcSession.Start(StorageRoot, Path.GetFileName(PcSmapiInstance.BaseOf(path)), smapi, debug,
             smapi ? Path.GetFileName(path) : null);
     }
 

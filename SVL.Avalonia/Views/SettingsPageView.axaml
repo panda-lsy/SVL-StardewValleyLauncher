@@ -314,6 +314,21 @@
             </StackPanel>
           </Border>
 
+          <Border Classes="hintCard" IsVisible="{Binding IsAndroidPlatform}">
+            <StackPanel Spacing="8">
+              <StackPanel Orientation="Horizontal" Spacing="6">
+                <controls:ThemeIcon IconName="folder" Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" />
+                <TextBlock Text="默认文件管理器" Classes="hintTitle" VerticalAlignment="Center" />
+              </StackPanel>
+              <TextBlock Text="点击「打开文件夹」时使用的应用。清空后每次打开都会重新询问。" Opacity="0.72" TextWrapping="Wrap" />
+              <TextBlock Text="{Binding AndroidDefaultFileManagerDisplayText}" Opacity="0.9" TextWrapping="Wrap" />
+              <WrapPanel Orientation="Horizontal">
+                <Button Content="选择默认应用" Command="{Binding ChooseDefaultFileManagerCommand}" MinWidth="120" Margin="0,0,8,0" />
+                <Button Content="恢复每次询问" Command="{Binding ClearDefaultFileManagerCommand}" MinWidth="120" />
+              </WrapPanel>
+            </StackPanel>
+          </Border>
+
           <!-- 作者卡片 -->
       </StackPanel>
     </DataTemplate>

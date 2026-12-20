@@ -660,11 +660,16 @@ internal sealed class SvlSteamKitMobileDepotClient : ISteamMobileDepotBridge
     public string GetWindowsGameInstallPath(SteamMobileGameVersion version)
     {
         ArgumentNullException.ThrowIfNull(version);
-        return SteamMobileDepotInstallPaths.Resolve(GetPrivateFiles(), version.ManifestId);
+        return SteamMobileDepotInstallPaths.Resolve(AndroidSvlStorage.RootPath, version.ManifestId);
     }
 
-    private static string GetPrivateFiles() => global::Android.App.Application.Context.FilesDir?.CanonicalPath
-        ?? throw new IOException("没有 Android 私有 FilesDir。");
+    private static string GetStorageRoot()
+    {
+        if (!AndroidSvlStorage.HasAllFilesAccess())
+            throw new UnauthorizedAccessException("请先授予 SVL「所有文件访问权限」，才能将游戏安装到 /storage/emulated/0/SVL。");
+        AndroidSvlStorage.EnsureBaseDirectories();
+        return AndroidSvlStorage.RootPath;
+    }
 
     private (SteamClient Client, SteamApps Apps, SteamContent Content) GetLoggedInSession()
     {
@@ -778,7 +783,7 @@ internal sealed class SvlSteamKitMobileDepotClient : ISteamMobileDepotBridge
         CancellationToken cancellationToken)
     {
         var (client, manifestId, key, requestCode, servers) = authorization;
-        var privateFiles = GetPrivateFiles();
+        var privateFiles = GetStorageRoot();
         var destination = SteamMobileDepotInstallPaths.Resolve(privateFiles, manifestId);
         if (Directory.Exists(destination) && !SteamMobileDepotInstallPaths.HasGameLayout(destination))
             throw new IOException("Steam 安装目录已存在且游戏文件不完整，已保留原目录：" + destination);

@@ -1186,10 +1186,49 @@ public sealed class DialogService
         return uri.IsAbsoluteUri ? Uri.UnescapeDataString(uri.LocalPath) : uri.ToString();
     }
 
+    public static async Task<bool> OpenFolderAsync(string? folderPath)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath))
+        {
+            return false;
+        }
+
+        if (OperatingSystem.IsAndroid())
+        {
+            return PlatformDialogBridge is not null && await PlatformDialogBridge.OpenFolderAsync(folderPath);
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = folderPath,
+                UseShellExecute = true
+            });
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static void TryOpenExternal(string pathOrUrl)
     {
         if (string.IsNullOrWhiteSpace(pathOrUrl))
         {
+            return;
+        }
+
+        if (OperatingSystem.IsAndroid())
+        {
+            if (Uri.TryCreate(pathOrUrl, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
+            {
+                try { PlatformDialogBridge?.OpenBrowser(pathOrUrl); } catch { }
+                return;
+            }
+
+            _ = OpenFolderAsync(pathOrUrl);
             return;
         }
 

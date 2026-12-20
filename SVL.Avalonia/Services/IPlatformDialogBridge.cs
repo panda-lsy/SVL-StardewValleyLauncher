@@ -17,6 +17,9 @@ public interface IPlatformDialogBridge
         ShowInputAsync(title, description, currentPath);
 
     void OpenBrowser(string url) => throw new NotSupportedException("当前平台不支持打开浏览器。");
+    Task<bool> OpenFolderAsync(string folderPath) => Task.FromResult(false);
+    Task<(string PackageName, string Label)?> PickDefaultFileManagerAsync(string? currentPackage) =>
+        Task.FromResult<(string PackageName, string Label)?>(null);
     Task<NexusLoginResult?> ShowNexusLoginAsync(NexusLoginDialogViewModel model) =>
         Task.FromResult<NexusLoginResult?>(null);
     Task<ModInstallTargetDialogResult> ShowModInstallTargetDialogAsync(
