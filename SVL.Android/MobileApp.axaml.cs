@@ -14,7 +14,24 @@ namespace SVL.Android;
 public sealed partial class MobileApp : global::Avalonia.Application
 {
     private static MainWindowViewModel? _mainVm;
+    private static KeymapPageViewModel? _keymapsVm;
+    private static bool _storagePromptShown;
     private static readonly Queue<string> PendingNxm = new();
+
+    internal static void OnHostResumed()
+    {
+        if (!AndroidSvlStorage.HasAllFilesAccess()) return;
+        try { AndroidSvlStorage.EnsureBaseDirectories(); } catch { }
+        global::Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            _keymapsVm?.ReloadFromDisk();
+            if (_mainVm is { } vm)
+            {
+                vm.InstancesPage.RefreshFromSettingsChange();
+                vm.LaunchPage.RefreshFromSettingsAndEnvironment();
+            }
+        });
+    }
 
     internal static void ReceiveNxm(string link)
     {
@@ -135,17 +152,22 @@ public sealed partial class MobileApp : global::Avalonia.Application
             // 让加载页先得到一次渲染机会；UI 对象仍在 UI 线程创建。
             await global::Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => { },
                 global::Avalonia.Threading.DispatcherPriority.Background);
-            DialogService.PlatformDialogBridge = new AndroidDialogBridge();
+            DialogService.PlatformDialogBridge = new AndroidDialogBridge(
+                settingsStore,
+                () => global::Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                    _mainVm?.SettingsPage.RefreshAndroidFileManagerDisplay()));
             SteamMobileInstallFolder.DeleteAndroidDocument = AndroidSteamInstallDocuments.DeleteCreatedDocument;
             SteamMobileDepotBridge.Current ??= new SvlSteamKitMobileDepotClient();
             PlatformInstalledGames.Current = new AndroidInstalledGames();
             PlatformAndroidSmapi.Current = new AndroidSmapiPreparation(settingsStore);
             var registry = new InstanceRegistryStore(storage);
-            var keymaps = new KeymapPageViewModel(AndroidPcSession.ProfilePath(files), DialogService.PlatformDialogBridge);
+            var storageRoot = AndroidSvlStorage.RootPath;
+            try { AndroidSvlStorage.EnsureBaseDirectories(); } catch { }
+            var keymaps = new KeymapPageViewModel(AndroidPcSession.ProfilePath(storageRoot), DialogService.PlatformDialogBridge);
             var vm = new MainWindowViewModel(settingsStore, registry, keymaps, OpenWebUrl);
             var pcGameZipImport = new AndroidPcGameZipImport(vm, settingsStore, registry,
                 () => lifetime.MainView is { } view ? TopLevel.GetTopLevel(view)?.StorageProvider : null,
-                Path.Combine(files, "games"));
+                AndroidSvlStorage.GamesPath);
             vm.DownloadPage.PcGameZipImportHandler = pcGameZipImport.RunAsync;
             PlatformInstanceActions.Create = () => new AndroidRuntimePanel(vm, pcGameZipImport.RunAsync);
 
@@ -172,8 +194,14 @@ public sealed partial class MobileApp : global::Avalonia.Application
                     global::Avalonia.Threading.DispatcherPriority.Loaded);
             }
             _mainVm = vm;
+            _keymapsVm = keymaps;
             global::Android.Util.Log.Info("SVL.Android.MainShell", "启动器界面就绪");
             while (PendingNxm.TryDequeue(out var link)) _ = DispatchNxmAsync(vm, link);
+            if (!_storagePromptShown && !AndroidSvlStorage.HasAllFilesAccess())
+            {
+                _storagePromptShown = true;
+                _ = PromptAllFilesAccessAsync();
+            }
         }
         catch (Exception ex)
         {
@@ -202,6 +230,24 @@ public sealed partial class MobileApp : global::Avalonia.Application
                     }
                 }
             };
+        }
+    }
+
+    private static async Task PromptAllFilesAccessAsync()
+    {
+        try
+        {
+            if (DialogService.PlatformDialogBridge is not { } bridge) return;
+            var confirmed = await bridge.ShowConfirmAsync(
+                "需要所有文件访问权限",
+                "SVL 默认将 Steam 电脑版游戏与键位文件保存在 /storage/emulated/0/SVL。\n\n请前往系统设置授予 SVL「所有文件访问权限」，完成后返回启动器即可使用。");
+            if (confirmed && MainActivity.Current is { } activity)
+            {
+                activity.RunOnUiThread(() => AndroidSvlStorage.OpenAllFilesAccessSettings(activity));
+            }
+        }
+        catch
+        {
         }
     }
 }

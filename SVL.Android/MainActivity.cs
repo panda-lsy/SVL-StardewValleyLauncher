@@ -23,13 +23,30 @@ public sealed class MainActivity : AvaloniaMainActivity<MobileApp>
     internal static MainActivity? Current { get; private set; }
     private MobileFrameProbe? _frameProbe;
     private int _surfaceHintGeneration;
+    private SVL.Core.Platform.Diagnostics.SessionLog? _session;
+
+    private void BeginLog()
+    {
+        if (_session != null || !AndroidSvlStorage.HasAllFilesAccess()) return;
+        _session = new(AndroidSvlStorage.LogsPath, false);
+        _session.Write("SVL", "Android 启动器已启动");
+        global::SVL.Avalonia.Services.DebugConsoleService.Instance.LineAdded += LogConsole;
+    }
+
+    private void LogConsole(global::SVL.Avalonia.Services.DebugLogEntry entry) =>
+        _session?.Write("SVL", entry.Text);
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
         Current = this;
+        BeginLog();
         SVL.Avalonia.Services.MobileNavigationTrace.Sink =
-            message => global::Android.Util.Log.Info("SVL.Navigation", message);
+            message =>
+            {
+                _session?.Write("导航", message);
+                global::Android.Util.Log.Info("SVL.Navigation", message);
+            };
         if (CacheDir?.AbsolutePath is { } cache) _frameProbe = new MobileFrameProbe(cache);
         EnableImmersiveLandscape(Window);
         ReceiveNxm(Intent);
@@ -54,8 +71,17 @@ public sealed class MainActivity : AvaloniaMainActivity<MobileApp>
         return base.DispatchTouchEvent(ev);
     }
 
+    protected override void OnResume()
+    {
+        base.OnResume();
+        BeginLog();
+        _session?.Write("SVL", "返回前台");
+        MobileApp.OnHostResumed();
+    }
+
     protected override void OnPause()
     {
+        _session?.Write("SVL", "进入后台");
         _frameProbe?.Stop();
         ++_surfaceHintGeneration;
         ApplySurfaceRefreshHint(0);
@@ -64,6 +90,10 @@ public sealed class MainActivity : AvaloniaMainActivity<MobileApp>
 
     protected override void OnDestroy()
     {
+        global::SVL.Avalonia.Services.DebugConsoleService.Instance.LineAdded -= LogConsole;
+        _session?.Write("SVL", "启动器会话结束");
+        _session?.Dispose();
+        _session = null;
         ++_surfaceHintGeneration;
         _frameProbe?.Stop();
         _frameProbe?.Dispose();

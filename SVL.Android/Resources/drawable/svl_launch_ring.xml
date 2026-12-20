@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="28dp" android:height="28dp"
+    android:viewportWidth="32" android:viewportHeight="32">
+    <path android:pathData="M16,3 A13,13 0,1 1,16,29 A13,13 0,1 1,16,3"
+        android:strokeColor="#33000000" android:strokeWidth="3" />
+    <group android:name="rotor" android:pivotX="16" android:pivotY="16">
+        <path android:pathData="M16,3 A13,13 0,1 1,3,16"
+            android:strokeColor="#FF000000" android:strokeWidth="3" android:strokeLineCap="round" />
+    </group>
+</vector>

@@ -32,10 +32,13 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
     private Game? _game;
     private SvlPcManagedEntryLoader? _entryLoader;
     private PcTouchOverlay? _controls;
+    private PcInGameMenuOverlay? _inGameMenu;
+    private PcSmapiLogOverlay? _logOverlay;
     private PcCharacterInput? _characterInput;
     private bool _resumed;
     private Action? _pendingStart;
     private PcLaunchOverlay? _launchOverlay;
+    private bool _smapiSession;
 
 #if SVL_PC_PREVIEW
     // Some devices omit the game process from logcat. Only expose an existing
@@ -55,33 +58,45 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
     {
         base.OnCreate(savedInstanceState);
         var directory = Intent?.GetStringExtra(ExtraGameDirectory);
-        var smapi = Intent?.GetBooleanExtra(ExtraSmapi, false) == true;
+        var smapi = _smapiSession = Intent?.GetBooleanExtra(ExtraSmapi, false) == true;
         var version = Intent?.GetStringExtra(ExtraVersion);
         var execute = Intent?.GetBooleanExtra(ExtraTryGameRunner, false) == true;
+        PcSmapiLogBuffer.Clear();
+        if (AndroidSvlStorage.HasAllFilesAccess())
+        {
+            PcSmapiLogBuffer.Session = new(AndroidSvlStorage.LogsPath, true);
+            PcSmapiLogBuffer.Session.Write("SVL", smapi ? $"PC SMAPI 实例：{version}" : "Steam PC 原版");
+        }
         var root = new global::Android.Widget.FrameLayout(this);
         var overlay = _launchOverlay = new PcLaunchOverlay(this, smapi, Intent?.GetBooleanExtra(ExtraDebug, false) == true);
+        var logOverlay = _logOverlay = new PcSmapiLogOverlay(this);
+        overlay.ShowLogsRequested += () => logOverlay.Toggle();
         root.AddView(overlay, new ViewGroup.LayoutParams(-1, -1));
+        root.AddView(logOverlay, new ViewGroup.LayoutParams(-1, -1));
         SetContentView(root);
         MainActivity.EnableImmersiveLandscape(Window);
         overlay.Report("正在检查游戏版本");
-        var files = FilesDir!.AbsolutePath;
+        var storageRoot = AndroidSvlStorage.RootPath;
         root.Post(async () =>
         {
             SvlPcManagedEntryLoader? loader = null;
             try
             {
                 SvlPcGameContentSource? content = null;
-                PcTouchLayout? layout = null;
+                PcTouchProfiles? profiles = null;
+                var profilePath = AndroidPcSession.ProfilePath(storageRoot);
                 await Task.Run(() =>
                 {
+                    if (!AndroidSvlStorage.HasAllFilesAccess())
+                        throw new UnauthorizedAccessException("请先授予 SVL「所有文件访问权限」，才能从 /storage/emulated/0/SVL 启动游戏。");
                     if (!execute && string.IsNullOrEmpty(directory)) return;
                     if (string.IsNullOrWhiteSpace(directory) || directory != Path.GetFileName(directory) ||
                         !directory.StartsWith("game-", StringComparison.Ordinal) ||
                         directory.IndexOfAny(['/', '\\', ':', '\0']) >= 0)
                         throw new IOException("无效的游戏版本名。");
-                    var candidate = Path.Combine(files, "games", directory);
+                    var candidate = Path.Combine(storageRoot, "games", directory);
                     SteamMobileDepotInstallPaths.EnsureRegularDirectoryOrMissing(candidate);
-                    if (execute && !AndroidPcSession.IsSteamGame(files, candidate))
+                    if (execute && !AndroidPcSession.IsSteamGame(storageRoot, candidate))
                         throw new IOException("Steam Base 缺失或已移动，请重新选择版本。");
                     var instance = smapi ? PcSmapiInstance.Resolve(candidate, version) : null;
                     if (instance is not null && PcSmapiInstance.TryRemoveEmptyStaging(instance))
@@ -97,7 +112,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                     loader.Prepare(instance, overlay.Report, () => IsFinishing || IsDestroyed);
                     if (IsFinishing || IsDestroyed) return;
                     overlay.Report("正在读取触控配置");
-                    layout = PcTouchProfiles.Load(AndroidPcSession.ProfilePath(files)).Current;
+                    profiles = PcTouchProfiles.Load(profilePath);
                 });
                 if (IsFinishing || IsDestroyed) { loader?.Dispose(); return; }
                 _entryLoader = loader;
@@ -109,7 +124,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                     {
                         if (IsFinishing || IsDestroyed) return;
                         if (!_resumed) { _pendingStart = Start; return; }
-                        StartGame(root, overlay, content, layout);
+                        StartGame(root, overlay, content, profiles, profilePath);
                     }, 32);
                 }
                 if (_resumed) Start();
@@ -134,7 +149,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
     }
 
     private void StartGame(global::Android.Widget.FrameLayout root, PcLaunchOverlay overlay,
-        SvlPcGameContentSource? content, PcTouchLayout? preparedLayout)
+        SvlPcGameContentSource? content, PcTouchProfiles? preparedProfiles, string profilePath)
     {
         if (IsFinishing || IsDestroyed) return;
         try
@@ -147,12 +162,18 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
             root.AddView(surface, 0, new ViewGroup.LayoutParams(-1, -1));
             if (_entryLoader != null)
             {
-                var layout = preparedLayout ?? throw new InvalidOperationException("触控配置尚未准备。");
-                _controls = new PcTouchOverlay(this, _game, layout);
+                var profiles = preparedProfiles ?? throw new InvalidOperationException("触控配置尚未准备。");
+                _controls = new PcTouchOverlay(this, _game, profiles, profilePath);
                 _characterInput = PcCharacterInput.Attach(_game, this, _controls);
                 PcToolbarTouchController.Attach(_game, _controls.Zoom);
                 root.AddView(_controls, 1, new ViewGroup.LayoutParams(-1, -1));
-                overlay.Report($"已加载 {layout.Keys.Length} 个虚拟按键");
+                if (_logOverlay is not null)
+                {
+                    _inGameMenu = new PcInGameMenuOverlay(this, _controls, _logOverlay, _smapiSession);
+                    root.AddView(_inGameMenu, 2, new ViewGroup.LayoutParams(-1, -1));
+                    _logOverlay.BringToFront();
+                }
+                overlay.Report($"已加载 {profiles.Current.Keys.Length} 个虚拟按键");
             }
             surface.RequestFocus();
             overlay.Report("正在等待游戏首帧");
@@ -190,6 +211,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
     private void ShowFailure(PcLaunchOverlay overlay, Exception ex)
     {
         LogError(ex.ToString());
+        PcSmapiLogBuffer.Session?.Write("ERROR SVL", ex.ToString());
         if (IsFinishing || IsDestroyed) return;
         try
         {
@@ -223,6 +245,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
             var summary = metrics.DrawSample(SvlAndroidExternalContentManager.OpenedAssets, GC.GetTotalMemory(false),
                 SvlAndroidExternalContentManager.DetachedAssets, descriptors, audioCounters);
             if (writeLog) global::Android.Util.Log.Info("SVL.PcHost", summary);
+            if (writeLog) PcSmapiLogBuffer.Session?.Write("SVL", summary);
         }
         public override void Draw(GameTime gameTime)
         {
@@ -297,6 +320,9 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
     protected override void OnDestroy()
     {
         _pendingStart = null;
+        _logOverlay?.DisposeOverlay();
+        _logOverlay = null;
+        _inGameMenu = null;
         _launchOverlay?.StopMonitoring();
         _launchOverlay = null;
         _characterInput?.CloseEditor();
@@ -306,6 +332,9 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         _entryLoader?.Dispose();
         _entryLoader = null;
         _game = null; // MonoGame AndroidGameActivity 自行管理 Game 的释放。
+        var session = Interlocked.Exchange(ref PcSmapiLogBuffer.Session, null);
+        session?.Write("SVL", "游戏会话结束");
+        session?.Dispose();
         base.OnDestroy();
         // .NET 默认加载上下文及游戏静态字段不可重新初始化。只回收独立游戏进程，避免重试时混用前一个实例。
         if (IsFinishing && OperatingSystem.IsAndroidVersionAtLeast(28) &&

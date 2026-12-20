@@ -223,6 +223,37 @@ public sealed class PcTouchLayoutTests
             CollectionAssert.AreEqual(custom.Keys, loaded.Profiles[2].Keys);
             Assert.IsTrue(loaded.Profiles[1].Keys.Any(k => k.Key == "T"));
             Assert.IsTrue(loaded.Profiles[1].Keys.Any(k => k.Key == "M" && k.X == .778 && k.Y == .075));
+            Assert.IsTrue(loaded.Profiles[0].Keys.Any(k => k.IsSvlMenu));
+            Assert.IsTrue(loaded.Profiles[1].Keys.Any(k => k.IsSvlMenu));
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [TestMethod]
+    public void SvlMenuKeyIsPresentAndUpgradesFromPreviousPreset()
+    {
+        var dir = Directory.CreateTempSubdirectory("svl-menu-key-");
+        try
+        {
+            var path = Path.Combine(dir.FullName, "pc-touch.json");
+            var previousStandard = new PcTouchLayout(1, "双手布局", .65,
+            [
+                new("W", .145, .58, .14), new("A", .06, .735, .14),
+                new("S", .145, .89, .14), new("D", .23, .735, .14),
+                new("X", .84, .81, .15), new("C", .93, .73, .16),
+                new("Escape", .04, .075, .10), new("Tab", .118, .075, .10),
+                new("E", .04, .205, .10), new("T", .118, .205, .10),
+                new("M", .778, .075, .10)
+            ]);
+            new PcTouchProfiles(0, [previousStandard]).Save(path);
+            var upgraded = PcTouchProfiles.Load(path);
+            Assert.IsTrue(upgraded.Current.Keys.Any(k => k.IsSvlMenu));
+            CollectionAssert.AreEqual(PcTouchLayout.Standard().Keys, upgraded.Current.Keys);
+
+            var vm = new KeymapPageViewModel(path, new TestDialogs());
+            Assert.IsTrue(vm.Choices.Contains("SVL菜单"));
+            vm.ReloadFromDisk();
+            Assert.IsTrue(vm.Layout.Keys.Any(k => k.IsSvlMenu));
         }
         finally { dir.Delete(true); }
     }

@@ -7,7 +7,9 @@ namespace SVL.Core.Platform.Services;
 public sealed record PcTouchKey(string Key, double X, double Y, double Size)
 {
     public const string Stick = "Joystick";
+    public const string SvlMenu = "SVL";
     [JsonIgnore] public bool IsStick => Key == Stick;
+    [JsonIgnore] public bool IsSvlMenu => Key == SvlMenu;
     [JsonIgnore] public bool IsDirection => Key is "W" or "A" or "S" or "D";
     public PcTouchKey WithSize(double value) => this with
         { Size = IsStick ? Math.Clamp(value, .20, .55) : Math.Clamp(value, .08, .25) };
@@ -16,6 +18,7 @@ public sealed record PcTouchKey(string Key, double X, double Y, double Size)
     public string Label => Key switch
     {
         Stick => "摇杆",
+        SvlMenu => "SVL",
         "Escape" => "Esc", "LeftShift" => "Shift", "LeftControl" => "Ctrl",
         "Back" => "⌫", "Space" => "空格", "Enter" => "↵",
         ['D', >= '0' and <= '9'] => Key[1..], _ => Key
@@ -48,7 +51,7 @@ public sealed record PcTouchLayout(int Schema, string Name, double Opacity, PcTo
     public const int MaxBytes = 65536;
     public static IReadOnlyList<string> Choices { get; } =
     [
-        "W", "A", "S", "D", "E", "Escape", "X", "C", "M", PcTouchKey.Stick, "F", "Tab", "LeftShift",
+        "W", "A", "S", "D", "E", "Escape", "X", "C", "M", PcTouchKey.Stick, PcTouchKey.SvlMenu, "F", "Tab", "LeftShift",
         "LeftControl", "Space", "Enter", "Back",
         "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D0",
         "B", "G", "H", "I", "J", "K", "L", "N", "O", "P", "Q", "R", "T", "U", "V", "Y", "Z",
@@ -62,7 +65,8 @@ public sealed record PcTouchLayout(int Schema, string Name, double Opacity, PcTo
         new("X", .84, .81, .15), new("C", .93, .73, .16),
         new("Escape", .04, .075, .10), new("Tab", .118, .075, .10),
         new("E", .04, .205, .10), new("T", .118, .205, .10),
-        new("M", .778, .075, .10)
+        new("M", .778, .075, .10),
+        new(PcTouchKey.SvlMenu, .196, .075, .10)
     ]);
 
     public static PcTouchLayout WithJoystick(string name = "摇杆布局") => new(1, name, .65,
@@ -87,11 +91,27 @@ public sealed record PcTouchLayout(int Schema, string Name, double Opacity, PcTo
         new("M", .84, .385, .115), new("Tab", .93, .305, .115)
     ];
 
+    private static readonly PcTouchKey[] PreviousStandardKeys =
+    [
+        new("W", .145, .58, .14), new("A", .06, .735, .14),
+        new("S", .145, .89, .14), new("D", .23, .735, .14),
+        new("X", .84, .81, .15), new("C", .93, .73, .16),
+        new("Escape", .04, .075, .10), new("Tab", .118, .075, .10),
+        new("E", .04, .205, .10), new("T", .118, .205, .10),
+        new("M", .778, .075, .10)
+    ];
+
+    private static readonly PcTouchKey[] PreviousJoystickKeys =
+    [
+        new(PcTouchKey.Stick, .155, .735, .39),
+        .. PreviousStandardKeys.Where(k => !k.IsDirection)
+    ];
+
     internal PcTouchLayout UpgradeLegacyPreset()
     {
-        if (Keys.SequenceEqual(LegacyStandardKeys))
+        if (Keys.SequenceEqual(LegacyStandardKeys) || Keys.SequenceEqual(PreviousStandardKeys))
             return this with { Keys = Standard(Name).Keys };
-        if (Keys.SequenceEqual(LegacyJoystickKeys))
+        if (Keys.SequenceEqual(LegacyJoystickKeys) || Keys.SequenceEqual(PreviousJoystickKeys))
             return this with { Keys = WithJoystick(Name).Keys };
         return this;
     }
@@ -101,7 +121,7 @@ public sealed record PcTouchLayout(int Schema, string Name, double Opacity, PcTo
         for (var i = Keys.Length - 1; i >= 0; i--)
         {
             var box = Keys[i].Resolve(width, height);
-            if (Keys[i].IsStick ? box.ContainsCircle(x, y) : box.Contains(x, y)) return i;
+            if (Keys[i].IsStick || Keys[i].IsSvlMenu ? box.ContainsCircle(x, y) : box.Contains(x, y)) return i;
         }
         return -1;
     }

@@ -40,7 +40,7 @@ public sealed partial class KeymapPageViewModel : ObservableObject
     public bool CanDeleteProfile => _data.Profiles.Length > 1 && !_loadFailed;
     public PcTouchKey SelectedKey => Layout.Keys[Math.Clamp(Selected, 0, Layout.Keys.Length - 1)];
     public IReadOnlyList<string> Choices { get; } = PcTouchLayout.Choices
-        .Select(k => k == PcTouchKey.Stick ? "摇杆" : k).ToArray();
+        .Select(k => k == PcTouchKey.Stick ? "摇杆" : k == PcTouchKey.SvlMenu ? "SVL菜单" : k).ToArray();
 
     public string Name
     {
@@ -65,6 +65,35 @@ public sealed partial class KeymapPageViewModel : ObservableObject
             Status = "键位文件读取失败，原文件已保留：" + ex.Message;
         }
         RebuildProfileMetadata();
+    }
+
+    public void ReloadFromDisk()
+    {
+        if (_refreshing) return;
+        _refreshing = true;
+        try
+        {
+            var loaded = PcTouchProfiles.Load(_path);
+            _data = loaded;
+            _loadFailed = false;
+            Selected = Math.Clamp(Selected, 0, loaded.Current.Keys.Length - 1);
+            RebuildProfileMetadata();
+            Status = $"已同步 · {Layout.Name}（{Layout.Keys.Length} 个按键）";
+        }
+        catch (Exception ex)
+        {
+            Status = "键位文件读取失败，原文件已保留：" + ex.Message;
+        }
+        finally
+        {
+            OnPropertyChanged(nameof(Name));
+            OnPropertyChanged(nameof(Layout));
+            OnPropertyChanged(nameof(SelectedKey));
+            OnPropertyChanged(nameof(SelectedKeyLabel));
+            OnPropertyChanged(nameof(ActiveOpacityText));
+            OnPropertyChanged(nameof(FullScreenStatus));
+            _refreshing = false;
+        }
     }
 
     partial void OnSelectedChanged(int value)
@@ -158,6 +187,7 @@ public sealed partial class KeymapPageViewModel : ObservableObject
     public void Rebind(string key)
     {
         if (key == "摇杆") key = PcTouchKey.Stick;
+        else if (key == "SVL菜单") key = PcTouchKey.SvlMenu;
         if (_refreshing || key == SelectedKey.Key || !PcTouchLayout.Choices.Contains(key)) return;
         var keys = Layout.Keys.ToArray();
         var other = Array.FindIndex(keys, k => k.Key == key);
@@ -169,7 +199,7 @@ public sealed partial class KeymapPageViewModel : ObservableObject
         static PcTouchKey Bind(PcTouchKey current, string value) => current with
         {
             Key = value,
-            Size = value == PcTouchKey.Stick ? .39 : current.IsStick ? .14 : current.Size
+            Size = value == PcTouchKey.Stick ? .39 : value == PcTouchKey.SvlMenu ? .10 : current.IsStick ? .14 : current.Size
         };
     }
 
@@ -208,7 +238,8 @@ public sealed partial class KeymapPageViewModel : ObservableObject
         var point = (from y in new[] { .5, .68, .32, .86, .14 }
                      from x in new[] { .5, .4, .6, .3, .7, .2, .8, .1, .9 }
                      where Layout.HitTest(x * 2, y, 2, 1) < 0
-                     select new PcTouchKey(key, x, y, .14)).FirstOrDefault() ?? new PcTouchKey(key, .5, .5, .14);
+                     select new PcTouchKey(key, x, y, key == PcTouchKey.SvlMenu ? .10 : .14)).FirstOrDefault()
+            ?? new PcTouchKey(key, .5, .5, key == PcTouchKey.SvlMenu ? .10 : .14);
         Edit(Layout with { Keys = [.. Layout.Keys, point] }, Layout.Keys.Length);
     }
 

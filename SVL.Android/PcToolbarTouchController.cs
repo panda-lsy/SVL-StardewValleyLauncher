@@ -26,7 +26,7 @@ internal sealed class PcToolbarTouchController : GameComponent
     private readonly PcToolbarTouchPolicy _policy = new();
     private readonly PcPinchZoom _zoom;
     private Func<bool>? _canZoom;
-    private Action<int>? _applyZoom;
+    private Action<bool>? _updateZoom;
     private readonly bool _toolbarReady;
     private readonly Func<object?, object?>? _getGameMode;
     private readonly Func<object?, object?>? _getActiveClickableMenu;
@@ -163,10 +163,16 @@ internal sealed class PcToolbarTouchController : GameComponent
         _canZoom = () => _getActiveClickableMenu != null &&
             _getGameMode?.Invoke(null) is PlayingGameMode && _getDisplayHud?.Invoke(null) is true &&
             scene(null) is false && dialogue(null) is false && chatting(null) is false && mini(null) == null;
-        _applyZoom = ticks =>
+        _updateZoom = allowed =>
         {
-            if (_getOptions?.Invoke(null) is not { } target || read(target) is not float current ||
-                !float.IsFinite(current)) return;
+            if (!allowed || _getOptions?.Invoke(null) is not { } target ||
+                read(target) is not float current || !float.IsFinite(current))
+            {
+                _zoom.Poll(false);
+                return;
+            }
+            var ticks = _zoom.Poll(true, current);
+            if (ticks == 0) return;
             var next = PcPinchZoom.Apply(current, ticks);
             if (next == current) return;
             write(target, next);
@@ -189,8 +195,7 @@ internal sealed class PcToolbarTouchController : GameComponent
             var activeMenu = _getActiveClickableMenu?.Invoke(null);
             try
             {
-                var ticks = _zoom.Poll(activeMenu == null && _canZoom?.Invoke() == true);
-                if (ticks != 0) _applyZoom?.Invoke(ticks);
+                _updateZoom?.Invoke(activeMenu == null && _canZoom?.Invoke() == true);
             }
             catch (Exception ex)
             {

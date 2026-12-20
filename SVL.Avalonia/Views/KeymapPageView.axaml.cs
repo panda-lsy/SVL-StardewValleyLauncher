@@ -5,6 +5,8 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using Avalonia.Platform.Storage;
 using SVL.Avalonia.ViewModels;
 using SVL.Core.Platform.Services;
@@ -24,6 +26,18 @@ public sealed partial class KeymapPageView : UserControl
     private static readonly IBrush HudStroke = new SolidColorBrush(Color.FromArgb(110, 245, 222, 168));
     private static readonly IBrush HudLabel = new SolidColorBrush(Color.FromArgb(165, 255, 244, 214));
     private static readonly IBrush EnergyFill = new SolidColorBrush(Color.FromArgb(72, 68, 214, 92));
+    private static readonly Lazy<Bitmap?> SvlIconBitmap = new(() =>
+    {
+        try
+        {
+            using var stream = AssetLoader.Open(new Uri("avares://SVL.Avalonia/Assets/Icons/icon.png"));
+            return new Bitmap(stream);
+        }
+        catch
+        {
+            return null;
+        }
+    });
 
     private KeymapPageViewModel? _model;
     private IPointer? _drag;
@@ -108,7 +122,11 @@ public sealed partial class KeymapPageView : UserControl
         _syncingChoice = true;
         try
         {
-            KeyChoice.SelectedItem = _model.SelectedKey.IsStick ? "摇杆" : _model.SelectedKey.Key;
+            KeyChoice.SelectedItem = _model.SelectedKey.IsStick
+                ? "摇杆"
+                : _model.SelectedKey.IsSvlMenu
+                    ? "SVL菜单"
+                    : _model.SelectedKey.Key;
         }
         finally
         {
@@ -230,13 +248,44 @@ public sealed partial class KeymapPageView : UserControl
             var box = key.Resolve(w, h);
             var tile = (Border)canvas.Children[i];
             tile.Background = active ? KeyActiveFill : KeyFill;
-            tile.BorderBrush = active ? Brushes.Gold : Brushes.White;
+            tile.BorderBrush = active ? Brushes.Gold : key.IsSvlMenu ? KeyActiveFill : Brushes.White;
             tile.Opacity = active ? 1 : _model.Layout.Opacity;
             tile.Width = tile.Height = box.Size;
-            tile.CornerRadius = new CornerRadius(key.IsStick ? box.Size / 2 : Math.Max(4, box.Size * 0.25));
-            var label = (TextBlock)tile.Child!;
-            label.Text = key.Label;
-            label.FontSize = Math.Clamp(box.Size * 1.25 / Math.Max(2, key.Label.Length), 7, 16);
+            tile.CornerRadius = new CornerRadius(key.IsStick || key.IsSvlMenu ? box.Size / 2 : Math.Max(4, box.Size * 0.25));
+            if (key.IsSvlMenu && SvlIconBitmap.Value is { } icon)
+            {
+                if (tile.Child is not Image image)
+                {
+                    image = new Image
+                    {
+                        Source = icon,
+                        Stretch = Stretch.Uniform,
+                        IsHitTestVisible = false
+                    };
+                    tile.Child = image;
+                }
+                else
+                {
+                    image.Source = icon;
+                }
+                var inset = Math.Max(2, box.Size * 0.14);
+                image.Margin = new Thickness(inset);
+            }
+            else
+            {
+                if (tile.Child is not TextBlock label)
+                {
+                    label = new TextBlock
+                    {
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Foreground = Brushes.White
+                    };
+                    tile.Child = label;
+                }
+                label.Text = key.Label;
+                label.FontSize = Math.Clamp(box.Size * 1.25 / Math.Max(2, key.Label.Length), 7, 16);
+            }
             Canvas.SetLeft(tile, box.Left);
             Canvas.SetTop(tile, box.Top);
         }

@@ -16,7 +16,8 @@ internal sealed class PcLaunchOverlay : LinearLayout
     private readonly TextView _stage, _timer, _steps, _hint;
     private readonly TextView? _log;
     private readonly ProgressBar _progress;
-    private readonly ProgressBar? _spinner;
+    private readonly ImageView? _spinner;
+    private readonly AnimatedVectorDrawable? _spin;
     private readonly Activity _activity;
     private readonly MobileLaunchTheme _theme;
     private readonly PcLaunchDiagnostics _diagnostics;
@@ -26,6 +27,7 @@ internal sealed class PcLaunchOverlay : LinearLayout
     private int _phase;
     private long _phaseStarted;
 
+    public event Action? ShowLogsRequested;
     private int Dp(int value) => (int)(value * Resources!.DisplayMetrics!.Density);
 
     public PcLaunchOverlay(Activity activity, bool smapi, bool debug) : base(activity)
@@ -59,8 +61,7 @@ internal sealed class PcLaunchOverlay : LinearLayout
             card.AddView(view, -1, -2);
             return view;
         }
-        Label("S V L  /  GAME HOST", 12, _theme.Accent);
-        Label(smapi ? "Stardew Valley · SMAPI" : "Stardew Valley · 原版", 22, _theme.Text);
+        Label(smapi ? "星露谷物语 · SMAPI" : "星露谷物语 · 原版", 20, _theme.Text);
         _steps = Label("", 12, _theme.Muted);
         _steps.SetPadding(0, Dp(8), 0, Dp(4));
         _progress = new ProgressBar(activity, null, global::Android.Resource.Attribute.ProgressBarStyleHorizontal)
@@ -75,12 +76,15 @@ internal sealed class PcLaunchOverlay : LinearLayout
         card.AddView(_progress, -1, Dp(8));
         if (_theme.Animations)
         {
-            _spinner = new ProgressBar(activity, null, global::Android.Resource.Attribute.ProgressBarStyleSmall)
+            // 首帧前 LoadContent 会占用主线程。让 Android RenderThread 播放转圈，
+            // 不用主线程定时器驱动，也不改变游戏的线程或渲染目标。
+            _spinner = new ImageView(activity)
             {
-                Indeterminate = true,
-                IndeterminateTintList = ColorStateList.ValueOf(new Color(_theme.Accent))
+                ImageTintList = ColorStateList.ValueOf(new Color(_theme.Accent))
             };
-            var spinnerLayout = new LinearLayout.LayoutParams(Dp(24), Dp(24)) { TopMargin = Dp(6) };
+            _spinner.SetImageResource(Resource.Drawable.svl_launch_spinner);
+            _spin = _spinner.Drawable as AnimatedVectorDrawable;
+            var spinnerLayout = new LinearLayout.LayoutParams(Dp(28), Dp(28)) { TopMargin = Dp(6) };
             card.AddView(_spinner, spinnerLayout);
         }
         _stage = Label("正在准备游戏", 16, _theme.Text);
@@ -88,7 +92,9 @@ internal sealed class PcLaunchOverlay : LinearLayout
         _stage.SetMaxLines(3);
         _timer = Label("", 12, _theme.Muted);
         _hint = Label("正在读取游戏资源，请稍候", 12, _theme.Muted);
-        var back = new Button(activity) { Text = "取消启动 / 返回启动器" };
+        var actions = new LinearLayout(activity) { Orientation = global::Android.Widget.Orientation.Horizontal };
+        card.AddView(actions, new LinearLayout.LayoutParams(-1, -2) { TopMargin = Dp(10) });
+        var back = new Button(activity) { Text = "返回启动器" };
         back.SetAllCaps(false);
         back.SetTextColor(new Color(_theme.Text));
         back.SetMinHeight(Dp(48));
@@ -110,8 +116,21 @@ internal sealed class PcLaunchOverlay : LinearLayout
             };
         }
         back.Click += (_, _) => _activity.Finish();
-        var backLayout = new LinearLayout.LayoutParams(-1, -2) { TopMargin = Dp(12) };
-        card.AddView(back, backLayout);
+        actions.AddView(back, new LinearLayout.LayoutParams(0, Dp(46), 1));
+        if (smapi)
+        {
+            var logButton = new Button(activity) { Text = "SMAPI 实时日志" };
+            logButton.SetAllCaps(false);
+            logButton.SetTextColor(new Color(_theme.Accent));
+            logButton.SetMinHeight(Dp(40));
+            var logShape = new GradientDrawable();
+            logShape.SetColor(Color.Transparent);
+            logShape.SetStroke(Dp(1), new Color(_theme.Accent));
+            logShape.SetCornerRadius(Dp(10));
+            logButton.Background = logShape;
+            logButton.Click += (_, _) => ShowLogsRequested?.Invoke();
+            actions.AddView(logButton, new LinearLayout.LayoutParams(0, Dp(46), 1) { LeftMargin = Dp(10) });
+        }
         if (debug)
         {
             _log = Label("", 11, _theme.Muted);
@@ -139,10 +158,19 @@ internal sealed class PcLaunchOverlay : LinearLayout
         _steps.Text = string.Join("   ·   ", labels.Select((label, i) =>
             (i < _phase ? "✓ " : i == _phase ? "● " : "○ ") + label));
         var targetProgress = _phase * 100;
-        if (_theme.Animations && _progress.Progress != targetProgress)
+        _progressAnimator?.Cancel();
+        _progressAnimator?.Dispose();
+        _progressAnimator = null;
+        if (_phase == 3)
         {
-            _progressAnimator?.Cancel();
-            _progressAnimator?.Dispose();
+            _stage.Animate()?.Cancel();
+            _stage.Alpha = 1f;
+            _stage.TranslationY = 0;
+            _timer.Text = $"启动准备已用 {_elapsed.Elapsed.TotalSeconds:0} 秒";
+            _hint.Text = "正在加载资源，首次启动或 Mod 较多时需要更久";
+        }
+        if (_theme.Animations && _phase < 3 && _progress.Progress != targetProgress)
+        {
             _progressAnimator = global::Android.Animation.ObjectAnimator.OfInt(
                 _progress, "progress", _progress.Progress, targetProgress);
             if (_progressAnimator is not null)
@@ -166,18 +194,26 @@ internal sealed class PcLaunchOverlay : LinearLayout
     {
         if (_closed || _activity.IsDestroyed || _activity.IsFinishing) return;
         _diagnostics.Pulse();
-        var seconds = _elapsed.ElapsedMilliseconds;
-        _timer.Text = $"总耗时 {seconds / 1000d:0} 秒 · 当前阶段 {(seconds - _phaseStarted) / 1000d:0} 秒";
-        if (seconds - _phaseStarted >= 15000)
-            _hint.Text = "当前阶段耗时较长。可返回启动器，避免重复启动。";
+        if (_phase < 3)
+        {
+            var seconds = _elapsed.ElapsedMilliseconds;
+            _timer.Text = $"已用 {seconds / 1000d:0} 秒 · 本阶段 {(seconds - _phaseStarted) / 1000d:0} 秒";
+            if (seconds - _phaseStarted >= 15000)
+                _hint.Text = "首次加载或 Mod 较多时需要更久，请稍候";
+        }
         PostDelayed(Tick, 500);
     }
 
     public void SetForeground(bool foreground) => _diagnostics.SetForeground(foreground);
-    public void StopMonitoring() => _diagnostics.Dispose();
+    public void StopMonitoring()
+    {
+        _spin?.Stop();
+        _diagnostics.Dispose();
+    }
 
     public void Report(string message)
     {
+        PcSmapiLogBuffer.Append("SVL", message, 2);
         _diagnostics.Record(message);
         global::Android.Util.Log.Info("SVL.PcHost", message);
         _activity.RunOnUiThread(() =>
@@ -190,13 +226,13 @@ internal sealed class PcLaunchOverlay : LinearLayout
             {
                 _phase = next;
                 _phaseStarted = _elapsed.ElapsedMilliseconds;
-                _hint.Text = "正在执行当前阶段";
+                _hint.Text = "正在准备游戏，请稍候";
                 UpdatePhase();
             }
             var changed = !string.Equals(_lastStage, message, StringComparison.Ordinal);
             _lastStage = message;
             _stage.Text = message;
-            if (changed && _theme.Animations)
+            if (changed && _theme.Animations && _phase < 3)
             {
                 _stage.Animate()?.Cancel();
                 _stage.Alpha = 0.35f;
@@ -251,8 +287,15 @@ internal sealed class PcLaunchOverlay : LinearLayout
         else (Parent as ViewGroup)?.RemoveView(this);
     });
 
+    protected override void OnAttachedToWindow()
+    {
+        base.OnAttachedToWindow();
+        if (!_closed) _spin?.Start();
+    }
+
     protected override void OnDetachedFromWindow()
     {
+        _spin?.Stop();
         _progressAnimator?.Cancel();
         _progressAnimator?.Dispose();
         _progressAnimator = null;
