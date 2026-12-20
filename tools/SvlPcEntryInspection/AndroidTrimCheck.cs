@@ -62,6 +62,14 @@ internal static class AndroidTrimCheck
 
         // Game1.oldPadState is resolved during SMAPI startup, before game creation.
         linked.RequireType("MonoGame.Framework", "Microsoft.Xna.Framework.Input.GamePadState");
+        linked.RequireMethod("System.Threading.Tasks.Parallel", "System.Threading.Tasks.Parallel", "For",
+            "System.Int32", "System.Int32", "System.Threading.Tasks.ParallelOptions", "System.Action`1<System.Int32>");
+        var blend = linked.RequireType("MonoGame.Framework", "Microsoft.Xna.Framework.Graphics.GraphicsExtensions")
+            .Methods.Single(m => m.Name == "GetBlendEquationMode");
+        var modes = blend.Body.Instructions.Single(i => i.OpCode == Mono.Cecil.Cil.OpCodes.Switch)
+            .Operand as Mono.Cecil.Cil.Instruction[];
+        if (modes is not { Length: 5 } || !Equals(modes[3].Operand, 0x8007) || !Equals(modes[4].Operand, 0x8008))
+            throw new InvalidDataException("Missing ES3 Min/Max blend equations for DynamicShader.");
         const string audio = "Microsoft.Xna.Framework.Audio.";
         var engine = linked.RequireType("MonoGame.Framework", audio + "AudioEngine");
         var reverb = linked.RequireType("MonoGame.Framework", audio + "ReverbSettings");

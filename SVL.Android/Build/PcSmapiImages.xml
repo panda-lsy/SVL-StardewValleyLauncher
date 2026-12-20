@@ -3,10 +3,32 @@
        exact dependencies, not all of SkiaSharp or a second desktop runtime. -->
   <assembly fullname="SkiaSharp">
     <type fullname="SkiaSharp.SKBitmap">
+      <method signature="System.Void .ctor(System.Int32,System.Int32,SkiaSharp.SKColorType,SkiaSharp.SKAlphaType)" />
       <method signature="SkiaSharp.SKBitmap Decode(System.IO.Stream)" />
       <method signature="SkiaSharp.SKColor[] get_Pixels()" />
+      <method signature="System.IntPtr GetPixels()" />
       <method signature="System.Int32 get_Width()" />
       <method signature="System.Int32 get_Height()" />
+    </type>
+    <type fullname="SkiaSharp.SKSurface">
+      <method signature="SkiaSharp.SKSurface Create(SkiaSharp.SKImageInfo)" />
+      <method signature="SkiaSharp.SKCanvas get_Canvas()" />
+      <method signature="SkiaSharp.SKImage Snapshot()" />
+    </type>
+    <type fullname="SkiaSharp.SKImage">
+      <method signature="SkiaSharp.SKData Encode(SkiaSharp.SKEncodedImageFormat,System.Int32)" />
+    </type>
+    <type fullname="SkiaSharp.SKData">
+      <method signature="System.Void SaveTo(System.IO.Stream)" />
+    </type>
+    <type fullname="SkiaSharp.SKCanvas">
+      <method signature="System.Void DrawBitmap(SkiaSharp.SKBitmap,SkiaSharp.SKRect,SkiaSharp.SKPaint)" />
+    </type>
+    <type fullname="SkiaSharp.SKRect">
+      <method signature="SkiaSharp.SKRect Create(System.Single,System.Single,System.Single,System.Single)" />
+    </type>
+    <type fullname="SkiaSharp.SKPaint">
+      <method signature="System.Void .ctor()" />
     </type>
     <type fullname="SkiaSharp.SKPMColor">
       <method signature="SkiaSharp.SKPMColor[] PreMultiply(SkiaSharp.SKColor[])" />

@@ -79,6 +79,8 @@
     <TrimmerRootAssembly Include="System.ComponentModel.EventBasedAsync;System.ComponentModel.Primitives;System.ComponentModel.TypeConverter" RootMode="All" />
     <TrimmerRootAssembly Include="System.Console;System.Diagnostics.FileVersionInfo;System.Diagnostics.Process;System.Diagnostics.TraceSource" RootMode="All" />
     <TrimmerRootAssembly Include="System.IO.FileSystem;System.IO.FileSystem.Watcher;System.Threading.Tasks.Extensions" RootMode="All" />
+    <!-- Dynamically loaded Mods (including DynamicShader's river mask) use overloads unknown to the linker. -->
+    <TrimmerRootAssembly Include="System.Threading.Tasks.Parallel" RootMode="All" />
     <TrimmerRootAssembly Include="System.Linq;System.Linq.Expressions;System.Text.RegularExpressions;System.Reflection.Emit;System.Reflection.Emit.Lightweight;System.Reflection.Emit.ILGeneration" RootMode="All" />
     <TrimmerRootAssembly Include="System.Data.Common;System.Runtime.Serialization.Formatters;System.Runtime.Serialization.Primitives;System.Private.DataContractSerialization" RootMode="All" />
     <TrimmerRootAssembly Include="System.Net.Http;System.Net.NameResolution;System.Net.NetworkInformation;System.Net.Requests;System.Net.Sockets" RootMode="All" />

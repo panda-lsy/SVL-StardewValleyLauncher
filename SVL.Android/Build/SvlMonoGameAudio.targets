@@ -21,6 +21,29 @@
                 module.Assembly.Name.Version.ToString() != "3.8.5.1")
                 throw new InvalidDataException("Check MonoGame XACT compatibility before changing the framework version.");
 
+            // Android's ES2 table omits Min/Max even though the ES3 host exposes
+            // both operations. Extend only the build-local framework, not Mods.
+            var blend = module.GetType("Microsoft.Xna.Framework.Graphics.GraphicsExtensions")
+                .Methods.Single(m => m.Name == "GetBlendEquationMode");
+            var dispatch = blend.Body.Instructions.Single(i => i.OpCode == OpCodes.Switch);
+            var cases = (Instruction[])dispatch.Operand;
+            if (cases.Length != 3)
+                throw new InvalidDataException("Unexpected MonoGame blend equation layout.");
+            var blendIl = blend.Body.GetILProcessor();
+            var values = blend.Parameters.Single().ParameterType.Resolve().Fields;
+            var modes = blend.ReturnType.Resolve().Fields;
+            var extended = cases.ToList();
+            foreach (var name in new[] { "Min", "Max" })
+            {
+                if (Convert.ToInt32(values.Single(f => f.Name == name).Constant) != extended.Count)
+                    throw new InvalidDataException("Unexpected BlendFunction ordering.");
+                var literal = Instruction.Create(OpCodes.Ldc_I4, Convert.ToInt32(modes.Single(f => f.Name == name).Constant));
+                extended.Add(literal);
+                blendIl.Append(literal);
+                blendIl.Emit(OpCodes.Ret);
+            }
+            dispatch.Operand = extended.ToArray();
+
             const string audio = "Microsoft.Xna.Framework.Audio.";
             var sysRuntime = module.AssemblyReferences.Single(r => r.Name == "System.Runtime");
             var argExType = new TypeReference("System", "ArgumentException", module, sysRuntime, false);
