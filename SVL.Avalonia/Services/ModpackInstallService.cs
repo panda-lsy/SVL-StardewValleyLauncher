@@ -196,9 +196,10 @@ public sealed class ModpackInstallService
         }
         instanceName = instanceName.Trim();
 
-        if (OperatingSystem.IsAndroid() && (string.IsNullOrWhiteSpace(targetGamePath) ||
-            PlatformInstalledGames.Current?.SupportsPcGame(targetGamePath) != true || updateExisting))
-            return ModpackInstallResult.Failed("手机版整合包仅支持在已安装的 Steam PC Base 下创建新实例，暂不覆盖已有实例。");
+        if (OperatingSystem.IsAndroid() && !CanInstallOnAndroid(targetGamePath, instanceName, updateExisting))
+            return ModpackInstallResult.Failed(updateExisting
+                ? "手机版仅支持对已有的受管 SMAPI 实例续传重试，不支持覆盖非受管目录或 Base。"
+                : "手机版整合包仅支持在已安装的 Steam PC Base 下创建新实例。");
 
         var gamePath = ResolveTargetGamePath(targetGamePath);
         if (string.IsNullOrWhiteSpace(gamePath))
@@ -716,9 +717,10 @@ public sealed class ModpackInstallService
         }
         instanceName = instanceName.Trim();
 
-        if (OperatingSystem.IsAndroid() && (string.IsNullOrWhiteSpace(targetGamePath) ||
-            PlatformInstalledGames.Current?.SupportsPcGame(targetGamePath) != true || updateExisting))
-            return ModpackInstallResult.Failed("手机版整合包仅支持在已安装的 Steam PC Base 下创建新实例，暂不覆盖已有实例。");
+        if (OperatingSystem.IsAndroid() && !CanInstallOnAndroid(targetGamePath, instanceName, updateExisting))
+            return ModpackInstallResult.Failed(updateExisting
+                ? "手机版仅支持对已有的受管 SMAPI 实例续传重试，不支持覆盖非受管目录或 Base。"
+                : "手机版整合包仅支持在已安装的 Steam PC Base 下创建新实例。");
 
         var gamePath = ResolveTargetGamePath(targetGamePath);
         if (string.IsNullOrWhiteSpace(gamePath))
@@ -765,17 +767,13 @@ public sealed class ModpackInstallService
 
             onProgress?.Invoke(new ModpackInstallProgress { Percent = 5, StepText = $"manifest 解析完成: {manifest.Files.Count} 个文件" });
 
-            // Android 的共享 Base 不支持桌面游戏根目录覆盖。
+            // Android 的共享 Base 不支持桌面游戏根目录覆盖；仅校验目录名安全性，
+            // 非 Mods 内容将在应用 overrides 阶段安全跳过，不再整包阻断安装。
             if (OperatingSystem.IsAndroid())
             {
-                var overrideName = string.IsNullOrWhiteSpace(manifest.Overrides) ? "overrides" : manifest.Overrides;
+                var overrideName = string.IsNullOrWhiteSpace(manifest.Overrides) ? "overrides" : manifest.Overrides.Trim();
                 if (overrideName.Contains('/') || overrideName.Contains('\\') || overrideName is "." or "..")
                     return ModpackInstallResult.Failed("不支持的 Android 整合包覆盖目录。");
-                var mobileOverrides = FindDirectoryByNameIgnoreCase(packageRoot, overrideName);
-                if (mobileOverrides is not null && Directory.Exists(mobileOverrides) &&
-                    Directory.EnumerateFileSystemEntries(mobileOverrides).Any(p =>
-                        !Directory.Exists(p) || Path.GetFileName(p) != "Mods"))
-                    return ModpackInstallResult.Failed("手机版整合包仅支持 overrides/Mods，不允许覆盖游戏或 SMAPI 运行文件。");
             }
 
             // ===== 阶段 2: 安装 SMAPI =====
@@ -789,7 +787,7 @@ public sealed class ModpackInstallService
             var manifestSmapiFile = manifest.Files.FirstOrDefault(file =>
                 file.ProjectId == 898372 && file.FileId > 0);
             string? smapiZipPath = null;
-            if (manifestSmapiFile != null)
+            if (!OperatingSystem.IsAndroid() && manifestSmapiFile != null)
             {
                 // 显式 FileID 的临时归档路径是全局共享的；多个整合包并行导入时
                 // 必须和通用 SMAPI 解析一样串行化检查、下载和归一化。
@@ -975,53 +973,76 @@ public sealed class ModpackInstallService
                 overridesDir = FindDirectoryByNameIgnoreCase(packageRoot, overrideDirectoryName) ?? string.Empty;
             }
 
+            var skippedOverrideEntries = 0;
             if (!string.IsNullOrWhiteSpace(overridesDir) && Directory.Exists(overridesDir))
             {
-                foreach (var entry in Directory.GetFileSystemEntries(overridesDir, "*", SearchOption.AllDirectories))
+                if (OperatingSystem.IsAndroid())
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var relative = Path.GetRelativePath(overridesDir, entry);
-                    if (OperatingSystem.IsAndroid() && relative != "Mods" &&
-                        !relative.StartsWith("Mods" + Path.DirectorySeparatorChar, StringComparison.Ordinal))
-                        throw new InvalidDataException("手机版整合包不允许覆盖 SMAPI 运行文件。");
-                    var target = Path.Combine(runtimePath, relative);
-                    if (Directory.Exists(entry))
+                    ApplyAndroidCurseforgeOverrides(
+                        overridesDir,
+                        modsPath,
+                        out var installedOverrideModDirs,
+                        out skippedOverrideEntries,
+                        cancellationToken);
+                    if (installedOverrideModDirs.Count > 0)
                     {
-                        CopyDirectory(entry, target);
-                    }
-                    else
-                    {
-                        var targetParent = Path.GetDirectoryName(target);
-                        if (!string.IsNullOrWhiteSpace(targetParent)) Directory.CreateDirectory(targetParent);
-                        File.Copy(entry, target, true);
+                        WriteBundledModpackSourceCredentials(
+                            installedOverrideModDirs,
+                            manifest.Name,
+                            manifest.Version);
                     }
                 }
-
-                // CurseForge 的 overrides/Mods 是随整合包交付的内置内容，通常
-                // 不在 manifest.files 中，也没有独立的 ProjectID/FileID。为这些
-                // 实际安装出来的 Mod 写入整合包归属，避免管理页把它们误报为
-                // “缺少来源”；来源只存放在 modpack 对象中，不参与 Mod 更新解析。
-                var overrideModsDir = FindDirectoryByNameIgnoreCase(overridesDir, "Mods");
-                if (!string.IsNullOrWhiteSpace(overrideModsDir) &&
-                    Directory.Exists(overrideModsDir))
+                else
                 {
-                    var overrideModDirectories = GetInstallableManifestDirectories(overrideModsDir)
-                        .Select(directory =>
+                    foreach (var entry in Directory.GetFileSystemEntries(overridesDir, "*", SearchOption.AllDirectories))
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var relative = Path.GetRelativePath(overridesDir, entry);
+                        var target = Path.Combine(runtimePath, relative);
+                        if (Directory.Exists(entry))
                         {
-                            var relative = Path.GetRelativePath(overrideModsDir, directory);
-                            return Path.GetFullPath(Path.Combine(modsPath, relative));
-                        })
-                        .Where(IsInstalledModDirectory)
-                        .Distinct(StringComparer.OrdinalIgnoreCase)
-                        .ToList();
-                    WriteBundledModpackSourceCredentials(
-                        overrideModDirectories,
-                        manifest.Name,
-                        manifest.Version);
+                            CopyDirectory(entry, target);
+                        }
+                        else
+                        {
+                            var targetParent = Path.GetDirectoryName(target);
+                            if (!string.IsNullOrWhiteSpace(targetParent)) Directory.CreateDirectory(targetParent);
+                            File.Copy(entry, target, true);
+                        }
+                    }
+
+                    // CurseForge 的 overrides/Mods 是随整合包交付的内置内容，通常
+                    // 不在 manifest.files 中，也没有独立的 ProjectID/FileID。为这些
+                    // 实际安装出来的 Mod 写入整合包归属，避免管理页把它们误报为
+                    // “缺少来源”；来源只存放在 modpack 对象中，不参与 Mod 更新解析。
+                    var overrideModsDir = FindDirectoryByNameIgnoreCase(overridesDir, "Mods");
+                    if (!string.IsNullOrWhiteSpace(overrideModsDir) &&
+                        Directory.Exists(overrideModsDir))
+                    {
+                        var overrideModDirectories = GetInstallableManifestDirectories(overrideModsDir)
+                            .Select(directory =>
+                            {
+                                var relative = Path.GetRelativePath(overrideModsDir, directory);
+                                return Path.GetFullPath(Path.Combine(modsPath, relative));
+                            })
+                            .Where(IsInstalledModDirectory)
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .ToList();
+                        WriteBundledModpackSourceCredentials(
+                            overrideModDirectories,
+                            manifest.Name,
+                            manifest.Version);
+                    }
                 }
             }
 
-            onProgress?.Invoke(new ModpackInstallProgress { Percent = 85, StepText = "overrides 应用完成" });
+            onProgress?.Invoke(new ModpackInstallProgress
+            {
+                Percent = 85,
+                StepText = skippedOverrideEntries > 0
+                    ? $"overrides 应用完成（手机版已安全跳过 {skippedOverrideEntries} 项非 Mods 文件）"
+                    : "overrides 应用完成"
+            });
 
             // CurseForge 清单按文件逐项安装；同一个归档仍可能展开为父 Mod
             // 和多个同级 ContentPack。统一在安装收尾阶段整理来源树，避免
@@ -6350,15 +6371,27 @@ public sealed class ModpackInstallService
             var installedDirectories = topLevelDirectories
                 .Where(IsInstalledModDirectory)
                 .ToList();
+            var seen = installedDirectories.ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var topLevelDirectory in topLevelDirectories)
             {
                 foreach (var nestedDirectory in FindNestedInstalledModDirectories(topLevelDirectory))
                 {
-                    if (!installedDirectories.Contains(nestedDirectory, StringComparer.OrdinalIgnoreCase))
+                    if (seen.Add(nestedDirectory))
                     {
                         installedDirectories.Add(nestedDirectory);
                     }
                 }
+            }
+
+            // 只索引缺少来源的旧内容包；每次扫描重建，更新或切换实例不会沿用旧清单。
+            var missingPacks = new List<(string Directory, string Name, string UniqueId)>();
+            foreach (var directory in installedDirectories)
+            {
+                if (!File.Exists(Path.Combine(directory, "svl-source.json")) &&
+                    !File.Exists(Path.Combine(directory, ".source.json")) &&
+                    TryReadContentPackForFlag(directory, out var pack) && pack &&
+                    TryReadModManifestIdentity(directory, out var name, out var id))
+                    missingPacks.Add((directory, name, id));
             }
 
             var candidates = installedDirectories
@@ -6432,30 +6465,16 @@ public sealed class ModpackInstallService
                 // svl-source.json。用 manifest 的 UniqueID 命名空间补齐这些
                 // 同级子目录；不使用“同平台/同项目”作为唯一条件，避免把
                 // 同项目下的独立 Mod 错误合并到这棵来源树。
-                foreach (var directory in installedDirectories)
+                if (missingPacks.Count > 0 &&
+                    TryReadModManifestIdentity(parentDirectory, out var parentName, out var parentId))
                 {
-                    if (string.Equals(directory, parentDirectory, StringComparison.OrdinalIgnoreCase) ||
-                        directories.Contains(directory, StringComparer.OrdinalIgnoreCase) ||
-                        !TryReadContentPackForFlag(directory, out var isContentPack) ||
-                        !isContentPack)
+                    foreach (var child in missingPacks)
                     {
-                        continue;
-                    }
-
-                    // 已有来源文件代表该 Mod 曾被作为独立条目或另一归档写入。
-                    // 仅凭 UniqueID 前缀不能证明它属于当前父归档；尤其同一
-                    // CurseForge 项目的不同 FileID 可能是独立版本/条目。只有
-                    // 来源完全缺失的旧子目录，才允许用 manifest 命名空间补救；
-                    // 有来源的条目必须在上面的精确 FileID 分组中匹配后才能继承。
-                    if (File.Exists(Path.Combine(directory, "svl-source.json")) ||
-                        File.Exists(Path.Combine(directory, ".source.json")))
-                    {
-                        continue;
-                    }
-
-                    if (IsManifestNestedContentPackOf(parentDirectory, directory))
-                    {
-                        directories.Add(directory);
+                        // 前一来源组可能已经修复此目录，不能覆盖独立来源。
+                        if (IsManifestNestedContentPackOf(parentName, parentId, child.Name, child.UniqueId) &&
+                            !File.Exists(Path.Combine(child.Directory, "svl-source.json")) &&
+                            !File.Exists(Path.Combine(child.Directory, ".source.json")))
+                            directories.Add(child.Directory);
                     }
                 }
 
@@ -6525,15 +6544,8 @@ public sealed class ModpackInstallService
     }
 
     private static bool IsManifestNestedContentPackOf(
-        string parentDirectory,
-        string childDirectory)
+        string parentName, string parentUniqueId, string childName, string childUniqueId)
     {
-        if (!TryReadModManifestIdentity(parentDirectory, out var parentName, out var parentUniqueId) ||
-            !TryReadModManifestIdentity(childDirectory, out var childName, out var childUniqueId))
-        {
-            return false;
-        }
-
         if (!string.IsNullOrWhiteSpace(parentUniqueId) &&
             !string.IsNullOrWhiteSpace(childUniqueId) &&
             childUniqueId.StartsWith(parentUniqueId + ".", StringComparison.OrdinalIgnoreCase))
@@ -7557,6 +7569,196 @@ public sealed class ModpackInstallService
             }
         }
         catch { }
+    }
+
+    internal static bool CanInstallOnAndroid(string? targetGamePath, string instanceName, bool updateExisting)
+    {
+        if (string.IsNullOrWhiteSpace(targetGamePath) ||
+            PlatformInstalledGames.Current?.SupportsPcGame(targetGamePath) != true)
+        {
+            return false;
+        }
+
+        if (!updateExisting)
+        {
+            return true;
+        }
+
+        var basePath = SVL.Core.Platform.Services.PcSmapiInstance.BaseOf(InstanceRuntimePathResolver.ResolveBasePath(targetGamePath));
+        var existingInstancePath = Path.Combine(basePath, "versions", instanceName);
+        return SVL.Core.Platform.Services.PcSmapiInstance.IsInstance(existingInstancePath);
+    }
+
+    internal static void ApplyAndroidCurseforgeOverrides(
+        string overridesDir,
+        string modsPath,
+        out List<string> installedOverrideModDirs,
+        out int skippedNonModEntryCount,
+        CancellationToken cancellationToken = default)
+    {
+        installedOverrideModDirs = [];
+        skippedNonModEntryCount = 0;
+
+        if (string.IsNullOrWhiteSpace(overridesDir) || !Directory.Exists(overridesDir))
+        {
+            return;
+        }
+
+        var overridesFull = Path.GetFullPath(overridesDir);
+        var modsFull = Path.GetFullPath(modsPath);
+        Directory.CreateDirectory(modsFull);
+
+        var overrideModsDir = FindDirectoryByNameIgnoreCase(overridesFull, "Mods");
+        if (!string.IsNullOrWhiteSpace(overrideModsDir) &&
+            Directory.Exists(overrideModsDir) &&
+            !IsJunctionOrSymlink(overrideModsDir) &&
+            IsPathUnderDirectory(overrideModsDir, overridesFull))
+        {
+            var overrideModsName = Path.GetFileName(overrideModsDir);
+            foreach (var topEntry in Directory.EnumerateFileSystemEntries(overridesFull))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var topName = Path.GetFileName(topEntry);
+                if (string.Equals(topName, overrideModsName, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                skippedNonModEntryCount++;
+            }
+
+            foreach (var entry in Directory.EnumerateFileSystemEntries(overrideModsDir))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var entryName = Path.GetFileName(entry);
+                if (SmapiRelatedDirs.Contains(entryName) || IsJunctionOrSymlink(entry))
+                {
+                    skippedNonModEntryCount++;
+                    continue;
+                }
+
+                var target = Path.GetFullPath(Path.Combine(modsFull, entryName));
+                if (!IsPathUnderDirectory(target, modsFull))
+                {
+                    throw new InvalidDataException("手机版整合包 overrides 包含非法目标路径。");
+                }
+
+                if (Directory.Exists(entry))
+                {
+                    CopyDirectorySafe(entry, target, overridesFull, modsFull, cancellationToken);
+                }
+                else
+                {
+                    var parent = Path.GetDirectoryName(target);
+                    if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
+                    File.Copy(entry, target, true);
+                }
+            }
+
+            installedOverrideModDirs = GetInstallableManifestDirectories(overrideModsDir)
+                .Where(dir => !SmapiRelatedDirs.Contains(Path.GetFileName(dir)) && !IsJunctionOrSymlink(dir))
+                .Select(directory =>
+                {
+                    var relative = Path.GetRelativePath(overrideModsDir, directory);
+                    return Path.GetFullPath(Path.Combine(modsFull, relative));
+                })
+                .Where(path => IsPathUnderDirectory(path, modsFull) && IsInstalledModDirectory(path))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            return;
+        }
+
+        var directModDirs = GetInstallableManifestDirectories(overridesFull)
+            .Where(dir => !string.Equals(Path.GetFullPath(dir), overridesFull, StringComparison.OrdinalIgnoreCase))
+            .Where(dir => !SmapiRelatedDirs.Contains(Path.GetFileName(dir)) && !IsJunctionOrSymlink(dir))
+            .Where(dir => IsPathUnderDirectory(dir, overridesFull))
+            .ToList();
+
+        var installedRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var modDir in directModDirs)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var relative = Path.GetRelativePath(overridesFull, modDir);
+            var firstSegment = relative.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+            if (string.IsNullOrWhiteSpace(firstSegment) || SmapiRelatedDirs.Contains(firstSegment))
+            {
+                continue;
+            }
+
+            var target = Path.GetFullPath(Path.Combine(modsFull, relative));
+            if (!IsPathUnderDirectory(target, modsFull))
+            {
+                throw new InvalidDataException("手机版整合包 overrides 包含非法目标路径。");
+            }
+
+            CopyDirectorySafe(modDir, target, overridesFull, modsFull, cancellationToken);
+            installedRoots.Add(firstSegment);
+            if (IsInstalledModDirectory(target))
+            {
+                installedOverrideModDirs.Add(target);
+            }
+        }
+
+        foreach (var topEntry in Directory.EnumerateFileSystemEntries(overridesFull))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!installedRoots.Contains(Path.GetFileName(topEntry)))
+            {
+                skippedNonModEntryCount++;
+            }
+        }
+
+        installedOverrideModDirs = installedOverrideModDirs
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private static void CopyDirectorySafe(
+        string sourceDir,
+        string targetDir,
+        string allowedSourceRoot,
+        string allowedTargetRoot,
+        CancellationToken cancellationToken)
+    {
+        var sourceFull = Path.GetFullPath(sourceDir);
+        var targetFull = Path.GetFullPath(targetDir);
+        if (!IsPathUnderDirectory(sourceFull, allowedSourceRoot) || !IsPathUnderDirectory(targetFull, allowedTargetRoot))
+        {
+            throw new InvalidDataException("手机版整合包 overrides 包含越界路径。");
+        }
+
+        if (IsJunctionOrSymlink(sourceFull))
+        {
+            return;
+        }
+
+        Directory.CreateDirectory(targetFull);
+        foreach (var entry in Directory.EnumerateFileSystemEntries(sourceFull))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (IsJunctionOrSymlink(entry))
+            {
+                continue;
+            }
+
+            var name = Path.GetFileName(entry);
+            var childTarget = Path.GetFullPath(Path.Combine(targetFull, name));
+            if (!IsPathUnderDirectory(childTarget, allowedTargetRoot))
+            {
+                throw new InvalidDataException("手机版整合包 overrides 包含越界路径。");
+            }
+
+            if (Directory.Exists(entry))
+            {
+                CopyDirectorySafe(entry, childTarget, allowedSourceRoot, allowedTargetRoot, cancellationToken);
+            }
+            else
+            {
+                var parent = Path.GetDirectoryName(childTarget);
+                if (!string.IsNullOrWhiteSpace(parent)) Directory.CreateDirectory(parent);
+                File.Copy(entry, childTarget, true);
+            }
+        }
     }
 
     private static void CopyDirectory(string sourceDir, string targetDir)

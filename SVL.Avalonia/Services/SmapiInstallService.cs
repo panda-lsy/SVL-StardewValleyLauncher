@@ -39,12 +39,18 @@ public sealed class SmapiInstallService : ISmapiInstallService
     {
         try
         {
-            if (updateExisting)
-                return SmapiInstallResult.Failed("手机版暂不覆盖已有实例，请新建独立实例。");
             var platform = PlatformInstalledGames.Current;
             if (platform is null || !platform.SupportsPcGame(gameBasePath))
                 return SmapiInstallResult.Failed("手机版整合包仅支持已安装的 Steam PC Base。");
-            var path = await platform.InstallNamedPcSmapiAsync(gameBasePath, zip, instanceName, ct);
+            var basePath = SVL.Core.Platform.Services.PcSmapiInstance.BaseOf(gameBasePath);
+            if (updateExisting)
+            {
+                var existing = Path.Combine(basePath, "versions", instanceName);
+                if (!SVL.Core.Platform.Services.PcSmapiInstance.IsInstance(existing))
+                    return SmapiInstallResult.Failed("手机版仅支持对已有的受管 SMAPI 实例续传重试，暂不覆盖非受管目录。");
+                return SmapiInstallResult.Success(existing, existing);
+            }
+            var path = await platform.InstallNamedPcSmapiAsync(basePath, zip, instanceName, ct);
             return SmapiInstallResult.Success(path, path);
         }
         catch (OperationCanceledException) { return SmapiInstallResult.Cancelled("已取消安装"); }

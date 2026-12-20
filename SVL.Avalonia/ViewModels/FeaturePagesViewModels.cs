@@ -545,6 +545,17 @@ public sealed partial class TaskStatusPageViewModel : FeaturePageViewModelBase
             return;
         }
 
+        if (OperatingSystem.IsAndroid())
+        {
+            var folder = Directory.Exists(path) ? path : Path.GetDirectoryName(path);
+            if (!string.IsNullOrWhiteSpace(folder))
+            {
+                _ = DialogService.OpenFolderAsync(folder);
+                AddLog($"已请求打开: {folder}");
+                return;
+            }
+        }
+
         try
         {
             Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true });
@@ -4364,6 +4375,10 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     private string _currentModsPathForTagConfig = string.Empty;
     private int _modConflictScanVersion;
     private int _modsReloadGeneration;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowModScan))]
+    private bool _isScanningMods;
+    public bool ShowModScan => IsScanningMods && IsModManageSection;
     private int _modCollectionBatchDepth;
     private readonly SemaphoreSlim _modsReloadGate = new(1, 1);
     private string _titleText = "版本设置";
@@ -5336,6 +5351,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
     partial void OnIsModManageSectionChanged(bool value)
     {
+        OnPropertyChanged(nameof(ShowModScan));
         OnPropertyChanged(nameof(IsGeneralSection));
         OnPropertyChanged(nameof(ShowSelectionActionsBar));
     }
@@ -5752,6 +5768,12 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         Directory.CreateDirectory(modsPath);
         Status = $"Mod 文件夹: {modsPath}";
         RefreshModManageHint("已打开 Mods 文件夹，可直接拖入或整理 Mod");
+        if (OperatingSystem.IsAndroid())
+        {
+            _ = OpenFolderOnAndroidAsync(modsPath, "已打开 Mods 文件夹，可直接拖入或整理 Mod", "打开 Mods 文件夹失败，请检查系统权限");
+            return;
+        }
+
         try
         {
             var psi = new System.Diagnostics.ProcessStartInfo
@@ -5768,6 +5790,21 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         }
     }
 
+    private async Task OpenFolderOnAndroidAsync(string folderPath, string successHint, string failStatus)
+    {
+        var ok = await DialogService.OpenFolderAsync(folderPath);
+        if (ok)
+        {
+            Status = $"已打开目录: {folderPath}";
+            RefreshModManageHint(successHint);
+        }
+        else
+        {
+            Status = failStatus;
+            RefreshModManageHint(failStatus);
+        }
+    }
+
     [RelayCommand]
     private void OpenBackupFolder()
     {
@@ -5779,6 +5816,12 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
         var backupRoot = GetBackupRootPath(modsPath);
         Directory.CreateDirectory(backupRoot);
+
+        if (OperatingSystem.IsAndroid())
+        {
+            _ = OpenFolderOnAndroidAsync(backupRoot, "已打开备份目录", "打开备份目录失败");
+            return;
+        }
 
         try
         {
@@ -7532,6 +7575,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     private async Task ReloadModsAsync()
     {
         var generation = Interlocked.Increment(ref _modsReloadGeneration);
+        IsScanningMods = true;
         Interlocked.Increment(ref _modCollectionBatchDepth);
         try
         {
@@ -7539,6 +7583,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         }
         finally
         {
+            if (generation == Volatile.Read(ref _modsReloadGeneration)) IsScanningMods = false;
             if (Interlocked.Decrement(ref _modCollectionBatchDepth) == 0)
             {
                 RefreshModCollectionSummary();
@@ -7589,15 +7634,16 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             return;
         }
 
-        Directory.CreateDirectory(modsPath);
-        Status = "正在扫描 Mods 目录…";
-        RefreshModManageHint("正在读取 Mod 清单与来源信息");
-
         ModScanResult scanResult;
         await _modsReloadGate.WaitAsync();
         try
         {
-            scanResult = await Task.Run(() => ScanModDirectories(modsPath));
+            if (generation != Volatile.Read(ref _modsReloadGeneration)) return;
+            scanResult = await Task.Run(() =>
+            {
+                Directory.CreateDirectory(modsPath);
+                return ScanModDirectories(modsPath);
+            });
         }
         catch (Exception exception)
         {
@@ -11603,6 +11649,9 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
         try
         {
+            // 已确认是最外层 Mod 的目录无需再遍历 assets 等资源树。
+            if (FindManifestPath(rootDirectory) is not null)
+                return [Path.GetFullPath(rootDirectory)];
             manifestDirectories = EnumerateManifestFilesSafe(rootDirectory)
                 .Where(path => string.Equals(
                     Path.GetFileName(path), "manifest.json", StringComparison.OrdinalIgnoreCase))
@@ -13527,6 +13576,12 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             return;
         }
 
+        if (OperatingSystem.IsAndroid())
+        {
+            _ = OpenFolderOnAndroidAsync(path, $"已打开目录: {path}", "打开目录失败");
+            return;
+        }
+
         try
         {
             var psi = new System.Diagnostics.ProcessStartInfo
@@ -14709,6 +14764,12 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
             {
                 Status = "导出目录不可用";
+                return;
+            }
+
+            if (OperatingSystem.IsAndroid())
+            {
+                _ = OpenFolderOnAndroidAsync(directory, "已打开导出目录", "打开导出目录失败");
                 return;
             }
 

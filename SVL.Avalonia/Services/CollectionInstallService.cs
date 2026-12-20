@@ -197,9 +197,10 @@ public sealed class CollectionInstallService
         }
         instanceName = instanceName.Trim();
 
-        if (OperatingSystem.IsAndroid() && (string.IsNullOrWhiteSpace(gameBasePath) ||
-            PlatformInstalledGames.Current?.SupportsPcGame(gameBasePath) != true || updateExisting))
-            return CollectionInstallResult.Failed("手机版 Collection 仅支持在已安装的 Steam PC Base 下创建新实例，暂不覆盖已有实例。");
+        if (OperatingSystem.IsAndroid() && !ModpackInstallService.CanInstallOnAndroid(gameBasePath, instanceName, updateExisting))
+            return CollectionInstallResult.Failed(updateExisting
+                ? "手机版仅支持对已有的受管 SMAPI 实例续传重试，不支持覆盖非受管目录或 Base。"
+                : "手机版 Collection 仅支持在已安装的 Steam PC Base 下创建新实例。");
 
         var gamePath = !string.IsNullOrWhiteSpace(gameBasePath)
             ? InstanceRuntimePathResolver.ResolveBasePath(gameBasePath)
@@ -390,9 +391,10 @@ public sealed class CollectionInstallService
         }
         instanceName = instanceName.Trim();
 
-        if (OperatingSystem.IsAndroid() && (string.IsNullOrWhiteSpace(gameBasePath) ||
-            PlatformInstalledGames.Current?.SupportsPcGame(gameBasePath) != true || updateExisting))
-            return CollectionInstallResult.Failed("手机版 Collection 仅支持在已安装的 Steam PC Base 下创建新实例，暂不覆盖已有实例。");
+        if (OperatingSystem.IsAndroid() && !ModpackInstallService.CanInstallOnAndroid(gameBasePath, instanceName, updateExisting))
+            return CollectionInstallResult.Failed(updateExisting
+                ? "手机版仅支持对已有的受管 SMAPI 实例续传重试，不支持覆盖非受管目录或 Base。"
+                : "手机版 Collection 仅支持在已安装的 Steam PC Base 下创建新实例。");
 
         var gamePath = !string.IsNullOrWhiteSpace(gameBasePath)
             ? InstanceRuntimePathResolver.ResolveBasePath(gameBasePath)
@@ -529,16 +531,19 @@ public sealed class CollectionInstallService
             // Collection 清单如果固定了 SMAPI 的平台/FileID，必须先精确命中该
             // 归档；不能直接按“同大版本的任意 SMAPI”复用，否则清单锁定的
             // 安装包可能被更高版本替代。未命中时再进入统一解析器。
-            var smapiZipPath = TryGetExactCachedSmapiArchive(smapiMod, out var cacheMessage)
-                ? cacheMessage.Path
-                : null;
-            if (!string.IsNullOrWhiteSpace(smapiZipPath))
+            string? smapiZipPath = null;
+            if (!OperatingSystem.IsAndroid() &&
+                TryGetExactCachedSmapiArchive(smapiMod, out var cacheMessage))
             {
-                onProgress?.Invoke(new CollectionInstallProgress
+                smapiZipPath = cacheMessage.Path;
+                if (!string.IsNullOrWhiteSpace(smapiZipPath))
                 {
-                    Percent = 13,
-                    StepText = cacheMessage.Message
-                });
+                    onProgress?.Invoke(new CollectionInstallProgress
+                    {
+                        Percent = 13,
+                        StepText = cacheMessage.Message
+                    });
+                }
             }
 
             smapiZipPath ??= await ResolveSmapiZipAsync(

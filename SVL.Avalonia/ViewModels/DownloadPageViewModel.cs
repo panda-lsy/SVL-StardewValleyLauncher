@@ -6938,21 +6938,21 @@ public partial class DownloadPageViewModel : ObservableObject
             ModpackInstallResult result;
             if (task.TaskKind == DownloadTaskKind.SvlModpack)
             {
-                result = await _modpackInstallService.InstallSvlModpackAsync(
+                result = await Task.Run(() => _modpackInstallService.InstallSvlModpackAsync(
                     zipPath, instanceName, task.TargetGamePath,
                     progress => ApplyModpackInstallProgress(task, progress),
                     cts.Token,
                     customIconPath: task.CustomIconPath,
-                    updateExisting: updateExisting);
+                    updateExisting: updateExisting), cts.Token);
             }
             else
             {
-                result = await _modpackInstallService.InstallCurseforgeModpackAsync(
+                result = await Task.Run(() => _modpackInstallService.InstallCurseforgeModpackAsync(
                     zipPath, instanceName, task.TargetGamePath,
                     progress => ApplyModpackInstallProgress(task, progress),
                     cts.Token,
                     customIconPath: task.CustomIconPath,
-                    updateExisting: updateExisting);
+                    updateExisting: updateExisting), cts.Token);
             }
 
             if (result.IsSuccess)
@@ -7051,7 +7051,7 @@ public partial class DownloadPageViewModel : ObservableObject
                 : task.TargetInstanceName;
             var updateExisting = HasPreviouslyInstalledPackageRuntime(task);
 
-            var result = await _collectionInstallService.InstallCollectionFromArchiveAsync(
+            var result = await Task.Run(() => _collectionInstallService.InstallCollectionFromArchiveAsync(
                 archivePath, instanceName,
                 progress => ApplyCollectionInstallProgress(task, progress),
                 cts.Token,
@@ -7059,7 +7059,7 @@ public partial class DownloadPageViewModel : ObservableObject
                 customIconPath: task.CustomIconPath,
                 updateExisting: updateExisting,
                 resumeInstalledModNames: resumeInstalledModNames,
-                skipOptionalModNames: skipOptionalModNames);
+                skipOptionalModNames: skipOptionalModNames), cts.Token);
 
             if (result.IsSuccess)
             {
@@ -7796,7 +7796,7 @@ public partial class DownloadPageViewModel : ObservableObject
                 var skipOptionalModNames = GetSkippedOptionalCollectionModNames(task);
                 task.CollectionModsToResume.Clear();
 
-                var collectionResult = await _collectionInstallService.InstallCollectionFromArchiveAsync(
+                var collectionResult = await Task.Run(() => _collectionInstallService.InstallCollectionFromArchiveAsync(
                     task.OutputFilePath,
                     collectionInstanceName,
                     progress => ApplyCollectionInstallProgress(task, progress),
@@ -7805,7 +7805,7 @@ public partial class DownloadPageViewModel : ObservableObject
                     customIconPath: task.CustomIconPath,
                     updateExisting: updateExisting,
                     resumeInstalledModNames: resumeInstalledModNames,
-                    skipOptionalModNames: skipOptionalModNames);
+                    skipOptionalModNames: skipOptionalModNames), collectionCts.Token);
 
                 if (collectionResult.IsSuccess)
                 {
@@ -7898,21 +7898,21 @@ public partial class DownloadPageViewModel : ObservableObject
                 ModpackInstallResult modpackResult;
                 if (task.TaskKind == DownloadTaskKind.SvlModpack)
                 {
-                    modpackResult = await _modpackInstallService.InstallSvlModpackAsync(
-                        task.OutputFilePath, modpackInstanceName, task.TargetGamePath,
-                        progress => ApplyModpackInstallProgress(task, progress),
-                    modpackCts.Token,
-                    customIconPath: task.CustomIconPath,
-                    updateExisting: updateExisting);
-                }
-                else
-                {
-                    modpackResult = await _modpackInstallService.InstallCurseforgeModpackAsync(
+                    modpackResult = await Task.Run(() => _modpackInstallService.InstallSvlModpackAsync(
                         task.OutputFilePath, modpackInstanceName, task.TargetGamePath,
                         progress => ApplyModpackInstallProgress(task, progress),
                         modpackCts.Token,
                         customIconPath: task.CustomIconPath,
-                        updateExisting: updateExisting);
+                        updateExisting: updateExisting), modpackCts.Token);
+                }
+                else
+                {
+                    modpackResult = await Task.Run(() => _modpackInstallService.InstallCurseforgeModpackAsync(
+                        task.OutputFilePath, modpackInstanceName, task.TargetGamePath,
+                        progress => ApplyModpackInstallProgress(task, progress),
+                        modpackCts.Token,
+                        customIconPath: task.CustomIconPath,
+                        updateExisting: updateExisting), modpackCts.Token);
                 }
 
                 if (modpackResult.IsSuccess)
@@ -8443,7 +8443,7 @@ public partial class DownloadPageViewModel : ObservableObject
             var skipOptionalModNames = GetSkippedOptionalCollectionModNames(task);
             task.CollectionModsToResume.Clear();
             task.ResetCollectionModProgress();
-            var collectionResult = await _collectionInstallService.InstallCollectionFromArchiveAsync(
+            var collectionResult = await Task.Run(() => _collectionInstallService.InstallCollectionFromArchiveAsync(
                 archivePath,
                 collectionInstanceName,
                 progress => ApplyCollectionInstallProgress(task, progress),
@@ -8452,7 +8452,7 @@ public partial class DownloadPageViewModel : ObservableObject
                 customIconPath: task.CustomIconPath,
                 updateExisting: updateExisting,
                 resumeInstalledModNames: resumeInstalledModNames,
-                skipOptionalModNames: skipOptionalModNames);
+                skipOptionalModNames: skipOptionalModNames), cts.Token);
 
             if (collectionResult.IsSuccess)
             {
@@ -8869,6 +8869,23 @@ public partial class DownloadPageViewModel : ObservableObject
 
     private void TryOpenPath(string path)
     {
+        if (OperatingSystem.IsAndroid())
+        {
+            if (Uri.TryCreate(path, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
+            {
+                try { DialogService.PlatformDialogBridge?.OpenBrowser(path); }
+                catch (Exception ex) { Status = $"打开链接失败: {ex.Message}"; }
+                return;
+            }
+
+            var targetFolder = Directory.Exists(path) ? path : Path.GetDirectoryName(path);
+            if (!string.IsNullOrWhiteSpace(targetFolder))
+            {
+                _ = DialogService.OpenFolderAsync(targetFolder);
+                return;
+            }
+        }
+
         try
         {
             Process.Start(new ProcessStartInfo
