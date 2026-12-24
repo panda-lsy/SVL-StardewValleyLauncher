@@ -53,7 +53,8 @@ public sealed class PcMgfxUpgraderTests
         bw.Write7BitEncodedInt(1);
         bw.Write(false); // isVertex = false (pixel shader)
         const string glsl = "#ifdef GL_ES\r\nprecision mediump float;\r\nprecision mediump int;\r\n#endif\r\nvoid main() { float g = dFdx(1.0) + dFdy(2.0); gl_FragColor = vec4(g); }\n";
-        var glslBytes = Encoding.ASCII.GetBytes(glsl);
+        const string signedDivide = "ps_r0.y = 1.0 / ps_r0.y;\nps_r0.y = ((ps_r0.w >= 0.0) ? ps_r0.y : ps_c13.y);";
+        var glslBytes = Encoding.ASCII.GetBytes(glsl + signedDivide);
         bw.Write(glslBytes.Length);
         bw.Write(glslBytes);
         bw.Write((byte)0); // samplers
@@ -116,6 +117,7 @@ public sealed class PcMgfxUpgraderTests
         Assert.AreEqual(1, br.ReadInt32());
         Assert.IsFalse(br.ReadBoolean());
         var outGlsl = Encoding.ASCII.GetString(br.ReadBytes(br.ReadInt32()));
+        StringAssert.Contains(outGlsl, signedDivide);
         StringAssert.Contains(outGlsl, "#extension GL_OES_standard_derivatives : enable");
         StringAssert.Contains(outGlsl, "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\nprecision highp sampler2D;");
         StringAssert.Contains(outGlsl, "#else\nprecision mediump float;\n#endif");
@@ -225,6 +227,18 @@ public sealed class PcMgfxUpgraderTests
             {
                 var ascii = Encoding.ASCII.GetString(upgradedBytes);
                 StringAssert.Contains(ascii, "#extension GL_OES_standard_derivatives : enable");
+            }
+            static int GuardCount(byte[] bytes) => System.Text.RegularExpressions.Regex.Matches(
+                Encoding.ASCII.GetString(bytes), @"1\.0 / max\(ps_r\d+\.[xyzw], 0\.00001\);").Count;
+            Assert.AreEqual(Path.GetFileName(file) == "ShadowEffect.mgfxo" ? 2 : 0,
+                GuardCount(upgradedBytes) - GuardCount(src), Path.GetFileName(file));
+            if (Path.GetFileName(file) == "ShadowEffect.mgfxo")
+            {
+                var ascii = Encoding.ASCII.GetString(upgradedBytes);
+                // BelowBuildingsShadowCompositePS 的两处条件倒数必须加固防 GLSL ES 除零
+                StringAssert.Contains(ascii, "ps_r1.y = 1.0 / max(ps_r0.w, 0.00001);");
+                StringAssert.Contains(ascii, "ps_r1.y = 1.0 / max(ps_r1.y, 0.00001);");
+                Assert.IsFalse(ascii.Contains("ps_r1.y = 1.0 / ps_r0.w;", StringComparison.Ordinal));
             }
         }
     }

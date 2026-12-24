@@ -112,4 +112,24 @@ public sealed class PcPinchZoomTests
             Assert.AreEqual(0, zoom.Poll(true));
         }
     }
+
+    [TestMethod]
+    public void PinchZoomSupportsLowerMinZoomOnScaledBackBuffer()
+    {
+        var zoom = new PcPinchZoom();
+        // 50% 分辨率下允许最小缩放到 0.40
+        zoom.Poll(true, currentZoom: 0.75f, minZoom: 0.40f);
+        zoom.Defer(100, 400, 1000);
+        Assert.IsTrue(zoom.Capture(200, 50));
+        zoom.Move(80);
+        Assert.AreEqual(0.40f, zoom.PreviewZoom, 0.001f);
+        zoom.End();
+        var steps = zoom.Poll(true, currentZoom: 0.75f, minZoom: 0.40f);
+        Assert.AreEqual(-7, steps);
+        Assert.AreEqual(0.40f, PcPinchZoom.Apply(0.75f, steps, 0.40f), 0.001f);
+        Assert.AreEqual(0.40f, PcPinchZoom.Apply(0.75f, -30, 0.40f), 0.001f);
+
+        // 默认参数仍维持原版 0.75 下限兼容
+        Assert.AreEqual(0.75f, PcPinchZoom.Apply(0.75f, -10), 0.001f);
+    }
 }

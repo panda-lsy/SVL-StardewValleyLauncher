@@ -7,6 +7,7 @@ namespace SVL.Android;
 internal static class AndroidPcSession
 {
     public static string ProfilePath(string root) => Path.Combine(root, "pc-touch.json");
+    public static string DisplayOptionsPath(string root) => Path.Combine(root, "pc-display.json");
 
     public static string[] InstalledGames(string root)
     {

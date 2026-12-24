@@ -32,9 +32,14 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
     private Game? _game;
     private SvlPcManagedEntryLoader? _entryLoader;
     private PcTouchOverlay? _controls;
+    private PcFpsTracker? _fpsTracker;
+    private PcFpsHudOverlay? _fpsHud;
     private PcInGameMenuOverlay? _inGameMenu;
     private PcSmapiLogOverlay? _logOverlay;
     private PcCharacterInput? _characterInput;
+    private PcDisplayOptions _displayOptions = new();
+    private string _displayOptionsPath = "";
+    private SurfaceView? _gameSurfaceView;
     private bool _resumed;
     private Action? _pendingStart;
     private PcLaunchOverlay? _launchOverlay;
@@ -77,6 +82,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         MainActivity.EnableImmersiveLandscape(Window);
         overlay.Report("正在检查游戏版本");
         var storageRoot = AndroidSvlStorage.RootPath;
+        _displayOptionsPath = AndroidPcSession.DisplayOptionsPath(storageRoot);
         root.Post(async () =>
         {
             SvlPcManagedEntryLoader? loader = null;
@@ -85,8 +91,11 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                 SvlPcGameContentSource? content = null;
                 PcTouchProfiles? profiles = null;
                 var profilePath = AndroidPcSession.ProfilePath(storageRoot);
+                var displayPath = _displayOptionsPath;
+                PcDisplayOptions loadedDisplay = new();
                 await Task.Run(() =>
                 {
+                    loadedDisplay = PcDisplayOptions.Load(displayPath);
                     if (!AndroidSvlStorage.HasAllFilesAccess())
                         throw new UnauthorizedAccessException("请先授予 SVL「所有文件访问权限」，才能从 /storage/emulated/0/SVL 启动游戏。");
                     if (!execute && string.IsNullOrEmpty(directory)) return;
@@ -114,6 +123,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                     overlay.Report("正在读取触控配置");
                     profiles = PcTouchProfiles.Load(profilePath);
                 });
+                _displayOptions = loadedDisplay;
                 if (IsFinishing || IsDestroyed) { loader?.Dispose(); return; }
                 _entryLoader = loader;
                 void Start()
@@ -143,9 +153,117 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         base.OnResume();
         _resumed = true;
         _launchOverlay?.SetForeground(true);
+        if (_game is not null)
+        {
+            SvlPcFramePacingCompat.MarkVSyncDirty();
+            ApplyDisplayFrameRatePreference(_displayOptions.MaxFps);
+        }
         var start = _pendingStart;
         _pendingStart = null;
         start?.Invoke();
+    }
+
+    private (int Width, int Height) GetPhysicalLandscapeSize()
+    {
+        if (OperatingSystem.IsAndroidVersionAtLeast(30) && WindowManager?.CurrentWindowMetrics?.Bounds is { } bounds)
+        {
+            return (Math.Max(bounds.Width(), bounds.Height()), Math.Min(bounds.Width(), bounds.Height()));
+        }
+        var dm = Resources?.DisplayMetrics;
+        if (dm is { WidthPixels: > 0, HeightPixels: > 0 })
+            return (Math.Max(dm.WidthPixels, dm.HeightPixels), Math.Min(dm.WidthPixels, dm.HeightPixels));
+        return (1280, 720);
+    }
+
+    private (int Width, int Height) PreviewRenderScale(int scalePercent)
+    {
+        var (physW, physH) = GetPhysicalLandscapeSize();
+        return PcDisplayOptions.ComputeScaledSize(physW, physH, scalePercent);
+    }
+
+    private void ApplyFramePacingLive(int maxFps, bool vsyncEnabled)
+    {
+        var normalized = PcDisplayOptions.NormalizeMaxFps(maxFps);
+        _displayOptions = _displayOptions with { MaxFps = normalized, VSyncEnabled = vsyncEnabled };
+        SvlPcFramePacingCompat.Configure(normalized, vsyncEnabled);
+        ApplyDisplayFrameRatePreference(normalized);
+        var msg = $"帧率与同步已更新：上限={PcDisplayOptions.DescribeMaxFps(normalized)}，垂直同步={(vsyncEnabled ? "开启" : "关闭")}";
+        global::Android.Util.Log.Info("SVL.PcHost", msg);
+        PcSmapiLogBuffer.Session?.Write("SVL", msg);
+    }
+
+    private void ApplyDisplayFrameRatePreference(int maxFps)
+    {
+        RunOnUiThread(() =>
+        {
+            if (IsFinishing || IsDestroyed) return;
+            try
+            {
+                var normalized = PcDisplayOptions.NormalizeMaxFps(maxFps);
+                var selectedRefreshRate = 60f;
+                Display? display = null;
+                if (OperatingSystem.IsAndroidVersionAtLeast(30))
+                {
+                    display = Display;
+                }
+                else
+                {
+#pragma warning disable CA1422
+                    display = WindowManager?.DefaultDisplay;
+#pragma warning restore CA1422
+                }
+
+                if (display is not null && Window?.Attributes is { } attrs)
+                {
+                    var currentMode = display.GetMode();
+                    var modes = display.GetSupportedModes();
+                    Display.Mode? bestMode = null;
+                    if (currentMode is not null && modes is { Length: > 0 })
+                    {
+                        var sameRes = modes
+                            .Where(m => m.PhysicalWidth == currentMode.PhysicalWidth &&
+                                        m.PhysicalHeight == currentMode.PhysicalHeight)
+                            .OrderBy(m => m.RefreshRate)
+                            .ToArray();
+                        if (sameRes.Length > 0)
+                        {
+                            bestMode = normalized switch
+                            {
+                                0 => sameRes[^1],
+                                > 60 => sameRes.FirstOrDefault(m => m.RefreshRate >= normalized - 1f) ?? sameRes[^1],
+                                _ => sameRes.OrderBy(m => MathF.Abs(m.RefreshRate - 60f)).First()
+                            };
+                        }
+                    }
+
+                    if (bestMode is not null)
+                    {
+                        selectedRefreshRate = bestMode.RefreshRate;
+                        if (attrs.PreferredDisplayModeId != bestMode.ModeId)
+                        {
+                            attrs.PreferredDisplayModeId = bestMode.ModeId;
+                            Window.Attributes = attrs;
+                        }
+                    }
+                    else if (currentMode is not null)
+                    {
+                        selectedRefreshRate = currentMode.RefreshRate;
+                    }
+                }
+
+                if (OperatingSystem.IsAndroidVersionAtLeast(30) &&
+                    _gameSurfaceView?.Holder?.Surface is { IsValid: true } surf)
+                {
+                    // FRAME_RATE_COMPATIBILITY_DEFAULT = 0：允许 SurfaceFlinger 按精确值或整数倍刷新率匹配（支持高刷与 LTPO）。
+                    var desiredHz = normalized > 0 ? (float)normalized : MathF.Max(60f, selectedRefreshRate);
+                    surf.SetFrameRate(desiredHz, 0);
+                }
+            }
+            catch (Exception ex)
+            {
+                global::Android.Util.Log.Warn("SVL.PcHost", $"应用高刷/帧率提示失败：{ex.GetType().Name}: {ex.Message}");
+            }
+        });
     }
 
     private void StartGame(global::Android.Widget.FrameLayout root, PcLaunchOverlay overlay,
@@ -155,11 +273,45 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         try
         {
             overlay.Report("正在初始化游戏与音频");
+            var (physW, physH) = GetPhysicalLandscapeSize();
+            var effectivePercent = _displayOptions.ResolveRenderScalePercent(physW, physH);
+            var (scaledW, scaledH) = SvlPcGraphicsApiCompat.ConfigureRenderScale(physW, physH, effectivePercent);
+            SvlPcFramePacingCompat.Configure(_displayOptions.MaxFps, _displayOptions.VSyncEnabled);
+            SvlPcShaderPacing.Configure(_displayOptions.AdaptiveShader);
+#if SVL_A7_PCSMAPI_HARMONY || SVL_PCSMAPI_HARMONY
+            SvlAndroidMonoModSystem.EnsureInstalled(msg => global::Android.Util.Log.Info("SVL.PcHost", msg));
+            SvlPcGraphicsApiCompat.EnsureDisplayModePatchInstalled(msg => global::Android.Util.Log.Info("SVL.PcHost", msg));
+            SvlPcGraphicsApiCompat.EnsureUiScalePatchInstalled(msg =>
+            {
+                PcSmapiLogBuffer.Append("SVL.Display", msg, 1);
+                global::Android.Util.Log.Info("SVL.PcHost", msg);
+            });
+            SvlPcAndroidGlCompat.EnsureInstalled(msg =>
+            {
+                PcSmapiLogBuffer.Append("SVL.GL", msg, 1);
+                global::Android.Util.Log.Info("SVL.PcHost", msg);
+            });
+            SvlPcFramePacingCompat.EnsureInstalled(msg =>
+            {
+                PcSmapiLogBuffer.Append("SVL.Pacing", msg, 1);
+                global::Android.Util.Log.Info("SVL.PcHost", msg);
+            });
+#endif
             _game = _entryLoader?.CreateGameRunner() ?? new SvlMonoGameProbeGame(content,
                 probeAudio: Intent?.GetBooleanExtra(ExtraProbeXactAudio, false) == true);
             var surface = _game.Services.GetService(typeof(View)) as View
                 ?? throw new InvalidOperationException("MonoGame Android 未提供图形表面。");
+            _gameSurfaceView = surface as SurfaceView;
             root.AddView(surface, 0, new ViewGroup.LayoutParams(-1, -1));
+            if (_gameSurfaceView?.Holder is { } holder && SvlPcGraphicsApiCompat.TryGetScaledBackBuffer(out var sw, out var sh))
+            {
+                holder.SetFixedSize(sw, sh);
+                var msg = $"已启用硬件渲染分辨率缩放：{sw}×{sh} ({effectivePercent}%)";
+                global::Android.Util.Log.Info("SVL.PcHost", msg);
+                PcSmapiLogBuffer.Session?.Write("SVL", msg);
+            }
+            ApplyDisplayFrameRatePreference(_displayOptions.MaxFps);
+            _fpsTracker = new PcFpsTracker();
             if (_entryLoader != null)
             {
                 var profiles = preparedProfiles ?? throw new InvalidOperationException("触控配置尚未准备。");
@@ -167,17 +319,22 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                 _characterInput = PcCharacterInput.Attach(_game, this, _controls);
                 PcToolbarTouchController.Attach(_game, _controls.Zoom);
                 root.AddView(_controls, 1, new ViewGroup.LayoutParams(-1, -1));
+                _fpsHud = new PcFpsHudOverlay(this, _game, _fpsTracker, _displayOptions, _controls);
+                root.AddView(_fpsHud, 2, new ViewGroup.LayoutParams(-1, -1));
                 if (_logOverlay is not null)
                 {
-                    _inGameMenu = new PcInGameMenuOverlay(this, _controls, _logOverlay, _smapiSession);
-                    root.AddView(_inGameMenu, 2, new ViewGroup.LayoutParams(-1, -1));
+                    _inGameMenu = new PcInGameMenuOverlay(
+                        this, _game, _controls, _logOverlay, _fpsTracker, _fpsHud,
+                        _displayOptions, _displayOptionsPath, PreviewRenderScale, ApplyFramePacingLive, _smapiSession);
+                    root.AddView(_inGameMenu, 3, new ViewGroup.LayoutParams(-1, -1));
                     _logOverlay.BringToFront();
                 }
                 overlay.Report($"已加载 {profiles.Current.Keys.Length} 个虚拟按键");
             }
             surface.RequestFocus();
             overlay.Report("正在等待游戏首帧");
-            var frame = new FirstFrame(_game, overlay, _entryLoader?.Metrics,
+            var frame = new FirstFrame(_game, overlay, _entryLoader?.Metrics, _fpsTracker,
+                () => ApplyDisplayFrameRatePreference(_displayOptions.MaxFps),
                 Intent?.GetBooleanExtra(ExtraDebug, false) == true);
             _game.Components.Add(frame);
             _game.Run();
@@ -221,7 +378,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         overlay.Fail(ex);
     }
 
-    private sealed class FirstFrame(Game game, PcLaunchOverlay overlay, PcSessionMetrics? metrics, bool monitor)
+    private sealed class FirstFrame(Game game, PcLaunchOverlay overlay, PcSessionMetrics? metrics, PcFpsTracker fpsTracker, Action? onFirstFrame, bool monitor)
         : DrawableGameComponent(game)
     {
         public bool HasDrawn { get; private set; }
@@ -249,11 +406,14 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         }
         public override void Draw(GameTime gameTime)
         {
+            SvlPcFramePacingCompat.ApplyVSyncOnRenderThreadIfNeeded(Game);
             var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            fpsTracker.RecordFrame(now, System.Diagnostics.Stopwatch.Frequency);
             if (!HasDrawn)
             {
                 HasDrawn = true;
                 _first = now;
+                onFirstFrame?.Invoke();
                 overlay.Report("游戏首帧已绘制");
                 overlay.Complete();
                 Sample();
@@ -275,8 +435,8 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
             _last = now;
             if (elapsed < 13 && _intervals.Count < 1440) return;
             _pacingDone = true;
-            // Keep the isolated SMAPI preview's on-demand summary fresh without logging it.
-            Visible = metrics is not null && (monitor || metrics.HasPreviewSummary);
+            // 保持 Draw 回调常驻，确保悬浮菜单和 Sodium 风格帧率浮窗全程获得实时帧率。
+            Visible = true;
             Sample();
             var result = "game Draw callback pacing (not GPU presented FPS) " +
                 FrameIntervalSummary.FromMilliseconds(_intervals, 1000d / 60).Format();
@@ -322,7 +482,11 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         _pendingStart = null;
         _logOverlay?.DisposeOverlay();
         _logOverlay = null;
+        _fpsHud?.DisposeOverlay();
+        _fpsHud = null;
+        _inGameMenu?.DisposeOverlay();
         _inGameMenu = null;
+        _gameSurfaceView = null;
         _launchOverlay?.StopMonitoring();
         _launchOverlay = null;
         _characterInput?.CloseEditor();

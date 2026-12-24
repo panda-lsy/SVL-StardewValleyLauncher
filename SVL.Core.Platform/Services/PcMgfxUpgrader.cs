@@ -51,6 +51,16 @@ public static partial class PcMgfxUpgrader
     [GeneratedRegex(@"(?m)^[ \t]*#extension[ \t]+GL_OES_standard_derivatives[ \t]*:[^\r\n]*\r?\n?", RegexOptions.CultureInvariant)]
     private static partial Regex DerivativesExtensionDirectiveRegex();
 
+    // Only the lower.a and (1 - upper.a) terms in BelowBuildingsShadowCompositePS
+    // are non-negative. Other shaders use the same reciprocal/select for signed values.
+    [GeneratedRegex(
+        @"(ps_r0 = texture2D\(ps_s0, ps_v1\.xy\);\s+ps_r1\.x = ps_r0\.w \+ ps_c0\.w;\s+ps_r1\.y = 1\.0 / )ps_r0\.w" +
+        @"(;\s+ps_r1\.x = \(\(ps_r1\.x >= 0\.0\) \? ps_r1\.y : ps_c0\.z\);\s+ps_r2 = texture2D\(ps_s1, ps_v1\.xy\);\s+" +
+        @"ps_r1\.yz = -ps_r2\.ww \+ ps_c0\.xy;\s+ps_r0\.w = ps_r0\.w \+ -ps_r2\.w;\s+ps_r1\.y = 1\.0 / )ps_r1\.y" +
+        @"(;\s+ps_r1\.y = \(\(ps_r1\.z >= 0\.0\) \? ps_r1\.y : ps_c0\.z\);)",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex LowerShadowCompositeRegex();
+
     /// <summary>
     /// 若输入为 MGFX v9 / OpenGL，则升级为 MGFX v10 并返回新数组；
     /// 否则原样返回源数组并将 <paramref name="upgraded"/> 设为 false。
@@ -115,8 +125,13 @@ public static partial class PcMgfxUpgrader
                 var patched = glsl.Contains("#ifdef GL_ES", StringComparison.Ordinal)
                     ? DefaultFloatPrecisionRegex().Replace(glsl, MobileFloatPrecision)
                     : glsl;
-                if (!isVertex && NeedsDerivativesExtension(patched))
-                    patched = InjectDerivativesExtension(patched);
+                if (!isVertex)
+                {
+                    patched = LowerShadowCompositeRegex().Replace(patched,
+                        "$1max(ps_r0.w, 0.00001)$2max(ps_r1.y, 0.00001)$3");
+                    if (NeedsDerivativesExtension(patched))
+                        patched = InjectDerivativesExtension(patched);
+                }
                 if (patched != glsl) bytecode = Encoding.ASCII.GetBytes(patched);
             }
 

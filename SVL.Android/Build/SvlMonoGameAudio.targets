@@ -414,6 +414,75 @@
             cil.Emit(OpCodes.Newobj, argExCtor);
             cil.Emit(OpCodes.Throw);
 
+            // MonoGame Android 3.8.5.1 Texture2D.PlatformGetData creates a temporary FBO,
+            // binds it, reads pixels, and deletes it without restoring the previous FBO.
+            // OpenGL ES 3.0 §4.4.1 resets the binding to FBO 0 on delete while MonoGame's
+            // managed _currentRenderTargetBindings still assumes the old RT is bound.
+            var getDataClosure = tex.NestedTypes.SingleOrDefault(nt => nt.Name.StartsWith("<>c__DisplayClass51_0"));
+            var getDataBody = getDataClosure?.Methods.SingleOrDefault(m => m.Name == "<PlatformGetData>b__0");
+            if (getDataBody == null || !getDataBody.HasBody || getDataBody.Body.ExceptionHandlers.Count != 0)
+                throw new InvalidDataException("Unexpected MonoGame Texture2D.PlatformGetData layout.");
+            var glType = module.GetType("MonoGame.OpenGL.GL");
+            var glGetInt = glType.Methods.SingleOrDefault(m =>
+                m.Name == "GetInteger" && m.Parameters.Count == 2 &&
+                m.Parameters[0].ParameterType.MetadataType == MetadataType.Int32 &&
+                m.Parameters[1].ParameterType.IsByReference);
+            var genFbField = glType.Fields.SingleOrDefault(f => f.Name == "GenFramebuffers");
+            var delFbField = glType.Fields.SingleOrDefault(f => f.Name == "DeleteFramebuffers");
+            var bindFbField = glType.Fields.SingleOrDefault(f => f.Name == "BindFramebuffer");
+            if (glGetInt == null || genFbField == null || delFbField == null || bindFbField == null)
+                throw new InvalidDataException("Missing expected MonoGame.OpenGL.GL framebuffer APIs.");
+            var bindFbInvoke = bindFbField.FieldType.Resolve().Methods.Single(m => m.Name == "Invoke");
+            var genFbLoad = getDataBody.Body.Instructions.FirstOrDefault(i =>
+                i.OpCode == OpCodes.Ldsfld && i.Operand is FieldReference f && f.FullName == genFbField.FullName);
+            var delFbLoad = getDataBody.Body.Instructions.LastOrDefault(i =>
+                i.OpCode == OpCodes.Ldsfld && i.Operand is FieldReference f && f.FullName == delFbField.FullName);
+            if (genFbLoad == null || delFbLoad == null)
+                throw new InvalidDataException("Unexpected Texture2D.PlatformGetData framebuffer instructions.");
+            var delFbCall = delFbLoad.Next;
+            while (delFbCall != null && delFbCall.OpCode != OpCodes.Callvirt)
+                delFbCall = delFbCall.Next;
+            var retInstr = getDataBody.Body.Instructions.LastOrDefault();
+            if (delFbCall == null || retInstr == null || retInstr.OpCode != OpCodes.Ret)
+                throw new InvalidDataException("Unexpected Texture2D.PlatformGetData epilogue.");
+
+            getDataBody.Body.InitLocals = true;
+            var prevDrawFbo = new VariableDefinition(module.TypeSystem.Int32);
+            var prevReadFbo = new VariableDefinition(module.TypeSystem.Int32);
+            getDataBody.Body.Variables.Add(prevDrawFbo);
+            getDataBody.Body.Variables.Add(prevReadFbo);
+            var gdIl = getDataBody.Body.GetILProcessor();
+
+            // Save GL_DRAW_FRAMEBUFFER_BINDING (0x8CA6) and GL_READ_FRAMEBUFFER_BINDING (0x8CAA)
+            gdIl.InsertBefore(genFbLoad, gdIl.Create(OpCodes.Ldc_I4, 0x8CA6));
+            gdIl.InsertBefore(genFbLoad, gdIl.Create(OpCodes.Ldloca, prevDrawFbo));
+            gdIl.InsertBefore(genFbLoad, gdIl.Create(OpCodes.Call, glGetInt));
+            gdIl.InsertBefore(genFbLoad, gdIl.Create(OpCodes.Ldc_I4, 0x8CAA));
+            gdIl.InsertBefore(genFbLoad, gdIl.Create(OpCodes.Ldloca, prevReadFbo));
+            gdIl.InsertBefore(genFbLoad, gdIl.Create(OpCodes.Call, glGetInt));
+
+            // Restore GL_FRAMEBUFFER (0x8D40) -> prevDrawFbo, and GL_READ_FRAMEBUFFER (0x8CA8) if different
+            var restoreReadIfNeeded = new[]
+            {
+                gdIl.Create(OpCodes.Ldsfld, bindFbField),
+                gdIl.Create(OpCodes.Ldc_I4, 0x8D40),
+                gdIl.Create(OpCodes.Ldloc, prevDrawFbo),
+                gdIl.Create(OpCodes.Callvirt, bindFbInvoke),
+                gdIl.Create(OpCodes.Ldloc, prevReadFbo),
+                gdIl.Create(OpCodes.Ldloc, prevDrawFbo),
+                gdIl.Create(OpCodes.Beq, retInstr),
+                gdIl.Create(OpCodes.Ldsfld, bindFbField),
+                gdIl.Create(OpCodes.Ldc_I4, 0x8CA8),
+                gdIl.Create(OpCodes.Ldloc, prevReadFbo),
+                gdIl.Create(OpCodes.Callvirt, bindFbInvoke)
+            };
+            var restoreCursor = delFbCall;
+            foreach (var instr in restoreReadIfNeeded)
+            {
+                gdIl.InsertAfter(restoreCursor, instr);
+                restoreCursor = instr;
+            }
+
             Directory.CreateDirectory(Path.GetDirectoryName(Destination));
             module.Write(Destination, new WriterParameters { DeterministicMvid = true });
         }

@@ -2,6 +2,7 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using HarmonyLib;
 using Microsoft.Xna.Framework.Graphics;
 using SVL.Core.Platform.Services;
@@ -22,8 +23,14 @@ internal static class SvlPcAndroidShaderBridge
     private const int GlCompileStatus = 35713;
     private const int GlLinkStatus = 35714;
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void GlDrawBuffersFn(int count, IntPtr buffers);
+
     private static bool _installed;
     private static readonly Dictionary<int, Array> DrawBufferArrays = new();
+    private static readonly IntPtr[] NativeDrawBufferPtrs = new IntPtr[9];
+    private static GlDrawBuffersFn? _nativeGlDrawBuffers;
+    private static IntPtr _libGles;
 
     private static FieldInfo? _shaderGlslField;
     private static MethodInfo? _shaderGetVertexAttrs;
@@ -54,6 +61,9 @@ internal static class SvlPcAndroidShaderBridge
     private static MethodInfo? _glGetProgramInfoLog;
     private static ConstructorInfo? _shaderProgramCtor;
     private static Action<string>? _log;
+#if SVL_PC_PREVIEW
+    private static int _mrtLogged;
+#endif
 
     public static void EnsureInstalled(Action<string> log)
     {
@@ -81,6 +91,21 @@ internal static class SvlPcAndroidShaderBridge
             var glType = mg.GetType("MonoGame.OpenGL.GL", throwOnError: true)!;
             _drawBuffersEnumType = mg.GetType("MonoGame.OpenGL.DrawBuffersEnum", throwOnError: true)!;
             _glDrawBuffersField = glType.GetField("DrawBuffers", any);
+
+            // 直接解析 libGLESv3.so!glDrawBuffers 与预分配非托管附件数组，消除每次 MRT 切换的反射/装箱/DynamicInvoke。
+            if (NativeLibrary.TryLoad("libGLESv3.so", out _libGles) &&
+                NativeLibrary.TryGetExport(_libGles, "glDrawBuffers", out var drawBuffersPtr) &&
+                drawBuffersPtr != IntPtr.Zero)
+            {
+                _nativeGlDrawBuffers = Marshal.GetDelegateForFunctionPointer<GlDrawBuffersFn>(drawBuffersPtr);
+                for (var c = 2; c < NativeDrawBufferPtrs.Length; c++)
+                {
+                    var mem = Marshal.AllocHGlobal(c * sizeof(int));
+                    for (var i = 0; i < c; i++)
+                        Marshal.WriteInt32(mem, i * sizeof(int), GlColorAttachment0 + i);
+                    NativeDrawBufferPtrs[c] = mem;
+                }
+            }
             _glCreateShaderField = glType.GetField("CreateShader", any);
             _glShaderSourceField = glType.GetField("ShaderSource", any) ?? glType.GetField("ShaderSourceInternal", any);
             _glCompileShaderField = glType.GetField("CompileShader", any);
@@ -130,7 +155,7 @@ internal static class SvlPcAndroidShaderBridge
                 log("ShaderBridge warning: GraphicsDevice.PlatformApplyRenderTargets not found.");
 
             _installed = true;
-            log("SvlPcAndroidShaderBridge installed (MGFX v9->v10, ESSL 3.00 MRT, glDrawBuffers).");
+            log($"SvlPcAndroidShaderBridge installed (MGFX v9->v10, ESSL 3.00 MRT, glDrawBuffers native={_nativeGlDrawBuffers is not null}).");
         }
         catch (Exception ex)
         {
@@ -284,18 +309,32 @@ internal static class SvlPcAndroidShaderBridge
         return (int)args[2];
     }
 
-    private static void PostfixApplyRenderTargets(GraphicsDevice __instance)
+    private static void PostfixApplyRenderTargets(GraphicsDevice __instance, int ____currentRenderTargetCount)
     {
+        if (____currentRenderTargetCount <= 1) return;
+
+        if (____currentRenderTargetCount < NativeDrawBufferPtrs.Length && _nativeGlDrawBuffers is not null)
+        {
+            _nativeGlDrawBuffers(____currentRenderTargetCount, NativeDrawBufferPtrs[____currentRenderTargetCount]);
+#if SVL_PC_PREVIEW
+            if (Interlocked.Exchange(ref _mrtLogged, 1) == 0)
+            {
+                SvlPcAndroidGlCompat.LogGlDriverCapabilitiesOnce();
+                SvlPcAndroidGlCompat.LogMonoGameCapabilitiesOnce(__instance);
+            }
+#endif
+            return;
+        }
+
         try
         {
-            if (_gdRtCountField is null || _glDrawBuffersField is null || _drawBuffersEnumType is null)
+            if (_glDrawBuffersField is null || _drawBuffersEnumType is null)
                 return;
-            var count = (int)_gdRtCountField.GetValue(__instance)!;
-            if (count <= 1) return;
 
             var del = _glDrawBuffersField.GetValue(null) as Delegate;
             if (del is null) return;
 
+            var count = ____currentRenderTargetCount;
             if (!DrawBufferArrays.TryGetValue(count, out var buffers))
             {
                 buffers = Array.CreateInstance(_drawBuffersEnumType, count);
@@ -305,6 +344,13 @@ internal static class SvlPcAndroidShaderBridge
             }
 
             del.DynamicInvoke(count, buffers);
+#if SVL_PC_PREVIEW
+            if (Interlocked.Exchange(ref _mrtLogged, 1) == 0)
+            {
+                SvlPcAndroidGlCompat.LogGlDriverCapabilitiesOnce();
+                SvlPcAndroidGlCompat.LogMonoGameCapabilitiesOnce(__instance);
+            }
+#endif
         }
         catch (Exception ex)
         {

@@ -74,9 +74,21 @@ internal sealed class SvlPcManagedEntryLoader : IDisposable
         PrepareRunnerType();
         if (_smapi is null)
         {
-            // Resolve only metadata on the worker. Game static initializers may touch the UI.
             _baseConstructor = _runnerType!.GetConstructor(Type.EmptyTypes)
                 ?? throw new MissingMethodException(_gameTypeName, ".ctor");
+            // 1.6.15: GameRunner -> LocalMultiplayer.Initialize forces SaveGame's
+            // five XML serializers to be generated synchronously. Only warm that
+            // type, not GameRunner, graphics, or any actual save data.
+            if (_runnerType.Assembly.GetType("StardewValley.SaveGame") is { } saveType &&
+                saveType.GetField("serializer", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
+                    ?.FieldType == typeof(System.Xml.Serialization.XmlSerializer))
+            {
+                if (shouldCancel?.Invoke() == true) return;
+                report("正在预热原版数据序列化器");
+                var started = System.Diagnostics.Stopwatch.GetTimestamp();
+                System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(saveType.TypeHandle);
+                report($"原版数据序列化器已就绪（{System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds:F1} 秒）");
+            }
         }
         else _smapi.PrepareEntry(Metrics);
         if (shouldCancel?.Invoke() == true) return;

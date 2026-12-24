@@ -3,6 +3,7 @@ using global::Android.Graphics;
 using global::Android.Graphics.Drawables;
 using global::Android.Views;
 using global::Android.Widget;
+using SVL.Core.Platform.Services;
 
 namespace SVL.Android;
 
@@ -12,29 +13,67 @@ namespace SVL.Android;
 internal sealed class PcInGameMenuOverlay : FrameLayout
 {
     private readonly Activity _activity;
+    private readonly Microsoft.Xna.Framework.Game _game;
     private readonly PcTouchOverlay _controls;
     private readonly PcSmapiLogOverlay _logOverlay;
+    private readonly PcFpsTracker _fpsTracker;
+    private readonly PcFpsHudOverlay _fpsHud;
+    private readonly string _displayOptionsPath;
+    private readonly Func<int, (int Width, int Height)> _previewRenderScale;
+    private readonly Action<int, bool> _applyFramePacing;
     private readonly bool _smapi;
 
     private readonly View _scrim;
     private readonly LinearLayout _drawer;
     private readonly TextView _subtitle;
+    private readonly TextView _perfFpsText;
+    private readonly TextView _perfDetailText;
+    private readonly TextView _toggleFpsBtn;
+    private readonly TextView _fpsPosBtn;
+    private readonly TextView _fpsDetailBtn;
+    private readonly TextView _renderScaleBtn;
+    private readonly TextView _maxFpsBtn;
+    private readonly TextView _vsyncBtn;
+    private readonly TextView _shaderBudgetBtn;
     private readonly TextView _toggleKeysBtn;
     private readonly TextView _toggleLogBtn;
+    private readonly PcUiTick _perfTick;
 
     private readonly LinearLayout _editBar;
     private readonly TextView _editStatus;
+    private PcDisplayOptions _displayOptions;
     private bool _drawerOpen;
+    private bool _perfTickScheduled;
+    private bool _disposed;
 
     private int Dp(int value) => (int)(value * Resources!.DisplayMetrics!.Density);
 
-    public PcInGameMenuOverlay(Activity activity, PcTouchOverlay controls, PcSmapiLogOverlay logOverlay, bool smapi)
+    public PcInGameMenuOverlay(
+        Activity activity,
+        Microsoft.Xna.Framework.Game game,
+        PcTouchOverlay controls,
+        PcSmapiLogOverlay logOverlay,
+        PcFpsTracker fpsTracker,
+        PcFpsHudOverlay fpsHud,
+        PcDisplayOptions displayOptions,
+        string displayOptionsPath,
+        Func<int, (int Width, int Height)> previewRenderScale,
+        Action<int, bool> applyFramePacing,
+        bool smapi)
         : base(activity)
     {
         _activity = activity;
+        _game = game;
         _controls = controls;
         _logOverlay = logOverlay;
+        _fpsTracker = fpsTracker;
+        _fpsHud = fpsHud;
+        _displayOptions = displayOptions;
+        _displayOptionsPath = displayOptionsPath;
+        _previewRenderScale = previewRenderScale;
+        _applyFramePacing = applyFramePacing;
         _smapi = smapi;
+        _perfTick = new PcUiTick(RefreshPerfAndReschedule);
         Elevation = Dp(18);
         Visibility = ViewStates.Gone;
 
@@ -74,8 +113,115 @@ internal sealed class PcInGameMenuOverlay : FrameLayout
         header.AddView(titleStack, new LinearLayout.LayoutParams(0, -2, 1f));
         _drawer.AddView(header, new LinearLayout.LayoutParams(-1, -2));
 
+        // 实时性能卡片（Sodium Extra 风格）
+        var perfCard = new LinearLayout(activity) { Orientation = Orientation.Vertical };
+        var perfBg = new GradientDrawable();
+        perfBg.SetColor(Color.Argb(180, 10, 18, 24));
+        perfBg.SetCornerRadius(Dp(10));
+        perfBg.SetStroke(Dp(1), Color.Argb(90, 27, 157, 139));
+        perfCard.Background = perfBg;
+        perfCard.SetPadding(Dp(12), Dp(8), Dp(12), Dp(8));
+
+        _perfFpsText = new TextView(activity)
+        {
+            Text = "-- FPS",
+            TextSize = 11.5f,
+            Typeface = Typeface.Create(Typeface.Monospace, TypefaceStyle.Bold)
+        };
+        _perfFpsText.SetTextColor(Color.Rgb(74, 222, 128));
+        perfCard.AddView(_perfFpsText, new LinearLayout.LayoutParams(-1, -2));
+
+        _perfDetailText = new TextView(activity)
+        {
+            TextSize = 10f,
+            Typeface = Typeface.Monospace
+        };
+        _perfDetailText.SetTextColor(Color.Argb(205, 198, 214, 224));
+        _perfDetailText.SetPadding(0, Dp(2), 0, 0);
+        perfCard.AddView(_perfDetailText, new LinearLayout.LayoutParams(-1, -2));
+        _drawer.AddView(perfCard, new LinearLayout.LayoutParams(-1, -2) { BottomMargin = Dp(10) });
+
         var scroll = new ScrollView(activity);
         var items = new LinearLayout(activity) { Orientation = Orientation.Vertical };
+
+        _toggleFpsBtn = MakeMenuButton("帧率浮窗：已关闭", Color.Argb(58, 255, 255, 255), () =>
+        {
+            SaveDisplayOptions(_displayOptions with { ShowFpsHud = !_displayOptions.ShowFpsHud });
+            RefreshDrawerLabels();
+        });
+        items.AddView(_toggleFpsBtn, ItemLp());
+
+        var fpsRow = new LinearLayout(activity) { Orientation = Orientation.Horizontal };
+        _fpsPosBtn = MakeMenuButton("浮窗位置：左上", Color.Argb(46, 255, 255, 255), () =>
+        {
+            SaveDisplayOptions(_displayOptions with { FpsHudPosition = PcDisplayOptions.NextPosition(_displayOptions.FpsHudPosition) });
+            RefreshDrawerLabels();
+        });
+        _fpsPosBtn.TextSize = 12f;
+        _fpsPosBtn.SetPadding(Dp(6), Dp(9), Dp(6), Dp(9));
+        fpsRow.AddView(_fpsPosBtn, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        _fpsDetailBtn = MakeMenuButton("详情显示：开", Color.Argb(46, 255, 255, 255), () =>
+        {
+            SaveDisplayOptions(_displayOptions with { DetailedFpsHud = !_displayOptions.DetailedFpsHud });
+            RefreshDrawerLabels();
+        });
+        _fpsDetailBtn.TextSize = 12f;
+        _fpsDetailBtn.SetPadding(Dp(6), Dp(9), Dp(6), Dp(9));
+        fpsRow.AddView(_fpsDetailBtn, new LinearLayout.LayoutParams(0, -2, 1f) { LeftMargin = Dp(6) });
+        items.AddView(fpsRow, ItemLp());
+
+        _renderScaleBtn = MakeMenuButton("渲染分辨率：75% 高清", Color.Argb(64, 27, 157, 139), () =>
+        {
+            var basePercent = _displayOptions.RenderScalePercent == 0
+                ? SvlPcGraphicsApiCompat.EffectiveScalePercent
+                : _displayOptions.RenderScalePercent;
+            var nextPercent = PcDisplayOptions.NextRenderScalePercent(basePercent);
+            var (nw, nh) = _previewRenderScale(nextPercent);
+            if (!SaveDisplayOptions(_displayOptions with { RenderScalePercent = nextPercent })) return;
+            RefreshDrawerLabels();
+            Toast.MakeText(_activity, $"渲染分辨率已设为 {PcDisplayOptions.DescribeScale(nextPercent)} ({nw}×{nh})，重进游戏生效", ToastLength.Short)?.Show();
+        });
+        items.AddView(_renderScaleBtn, ItemLp());
+
+        _maxFpsBtn = MakeMenuButton("帧率上限：60 FPS 标准", Color.Argb(58, 255, 255, 255), () =>
+        {
+            var nextFps = PcDisplayOptions.NextMaxFps(_displayOptions.MaxFps);
+            if (!SaveDisplayOptions(_displayOptions with { MaxFps = nextFps })) return;
+            _applyFramePacing(nextFps, _displayOptions.VSyncEnabled);
+            RefreshDrawerLabels();
+            var desc = PcDisplayOptions.DescribeMaxFps(nextFps);
+            var tip = (nextFps == 0 || nextFps > 60) && _displayOptions.VSyncEnabled
+                ? $"帧率上限已设为 {desc}（开启垂直同步时受屏幕刷新率约束）"
+                : $"帧率上限已设为 {desc}（游戏逻辑保持 60Hz，已立即生效）";
+            Toast.MakeText(_activity, tip, ToastLength.Short)?.Show();
+        });
+        items.AddView(_maxFpsBtn, ItemLp());
+
+        _shaderBudgetBtn = MakeMenuButton("光影稳帧", Color.Argb(64, 27, 157, 139), () =>
+        {
+            var enabled = !_displayOptions.AdaptiveShader;
+            if (!SaveDisplayOptions(_displayOptions with { AdaptiveShader = enabled })) return;
+            SvlPcShaderPacing.Configure(enabled);
+            RefreshShaderLabel();
+            Toast.MakeText(_activity, enabled
+                ? "持续掉帧时依次暂停景深、场景光和水面反射，不改动 Mod 配置"
+                : "已按 Mod 原有设置恢复光影", ToastLength.Long)?.Show();
+        });
+        items.AddView(_shaderBudgetBtn, ItemLp());
+
+        _vsyncBtn = MakeMenuButton("垂直同步：开启", Color.Argb(58, 255, 255, 255), () =>
+        {
+            var nextVsync = !_displayOptions.VSyncEnabled;
+            if (!SaveDisplayOptions(_displayOptions with { VSyncEnabled = nextVsync })) return;
+            _applyFramePacing(_displayOptions.MaxFps, nextVsync);
+            RefreshDrawerLabels();
+            var tip = nextVsync
+                ? "已请求开启垂直同步，实际刷新率由设备决定"
+                : "已请求关闭垂直同步，部分设备仍会限制刷新率";
+            Toast.MakeText(_activity, tip, ToastLength.Short)?.Show();
+        });
+        items.AddView(_vsyncBtn, ItemLp());
 
         items.AddView(MakeMenuButton("调整游戏键位", Color.Rgb(27, 157, 139), () =>
         {
@@ -89,6 +235,7 @@ internal sealed class PcInGameMenuOverlay : FrameLayout
         _toggleKeysBtn = MakeMenuButton("隐藏虚拟按键", Color.Argb(58, 255, 255, 255), () =>
         {
             _controls.SetUserHidden(!_controls.IsKeysHiddenByUser);
+            _fpsHud.RefreshLayoutForKeyVisibility();
             RefreshDrawerLabels();
         });
         items.AddView(_toggleKeysBtn, ItemLp());
@@ -207,12 +354,103 @@ internal sealed class PcInGameMenuOverlay : FrameLayout
         return view;
     }
 
+    private bool SaveDisplayOptions(PcDisplayOptions updated)
+    {
+        try { updated.Save(_displayOptionsPath); }
+        catch (Exception ex)
+        {
+            var message = $"显示设置保存失败，已保留原设置：{ex.Message}";
+            global::Android.Util.Log.Warn("SVL.PcHost", message);
+            PcSmapiLogBuffer.Session?.Write("SVL", message);
+            Toast.MakeText(_activity, message, ToastLength.Long)?.Show();
+            return false;
+        }
+        _displayOptions = updated;
+        _fpsHud.ApplyOptions(updated);
+        return true;
+    }
+
     private void RefreshDrawerLabels()
     {
         var mode = _smapi ? "SMAPI" : "原版";
         _subtitle.Text = $"{mode} · {_controls.CurrentLayout.Name}";
+        _toggleFpsBtn.Text = _displayOptions.ShowFpsHud ? "帧率浮窗：已开启（Sodium 风格）" : "帧率浮窗：已关闭";
+        _fpsPosBtn.Text = $"浮窗位置：{PcDisplayOptions.DescribePosition(_displayOptions.FpsHudPosition)}";
+        _fpsDetailBtn.Text = _displayOptions.DetailedFpsHud ? "详情显示：开" : "详情显示：关";
+        var pp = _game.GraphicsDevice?.PresentationParameters;
+        var w = pp is { BackBufferWidth: > 0 } ? pp.BackBufferWidth : SvlPcGraphicsApiCompat.PhysicalSize.Width;
+        var h = pp is { BackBufferHeight: > 0 } ? pp.BackBufferHeight : SvlPcGraphicsApiCompat.PhysicalSize.Height;
+        var activePercent = SvlPcGraphicsApiCompat.EffectiveScalePercent;
+        var savedPercent = _displayOptions.RenderScalePercent == 0 ? activePercent : _displayOptions.RenderScalePercent;
+        _renderScaleBtn.Text = savedPercent != activePercent
+            ? $"渲染分辨率：{activePercent}% → 重进 {PcDisplayOptions.DescribeScale(savedPercent)}"
+            : $"渲染分辨率：{PcDisplayOptions.DescribeScale(activePercent)} ({w}×{h})";
+        _maxFpsBtn.Text = $"帧率上限：{PcDisplayOptions.DescribeMaxFps(_displayOptions.MaxFps)}";
+        _vsyncBtn.Text = _displayOptions.VSyncEnabled ? "垂直同步：开启" : "垂直同步：关闭";
         _toggleKeysBtn.Text = _controls.IsKeysHiddenByUser ? "显示虚拟按键" : "隐藏虚拟按键";
         _toggleLogBtn.Text = _logOverlay.IsOpen ? "隐藏 SMAPI 日志浮窗" : "显示 SMAPI 实时日志";
+    }
+
+    private void RefreshShaderLabel()
+    {
+        _shaderBudgetBtn.Visibility = SvlPcShaderPacing.Installed ? ViewStates.Visible : ViewStates.Gone;
+        if (!SvlPcShaderPacing.Installed) return;
+        var label = _displayOptions.AdaptiveShader
+            ? "光影稳帧：自动 · " + SvlPcShaderPacing.Describe(SvlPcShaderPacing.Level)
+            : "光影稳帧：关 · 原始设置";
+        if (_shaderBudgetBtn.Text != label) _shaderBudgetBtn.Text = label;
+    }
+
+    private void RefreshPerfCard()
+    {
+        RefreshShaderLabel();
+        var snap = _fpsTracker.GetSnapshot(System.Diagnostics.Stopwatch.GetTimestamp(), System.Diagnostics.Stopwatch.Frequency);
+        _perfFpsText.Text = PcFpsTracker.FormatSodiumCompact(snap);
+        var color = snap.IsStale || snap.SampleCount == 0
+            ? Color.Argb(210, 200, 214, 224)
+            : PcFpsTracker.ClassifyTier(snap.CurrentFps, _displayOptions.MaxFps) switch
+            {
+                PcFpsTier.Good => Color.Rgb(74, 222, 128),
+                PcFpsTier.Fair => Color.Rgb(251, 191, 36),
+                _ => Color.Rgb(248, 113, 113)
+            };
+        _perfFpsText.SetTextColor(color);
+
+        var pp = _game.GraphicsDevice?.PresentationParameters;
+        var w = pp is { BackBufferWidth: > 0 } ? pp.BackBufferWidth : SvlPcGraphicsApiCompat.PhysicalSize.Width;
+        var h = pp is { BackBufferHeight: > 0 } ? pp.BackBufferHeight : SvlPcGraphicsApiCompat.PhysicalSize.Height;
+        _perfDetailText.Text = PcFpsTracker.FormatDetailLine(
+            w, h, SvlPcGraphicsApiCompat.EffectiveScalePercent, GC.GetTotalMemory(false));
+    }
+
+    private void StartPerfTick()
+    {
+        if (_perfTickScheduled || _disposed || !_drawerOpen) return;
+        _perfTickScheduled = true;
+        PostDelayed(_perfTick, 500);
+    }
+
+    private void StopPerfTick()
+    {
+        if (!_perfTickScheduled) return;
+        _perfTickScheduled = false;
+        RemoveCallbacks(_perfTick);
+    }
+
+    private void RefreshPerfAndReschedule()
+    {
+        _perfTickScheduled = false;
+        if (_disposed || !_drawerOpen) return;
+        RefreshPerfCard();
+        StartPerfTick();
+    }
+
+    public void DisposeOverlay()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        StopPerfTick();
+        _perfTick.Dispose();
     }
 
     private void RefreshEditStatus()
@@ -229,9 +467,11 @@ internal sealed class PcInGameMenuOverlay : FrameLayout
 
     public void OpenDrawer()
     {
-        if (_controls.IsEditing) return;
+        if (_controls.IsEditing || _disposed) return;
         _drawerOpen = true;
         RefreshDrawerLabels();
+        RefreshPerfCard();
+        StartPerfTick();
         Visibility = ViewStates.Visible;
         _scrim.Visibility = ViewStates.Visible;
         _drawer.Visibility = ViewStates.Visible;
@@ -248,6 +488,7 @@ internal sealed class PcInGameMenuOverlay : FrameLayout
     {
         if (!_drawerOpen) return;
         _drawerOpen = false;
+        StopPerfTick();
         _scrim.Animate()?.Alpha(0f)?.SetDuration(160)?.Start();
         _drawer.Animate()?.TranslationX(-Dp(280))?.SetDuration(180)?.Start();
         PostDelayed(() =>

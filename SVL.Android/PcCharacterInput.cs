@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using System.Reflection;
 using global::Android.App;
 using global::Android.Views;
@@ -19,7 +20,8 @@ internal sealed class PcCharacterInput : GameComponent
     private readonly PcTouchOverlay _overlay;
     private readonly PcTitleMenuInput _titleInput = new();
     private bool _keysHidden;
-    private readonly PropertyInfo _subMenu, _dispatcher, _subscriber;
+    private readonly Func<object?> _getSubMenu, _getDispatcher;
+    private readonly Func<object, object?> _getSubscriber;
     private readonly PcTextTarget _target;
     private readonly Type _editor;
     private readonly (FieldInfo Field, string Label)[] _fields;
@@ -42,12 +44,15 @@ internal sealed class PcCharacterInput : GameComponent
             assembly = game.GetType().BaseType!.Assembly; // SMAPI SGameRunner
         Type Menu(string name) => assembly.GetType("StardewValley.Menus." + name, true)!;
         _soundBank = assembly.GetType("StardewValley.Game1")?.GetField("soundBank", Members);
-        _subMenu = Menu("TitleMenu").GetProperty("subMenu", Members) ?? throw new MissingMemberException("subMenu");
+        var subMenuProp = Menu("TitleMenu").GetProperty("subMenu", Members) ?? throw new MissingMemberException("subMenu");
         _editor = Menu("CharacterCustomization");
-        _dispatcher = assembly.GetType("StardewValley.Game1")!.GetProperty("keyboardDispatcher", Members)
+        var dispatcherProp = assembly.GetType("StardewValley.Game1")!.GetProperty("keyboardDispatcher", Members)
             ?? throw new MissingMemberException("keyboardDispatcher");
-        _subscriber = _dispatcher.PropertyType.GetProperty("Subscriber", Members)
+        var subscriberProp = dispatcherProp.PropertyType.GetProperty("Subscriber", Members)
             ?? throw new MissingMemberException("Subscriber");
+        _getSubMenu = CompileStaticGetter(subMenuProp);
+        _getDispatcher = CompileStaticGetter(dispatcherProp);
+        _getSubscriber = CompileInstanceGetter(subscriberProp);
         _target = new PcTextTarget(Menu("TextBox"), assembly.GetType("StardewValley.Menus.ChatTextBox"));
         FieldInfo Field(string name) => _editor.GetField(name, Members) ?? throw new MissingFieldException(name);
         _fields = [(Field("nameBox"), "角色名"), (Field("farmnameBox"), "农场名"), (Field("favThingBox"), "最喜欢的东西")];
@@ -77,7 +82,7 @@ internal sealed class PcCharacterInput : GameComponent
                 _loggedAudio = true;
                 global::Android.Util.Log.Info("SVL.PcAudio", "PC 音频后端：" + bank.GetType().Name);
             }
-            var menu = _subMenu.GetValue(null);
+            var menu = _getSubMenu();
             var isEditor = _editor.IsInstanceOfType(menu);
             var hideKeys = isEditor || _titleInput.HideKeys(menu);
             if (!isEditor) menu = null;
@@ -95,8 +100,8 @@ internal sealed class PcCharacterInput : GameComponent
                 });
             }
             var result = Interlocked.Exchange(ref _result, null);
-            var dispatcher = _dispatcher.GetValue(null);
-            var box = dispatcher == null ? null : _subscriber.GetValue(dispatcher);
+            var dispatcher = _getDispatcher();
+            var box = dispatcher == null ? null : _getSubscriber(dispatcher);
             if (_editing is { } originalBox)
             {
                 if (!ReferenceEquals(originalBox, box) || _target.Read(box) != _original)
@@ -182,6 +187,36 @@ internal sealed class PcCharacterInput : GameComponent
             global::Android.Util.Log.Warn("SVL.PcInput", "无法打开输入框：" + ex.GetType().Name);
             Interlocked.Exchange(ref _result, new Result(ticket, null));
         }
+    }
+
+    private static Func<object?> CompileStaticGetter(PropertyInfo prop)
+    {
+        try
+        {
+            if (prop.GetMethod is { IsStatic: true } getter)
+            {
+                var body = Expression.Convert(Expression.Call(getter), typeof(object));
+                return Expression.Lambda<Func<object?>>(body).Compile();
+            }
+        }
+        catch { }
+        return () => prop.GetValue(null);
+    }
+
+    private static Func<object, object?> CompileInstanceGetter(PropertyInfo prop)
+    {
+        try
+        {
+            if (prop.GetMethod is { IsStatic: false } getter && prop.DeclaringType is { } dt)
+            {
+                var param = Expression.Parameter(typeof(object), "target");
+                var cast = Expression.Convert(param, dt);
+                var body = Expression.Convert(Expression.Call(cast, getter), typeof(object));
+                return Expression.Lambda<Func<object, object?>>(body, param).Compile();
+            }
+        }
+        catch { }
+        return target => prop.GetValue(target);
     }
 
     public void CloseEditor()

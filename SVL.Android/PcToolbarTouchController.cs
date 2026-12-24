@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Linq.Expressions;
 using System.Reflection;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
@@ -29,20 +30,25 @@ internal sealed class PcToolbarTouchController : GameComponent
     private Action<bool>? _updateZoom;
     private readonly bool _toolbarReady;
     private readonly Func<object?, object?>? _getGameMode;
+    private readonly Func<byte>? _getGameModeByte;
     private readonly Func<object?, object?>? _getActiveClickableMenu;
     private readonly Func<object?, object?>? _getDisplayHud;
+    private readonly Func<bool>? _getDisplayHudBool;
     private readonly Func<object?, object?>? _getOnScreenMenus;
     private readonly Func<object?, object?>? _getPlayer;
     private readonly Func<object?, object?>? _getCurrentToolIndex;
+    private readonly Func<object, int>? _getCurrentToolIndexInt;
     private readonly Func<object?, object?>? _getOptions;
     private readonly Func<object?, object?>? _getUiScale;
+    private readonly Func<object, float>? _getUiScaleFloat;
     private readonly Type? _toolbarType;
     private readonly Func<object?, object?>? _getButtons;
     private readonly Action<object?, object?>? _setHoverItem;
     private readonly Action<object?, object?>? _setHoverTitle;
     private readonly Func<object?, object?>? _getBounds;
+    private readonly Func<object, Rectangle>? _getBoundsRect;
     private readonly Type? _gameMenuType;
-    private readonly MethodInfo? _getCurrentPage;
+    private readonly Func<object, object?>? _getCurrentPage;
     private readonly Type? _titleMenuType;
     private readonly Func<object?, object?>? _getTitleSubMenu;
     private readonly Dictionary<Type, ScrollMenuAccessors?> _scrollAccessorCache = [];
@@ -91,24 +97,30 @@ internal sealed class PcToolbarTouchController : GameComponent
             }
 
             _getGameMode = ResolveGetter(game1, "gameMode");
+            _getGameModeByte = ResolveStaticTypedGetter<byte>(game1, "gameMode");
             _getActiveClickableMenu = ResolveGetter(game1, "activeClickableMenu");
             _getDisplayHud = ResolveGetter(game1, "displayHUD");
+            _getDisplayHudBool = ResolveStaticTypedGetter<bool>(game1, "displayHUD");
             _getOnScreenMenus = ResolveGetter(game1, "onScreenMenus");
             _getPlayer = ResolveGetter(game1, "player");
             _getCurrentToolIndex = ResolveGetter(farmer!, "CurrentToolIndex");
+            _getCurrentToolIndexInt = ResolveInstanceTypedGetter<int>(farmer!, "CurrentToolIndex");
             _getOptions = ResolveGetter(game1, "options");
             var optionsType = assembly.GetType("StardewValley.Options");
             if (optionsType is not null)
             {
                 _getUiScale = ResolveGetter(optionsType, "uiScale");
+                _getUiScaleFloat = ResolveInstanceTypedGetter<float>(optionsType, "uiScale");
                 BindZoom(game1, optionsType);
             }
             _getButtons = ResolveGetter(_toolbarType!, "buttons");
             _setHoverItem = ResolveSetter(_toolbarType!, "hoverItem");
             _setHoverTitle = ResolveSetter(_toolbarType!, "hoverTitle");
             _getBounds = ResolveGetter(clickableComponent!, "bounds");
+            _getBoundsRect = ResolveInstanceTypedGetter<Rectangle>(clickableComponent!, "bounds");
             _gameMenuType = assembly.GetType("StardewValley.Menus.GameMenu");
-            _getCurrentPage = _gameMenuType?.GetMethod("GetCurrentPage", Members, Type.EmptyTypes);
+            var currentPageMethod = _gameMenuType?.GetMethod("GetCurrentPage", Members, Type.EmptyTypes);
+            _getCurrentPage = currentPageMethod is null ? null : CompileInstanceMethod(currentPageMethod);
             _titleMenuType = assembly.GetType("StardewValley.Menus.TitleMenu");
             if (_titleMenuType is not null)
                 _getTitleSubMenu = ResolveGetter(_titleMenuType, "subMenu");
@@ -136,18 +148,137 @@ internal sealed class PcToolbarTouchController : GameComponent
     private static Func<object?, object?>? ResolveGetter(Type type, string name)
     {
         if (type.GetProperty(name, Members) is { CanRead: true } prop)
+        {
+            try
+            {
+                var getter = prop.GetMethod;
+                if (getter is not null)
+                {
+                    var targetParam = Expression.Parameter(typeof(object), "target");
+                    Expression access = getter.IsStatic
+                        ? Expression.Call(getter)
+                        : Expression.Call(Expression.Convert(targetParam, prop.DeclaringType!), getter);
+                    return Expression.Lambda<Func<object?, object?>>(
+                        Expression.Convert(access, typeof(object)), targetParam).Compile();
+                }
+            }
+            catch { }
             return target => prop.GetValue(target);
+        }
         if (type.GetField(name, Members) is { } field)
+        {
+            try
+            {
+                var targetParam = Expression.Parameter(typeof(object), "target");
+                Expression access = field.IsStatic
+                    ? Expression.Field(null, field)
+                    : Expression.Field(Expression.Convert(targetParam, field.DeclaringType!), field);
+                return Expression.Lambda<Func<object?, object?>>(
+                    Expression.Convert(access, typeof(object)), targetParam).Compile();
+            }
+            catch { }
             return target => field.GetValue(target);
+        }
         return null;
+    }
+
+    private static Func<T>? ResolveStaticTypedGetter<T>(Type type, string name)
+    {
+        try
+        {
+            if (type.GetProperty(name, Members) is { CanRead: true, GetMethod: { IsStatic: true } getter } &&
+                getter.ReturnType == typeof(T))
+            {
+                return Expression.Lambda<Func<T>>(Expression.Call(getter)).Compile();
+            }
+            if (type.GetField(name, Members) is { IsStatic: true } field &&
+                field.FieldType == typeof(T))
+            {
+                return Expression.Lambda<Func<T>>(Expression.Field(null, field)).Compile();
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private static Func<object, T>? ResolveInstanceTypedGetter<T>(Type type, string name)
+    {
+        try
+        {
+            if (type.GetProperty(name, Members) is { CanRead: true, GetMethod: { IsStatic: false } getter } prop &&
+                getter.ReturnType == typeof(T) && prop.DeclaringType is { } pdt)
+            {
+                var param = Expression.Parameter(typeof(object), "target");
+                return Expression.Lambda<Func<object, T>>(
+                    Expression.Call(Expression.Convert(param, pdt), getter), param).Compile();
+            }
+            if (type.GetField(name, Members) is { IsStatic: false } field &&
+                field.FieldType == typeof(T) && field.DeclaringType is { } fdt)
+            {
+                var param = Expression.Parameter(typeof(object), "target");
+                return Expression.Lambda<Func<object, T>>(
+                    Expression.Field(Expression.Convert(param, fdt), field), param).Compile();
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private static Func<object, object?> CompileInstanceMethod(MethodInfo method)
+    {
+        try
+        {
+            if (!method.IsStatic && method.DeclaringType is { } dt)
+            {
+                var param = Expression.Parameter(typeof(object), "target");
+                return Expression.Lambda<Func<object, object?>>(
+                    Expression.Convert(Expression.Call(Expression.Convert(param, dt), method), typeof(object)),
+                    param).Compile();
+            }
+        }
+        catch { }
+        return target => method.Invoke(target, null);
     }
 
     private static Action<object?, object?>? ResolveSetter(Type type, string name)
     {
         if (type.GetProperty(name, Members) is { CanWrite: true } prop)
+        {
+            try
+            {
+                var setter = prop.SetMethod;
+                if (setter is not null)
+                {
+                    var targetParam = Expression.Parameter(typeof(object), "target");
+                    var valueParam = Expression.Parameter(typeof(object), "value");
+                    var convertedVal = Expression.Convert(valueParam, prop.PropertyType);
+                    Expression call = setter.IsStatic
+                        ? Expression.Call(setter, convertedVal)
+                        : Expression.Call(Expression.Convert(targetParam, prop.DeclaringType!), setter, convertedVal);
+                    return Expression.Lambda<Action<object?, object?>>(call, targetParam, valueParam).Compile();
+                }
+            }
+            catch { }
             return (target, value) => prop.SetValue(target, value);
+        }
         if (type.GetField(name, Members) is { } field)
+        {
+            try
+            {
+                if (!field.IsInitOnly)
+                {
+                    var targetParam = Expression.Parameter(typeof(object), "target");
+                    var valueParam = Expression.Parameter(typeof(object), "value");
+                    Expression member = field.IsStatic
+                        ? Expression.Field(null, field)
+                        : Expression.Field(Expression.Convert(targetParam, field.DeclaringType!), field);
+                    var assign = Expression.Assign(member, Expression.Convert(valueParam, field.FieldType));
+                    return Expression.Lambda<Action<object?, object?>>(assign, targetParam, valueParam).Compile();
+                }
+            }
+            catch { }
             return (target, value) => field.SetValue(target, value);
+        }
         return null;
     }
 
@@ -160,20 +291,49 @@ internal sealed class PcToolbarTouchController : GameComponent
             ResolveGetter(options, "desiredBaseZoomLevel") is not { } read ||
             ResolveSetter(options, "desiredBaseZoomLevel") is not { } write ||
             ResolveSetter(game, "forceSnapOnNextViewportUpdate") is not { } snap) return;
+
+        var sceneBool = ResolveStaticTypedGetter<bool>(game, "eventUp");
+        var dialogueBool = ResolveStaticTypedGetter<bool>(game, "dialogueUp");
+        var chattingBool = ResolveStaticTypedGetter<bool>(game, "IsChatting");
+        var readFloat = ResolveInstanceTypedGetter<float>(options, "desiredBaseZoomLevel");
+
         _canZoom = () => _getActiveClickableMenu != null &&
-            _getGameMode?.Invoke(null) is PlayingGameMode && _getDisplayHud?.Invoke(null) is true &&
-            scene(null) is false && dialogue(null) is false && chatting(null) is false && mini(null) == null;
+            (_getGameModeByte is not null ? _getGameModeByte() == PlayingGameMode : _getGameMode?.Invoke(null) is PlayingGameMode) &&
+            (_getDisplayHudBool is not null ? _getDisplayHudBool() : _getDisplayHud?.Invoke(null) is true) &&
+            (sceneBool is not null ? !sceneBool() : scene(null) is false) &&
+            (dialogueBool is not null ? !dialogueBool() : dialogue(null) is false) &&
+            (chattingBool is not null ? !chattingBool() : chatting(null) is false) &&
+            mini(null) == null;
         _updateZoom = allowed =>
         {
-            if (!allowed || _getOptions?.Invoke(null) is not { } target ||
-                read(target) is not float current || !float.IsFinite(current))
+            if (!allowed || _getOptions?.Invoke(null) is not { } target)
             {
                 _zoom.Poll(false);
                 return;
             }
-            var ticks = _zoom.Poll(true, current);
+            float current;
+            if (readFloat is not null)
+            {
+                current = readFloat(target);
+            }
+            else if (read(target) is float boxed)
+            {
+                current = boxed;
+            }
+            else
+            {
+                _zoom.Poll(false);
+                return;
+            }
+            if (!float.IsFinite(current))
+            {
+                _zoom.Poll(false);
+                return;
+            }
+            var minZoom = SvlPcGraphicsApiCompat.MinZoomLevel;
+            var ticks = _zoom.Poll(true, current, minZoom);
             if (ticks == 0) return;
-            var next = PcPinchZoom.Apply(current, ticks);
+            var next = PcPinchZoom.Apply(current, ticks, minZoom);
             if (next == current) return;
             write(target, next);
             snap(null, true);
@@ -290,7 +450,7 @@ internal sealed class PcToolbarTouchController : GameComponent
     {
         if (activeMenu is null) return null;
         if (_gameMenuType is not null && _gameMenuType.IsInstanceOfType(activeMenu) && _getCurrentPage is not null)
-            return _getCurrentPage.Invoke(activeMenu, null);
+            return _getCurrentPage(activeMenu);
         if (_titleMenuType is not null && _titleMenuType.IsInstanceOfType(activeMenu) && _getTitleSubMenu is not null)
             return _getTitleSubMenu(null);
         return activeMenu;
@@ -330,8 +490,8 @@ internal sealed class PcToolbarTouchController : GameComponent
 
     private void UpdateToolbarPolicy(object? activeMenu, float uiScale)
     {
-        var mode = Convert.ToByte(_getGameMode!(null));
-        var hudVisible = _getDisplayHud?.Invoke(null) is not false;
+        var mode = _getGameModeByte is not null ? _getGameModeByte() : Convert.ToByte(_getGameMode!(null));
+        var hudVisible = _getDisplayHudBool is not null ? _getDisplayHudBool() : _getDisplayHud?.Invoke(null) is not false;
         var hasMenu = activeMenu is not null;
         var hudActive = mode == PlayingGameMode && hudVisible && !hasMenu;
         if (!hudActive)
@@ -359,7 +519,7 @@ internal sealed class PcToolbarTouchController : GameComponent
         var uiX = (int)(mouse.X / uiScale);
         var uiY = (int)(mouse.Y / uiScale);
         var hitSlot = HitTestSlot(toolbar, uiX, uiY);
-        var currentIndex = Convert.ToInt32(_getCurrentToolIndex!(player));
+        var currentIndex = _getCurrentToolIndexInt is not null ? _getCurrentToolIndexInt(player) : Convert.ToInt32(_getCurrentToolIndex!(player));
 
         var action = _policy.Process(isDown, hitSlot, currentIndex, hudActive: true);
         if (action == PcToolbarTapAction.EnterUseMode)
@@ -372,12 +532,22 @@ internal sealed class PcToolbarTouchController : GameComponent
 
     private float GetUiScale()
     {
-        if (_getOptions is null || _getUiScale is null) return 1f;
+        if (_getOptions is null) return 1f;
         var options = _getOptions(null);
         if (options is null) return 1f;
-        var raw = _getUiScale(options);
-        if (raw is null) return 1f;
-        var scale = Convert.ToSingle(raw);
+        float scale;
+        if (_getUiScaleFloat is not null)
+        {
+            scale = _getUiScaleFloat(options);
+        }
+        else if (_getUiScale?.Invoke(options) is { } raw)
+        {
+            scale = Convert.ToSingle(raw);
+        }
+        else
+        {
+            return 1f;
+        }
         return float.IsFinite(scale) && scale > 0.01f ? scale : 1f;
     }
 
@@ -401,8 +571,15 @@ internal sealed class PcToolbarTouchController : GameComponent
         {
             var button = buttons[i];
             if (button is null) continue;
-            if (_getBounds!(button) is Rectangle rect && rect.Contains(uiX, uiY))
+            if (_getBoundsRect is not null)
+            {
+                if (_getBoundsRect(button).Contains(uiX, uiY))
+                    return i;
+            }
+            else if (_getBounds!(button) is Rectangle rect && rect.Contains(uiX, uiY))
+            {
                 return i;
+            }
         }
         return -1;
     }
