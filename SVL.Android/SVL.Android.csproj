@@ -5,6 +5,7 @@
     <SupportedOSPlatformVersion>26</SupportedOSPlatformVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationId>io.qzz.svl.launcher</ApplicationId>
     <!-- The Android incremental manifest cache does not include ApplicationId.
          Never reuse the launcher's merged manifest when switching to the Steam preview. -->

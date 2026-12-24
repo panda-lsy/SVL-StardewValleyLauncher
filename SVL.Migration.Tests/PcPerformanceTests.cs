@@ -609,4 +609,142 @@ public sealed class PcPerformanceTests
         Assert.AreEqual("Town", full.Item2);
         Assert.AreEqual((64, 32), full.Item3);
     }
+
+    [TestMethod]
+    public void EngineProfileStats_TracksAvgMaxCallsAndAllocationsPerFrame()
+    {
+        var stats = new PcEngineProfileStats();
+        Assert.IsFalse(stats.HasAnySamples);
+        Assert.AreEqual(string.Empty, stats.FormatSummary(1_000_000));
+
+        // 第 1 帧：world=10ms(40KiB), batch=6ms(16KiB, 2次), flush=4ms(8KiB, 3次, 300 quads), rt=1ms(2次), upd=20KiB
+        stats.RecordUpdateAlloc(20 * 1024);
+        stats.RecordWorld(10_000, 40 * 1024);
+        stats.RecordBatch(2_000, 6 * 1024);
+        stats.RecordBatch(4_000, 10 * 1024);
+        stats.RecordFlush(1_000, 2 * 1024, 100);
+        stats.RecordFlush(3_000, 6 * 1024, 200);
+        stats.RecordRtSwitch(400);
+        stats.RecordRtSwitch(600);
+        stats.EndFrame();
+
+        // 第 2 帧：world=20ms(60KiB), hud=2ms, batch=8ms(24KiB, 2次), flush=6ms(12KiB, 1次, 500 quads), rt=3ms(4次), upd=40KiB
+        stats.RecordUpdateAlloc(40 * 1024);
+        stats.RecordWorld(20_000, 60 * 1024);
+        stats.RecordTime(PcEngineBucket.Hud, 2_000);
+        stats.RecordTime(PcEngineBucket.DrawUser, 4_000);
+        stats.RecordTimeRange(PcEngineBucket.ApplyState, 1_000, 3_000);
+        stats.RecordTime(PcEngineBucket.PerspDepth, 6_000);
+        stats.RecordTime(PcEngineBucket.SpriteLight, 2_000);
+        stats.RecordTime(PcEngineBucket.OnDrawBatch, 10_000);
+        stats.RecordBatch(8_000, 24 * 1024);
+        stats.RecordFlush(6_000, 12 * 1024, 500);
+        stats.RecordRtSwitch(3_000);
+        stats.EndFrame();
+
+        Assert.IsTrue(stats.HasAnySamples);
+        Assert.AreEqual(2, stats.Frames);
+        var summary = stats.FormatSummary(1_000_000);
+        // 无光影时不应出现 persp=
+        Assert.IsFalse(summary.Contains("persp=", StringComparison.Ordinal), summary);
+        Assert.IsTrue(summary.Contains("avgMs(world=15.0 hud=1.0 batch=7.0 flush=5.0 rt=2.0 drawU=2.0 appSt=1.0 pDepth=3.0 sLight=1.0 onBch=5.0)", StringComparison.Ordinal), summary);
+        Assert.IsTrue(summary.Contains("maxMs(world=20.0 hud=2.0 batch=8.0 flush=6.0 rt=3.0 drawU=4.0 appSt=2.0 pDepth=6.0 sLight=2.0 onBch=10.0)", StringComparison.Ordinal), summary);
+        Assert.IsTrue(summary.Contains("calls/f(batch=2 flush=2 quads=400 rt=2)", StringComparison.Ordinal), summary);
+        Assert.IsTrue(summary.Contains("allocKiB/f(upd=30.0 world=50.0 batch=20.0 flush=10.0)", StringComparison.Ordinal), summary);
+
+        stats.Reset();
+        Assert.IsFalse(stats.HasAnySamples);
+        Assert.AreEqual(0, stats.Frames);
+        Assert.AreEqual(string.Empty, stats.FormatSummary(1_000_000));
+    }
+
+    [TestMethod]
+    public void GlesRingBufferMath_AllocatesOrphansAndBuildsQuadIndicesCorrectly()
+    {
+        var cursor = 0;
+        var s1 = PcGlesRingBufferMath.AllocateSlice(ref cursor, 100, 40);
+        Assert.AreEqual(0, s1.BaseVertex);
+        Assert.IsFalse(s1.ShouldOrphan);
+        Assert.AreEqual(40, cursor);
+
+        var s2 = PcGlesRingBufferMath.AllocateSlice(ref cursor, 100, 60);
+        Assert.AreEqual(40, s2.BaseVertex);
+        Assert.IsFalse(s2.ShouldOrphan);
+        Assert.AreEqual(100, cursor);
+
+        // 溢出回绕时必须重置到 0 并要求 orphan
+        var s3 = PcGlesRingBufferMath.AllocateSlice(ref cursor, 100, 16);
+        Assert.AreEqual(0, s3.BaseVertex);
+        Assert.IsTrue(s3.ShouldOrphan);
+        Assert.AreEqual(16, cursor);
+
+        // 负数游标（异常状态恢复）同样触发 orphan
+        cursor = -4;
+        var s4 = PcGlesRingBufferMath.AllocateSlice(ref cursor, 100, 8);
+        Assert.AreEqual(0, s4.BaseVertex);
+        Assert.IsTrue(s4.ShouldOrphan);
+        Assert.AreEqual(8, cursor);
+
+        // 验证与 MonoGame SpriteBatcher.EnsureArrayCapacity 一致的三角形绕序：0,1,2,1,3,2
+        var indices = PcGlesRingBufferMath.BuildStaticQuadIndices(3);
+        CollectionAssert.AreEqual(
+            new short[]
+            {
+                0, 1, 2, 1, 3, 2,
+                4, 5, 6, 5, 7, 6,
+                8, 9, 10, 9, 11, 10
+            },
+            indices);
+
+        // 验证上限钳制与默认长度
+        var clamped = PcGlesRingBufferMath.BuildStaticQuadIndices(0);
+        Assert.AreEqual(6, clamped.Length);
+        var full = PcGlesRingBufferMath.BuildStaticQuadIndices(PcGlesRingBufferMath.DefaultMaxStaticQuads + 500);
+        Assert.AreEqual(PcGlesRingBufferMath.DefaultMaxStaticQuads * 6, full.Length);
+    }
+
+    [TestMethod]
+    public void GlesRingBufferMath_PersistentRingSegmentsNeverCrossAndSignalFencesCorrectly()
+    {
+        var cursor = 0;
+        const int segVerts = 100;
+        const int segCount = 4;
+
+        // 段 0 内连续分配不触发切段
+        var s0 = PcGlesRingBufferMath.AllocatePersistentSlice(ref cursor, segVerts, segCount, 40);
+        Assert.AreEqual(new PersistentSlice(0, -1, -1), s0);
+        Assert.AreEqual(40, cursor);
+
+        var s1 = PcGlesRingBufferMath.AllocatePersistentSlice(ref cursor, segVerts, segCount, 50);
+        Assert.AreEqual(new PersistentSlice(40, -1, -1), s1);
+        Assert.AreEqual(90, cursor);
+
+        // 剩余 10 不够放 20 -> 切换 0 -> 1，不跨段
+        var s2 = PcGlesRingBufferMath.AllocatePersistentSlice(ref cursor, segVerts, segCount, 20);
+        Assert.AreEqual(new PersistentSlice(100, CompletedSegment: 0, WaitSegment: 1), s2);
+        Assert.AreEqual(120, cursor);
+
+        // 依次跨过 1 -> 2 -> 3 -> 0
+        var s3 = PcGlesRingBufferMath.AllocatePersistentSlice(ref cursor, segVerts, segCount, 90);
+        Assert.AreEqual(new PersistentSlice(200, CompletedSegment: 1, WaitSegment: 2), s3);
+        var s4 = PcGlesRingBufferMath.AllocatePersistentSlice(ref cursor, segVerts, segCount, 90);
+        Assert.AreEqual(new PersistentSlice(300, CompletedSegment: 2, WaitSegment: 3), s4);
+        var s5 = PcGlesRingBufferMath.AllocatePersistentSlice(ref cursor, segVerts, segCount, 90);
+        Assert.AreEqual(new PersistentSlice(0, CompletedSegment: 3, WaitSegment: 0), s5);
+        Assert.AreEqual(90, cursor);
+
+        // 负数游标重置到段 0 并等待段 0 fence
+        cursor = -5;
+        var sNeg = PcGlesRingBufferMath.AllocatePersistentSlice(ref cursor, segVerts, segCount, 12);
+        Assert.AreEqual(new PersistentSlice(0, CompletedSegment: -1, WaitSegment: 0), sNeg);
+        Assert.AreEqual(12, cursor);
+
+        // 越界参数抛异常
+        Assert.ThrowsException<ArgumentOutOfRangeException>(() =>
+            PcGlesRingBufferMath.AllocatePersistentSlice(ref cursor, 0, 4, 4));
+        Assert.ThrowsException<ArgumentOutOfRangeException>(() =>
+            PcGlesRingBufferMath.AllocatePersistentSlice(ref cursor, 100, 1, 4));
+        Assert.ThrowsException<ArgumentOutOfRangeException>(() =>
+            PcGlesRingBufferMath.AllocatePersistentSlice(ref cursor, 100, 4, 101));
+    }
 }

@@ -300,6 +300,7 @@ internal static class SvlPcFramePacingCompat
             if (decision.UpdateSteps > 0)
             {
                 var updateStart = System.Diagnostics.Stopwatch.GetTimestamp();
+                var updateAllocStart = GC.GetAllocatedBytesForCurrentThread();
                 var fixedStep = __instance.TargetElapsedTime;
                 ____gameTime.ElapsedGameTime = fixedStep;
                 var stepsExecuted = 0;
@@ -325,7 +326,7 @@ internal static class SvlPcFramePacingCompat
                     ____updateFrameLag--;
 
                 ____gameTime.ElapsedGameTime = TimeSpan.FromTicks(fixedStep.Ticks * stepsExecuted);
-                SvlPcShaderPacing.RecordUpdate(updateStart);
+                SvlPcShaderPacing.RecordUpdateWithAlloc(updateStart, updateAllocStart);
             }
 
             if (____shouldExit)

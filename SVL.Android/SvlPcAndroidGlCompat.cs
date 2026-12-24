@@ -218,6 +218,8 @@ internal static class SvlPcAndroidGlCompat
                 TryPatchAssembly(loaded);
 
             InstallRenderTargetFeedbackGuard(log);
+            InstallEngineProfilerHooks(log);
+            SvlPcGlesFastPath.EnsureInstalled(ResolveRaw, log);
             InstallPresentTimer(log);
 
             _installed = true;
@@ -238,6 +240,15 @@ internal static class SvlPcAndroidGlCompat
     {
         var name = assembly.GetName().Name;
         if (string.IsNullOrEmpty(name)) return;
+        if (name == "Stardew Valley")
+        {
+            lock (Sync)
+            {
+                if (!PatchedAssemblies.Add(name)) return;
+            }
+            InstallGameEngineProfilerHooks(assembly);
+            return;
+        }
         if (name is not ("DynamicShader" or "DynamicShader.Core"))
             return;
 
@@ -1117,6 +1128,11 @@ internal static class SvlPcAndroidGlCompat
         HookStage("DynamicShader.Core.Rendering.DepthOfFieldRenderer", "Apply", 1, nameof(PostfixDofTotalStage));
         HookStage("DynamicShader.Core.Rendering.Water.WaterSurfaceRenderer", "TryCompose", 18, nameof(PostfixWaterSurfStage));
         HookStage("DynamicShader.Core.Rendering.ScreenCompositeRenderer", "TryDraw", 7, nameof(PostfixCompositeStage));
+        HookStage("DynamicShader.Core.Rendering.Perspective.PerspectiveBatchRewriter", "Rewrite", 4, nameof(PostfixPerspRewriteStage));
+        HookStage("DynamicShader.Core.Rendering.Perspective.PerspectiveDepthBuffer", "BeforeFlush", 8, nameof(PostfixPerspDepthStage));
+        HookStage("DynamicShader.Core.Rendering.Perspective.PerspectiveDepthBuffer", "AfterFlush", 0, nameof(PostfixPerspDepthStage));
+        HookStage("DynamicShader.Core.Rendering.SpriteLightingRenderer", "ApplyToBatch", 6, nameof(PostfixSpriteLightStage));
+        HookStage("DynamicShader.Core.Rendering.Perspective.PerspectiveRenderer", "OnDrawBatch", 2, nameof(PostfixOnDrawBatchStage));
     }
 
     private static bool PrefixScreenBufferClear(GraphicsDevice? __0, Microsoft.Xna.Framework.Color __1)
@@ -1204,7 +1220,108 @@ internal static class SvlPcAndroidGlCompat
     }
     private static void PostfixWaterSurfStage(long __state) => SvlPcShaderPacing.RecordStage(PcShaderStage.WaterSurf, __state);
     private static void PostfixCompositeStage(long __state) => SvlPcShaderPacing.RecordStage(PcShaderStage.Composite, __state);
+    private static void PostfixPerspRewriteStage(long __state) => SvlPcShaderPacing.RecordEnginePersp(__state);
+    private static void PostfixPerspDepthStage(long __state) => SvlPcShaderPacing.RecordEnginePerspDepth(__state);
+    private static void PostfixSpriteLightStage(long __state) => SvlPcShaderPacing.RecordEngineSpriteLight(__state);
+    private static void PostfixOnDrawBatchStage(long __state) => SvlPcShaderPacing.RecordEngineOnDrawBatch(__state);
     private static void PostfixPresentStage(long __state) => SvlPcShaderPacing.RecordStage(PcShaderStage.Present, __state);
+
+    private static void InstallEngineProfilerHooks(Action<string> log)
+    {
+        try
+        {
+            const BindingFlags any = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            var batcherType = typeof(SpriteBatch).Assembly.GetType("Microsoft.Xna.Framework.Graphics.SpriteBatcher", throwOnError: false);
+            var drawBatch = batcherType?.GetMethod("DrawBatch", any, [typeof(SpriteSortMode), typeof(Effect)]);
+            var flushArray = batcherType?.GetMethod("FlushVertexArray", any, [typeof(int), typeof(int), typeof(Effect), typeof(Texture)]);
+            var self = typeof(SvlPcAndroidGlCompat);
+            var harmony = new Harmony("io.qzz.svl.android-gl-engine-prof");
+            var hooked = 0;
+
+            if (drawBatch is not null)
+            {
+                harmony.Patch(drawBatch,
+                    prefix: new HarmonyMethod(self.GetMethod(nameof(PrefixEngineTimeAlloc), BindingFlags.Static | BindingFlags.NonPublic)),
+                    postfix: new HarmonyMethod(self.GetMethod(nameof(PostfixEngineBatch), BindingFlags.Static | BindingFlags.NonPublic)));
+                hooked++;
+            }
+            if (flushArray is not null)
+            {
+                harmony.Patch(flushArray,
+                    prefix: new HarmonyMethod(self.GetMethod(nameof(PrefixEngineFlush), BindingFlags.Static | BindingFlags.NonPublic)),
+                    postfix: new HarmonyMethod(self.GetMethod(nameof(PostfixEngineFlush), BindingFlags.Static | BindingFlags.NonPublic)),
+                    finalizer: new HarmonyMethod(self.GetMethod(nameof(FinalizerEngineFlush), BindingFlags.Static | BindingFlags.NonPublic)));
+                hooked++;
+            }
+            log($"Engine profiler MonoGame hooks installed ({hooked}/2).");
+        }
+        catch (Exception ex)
+        {
+            log($"Engine profiler MonoGame hooks failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private static void InstallGameEngineProfilerHooks(Assembly sdvAssembly)
+    {
+        try
+        {
+            const BindingFlags any = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            var game1 = sdvAssembly.GetType("StardewValley.Game1", throwOnError: false);
+            var gameTime = typeof(Microsoft.Xna.Framework.GameTime);
+            var drawWorld = game1?.GetMethod("DrawWorld", any, [gameTime, typeof(RenderTarget2D)]);
+            var drawHud = game1?.GetMethod("drawHUD", any, Type.EmptyTypes);
+            var self = typeof(SvlPcAndroidGlCompat);
+            var harmony = new Harmony("io.qzz.svl.android-gl-game-prof");
+            var hooked = 0;
+
+            if (drawWorld is not null)
+            {
+                harmony.Patch(drawWorld,
+                    prefix: new HarmonyMethod(self.GetMethod(nameof(PrefixEngineTimeAlloc), BindingFlags.Static | BindingFlags.NonPublic)),
+                    postfix: new HarmonyMethod(self.GetMethod(nameof(PostfixEngineWorld), BindingFlags.Static | BindingFlags.NonPublic)));
+                hooked++;
+            }
+            if (drawHud is not null)
+            {
+                harmony.Patch(drawHud,
+                    prefix: new HarmonyMethod(self.GetMethod(nameof(PrefixStageTimer), BindingFlags.Static | BindingFlags.NonPublic)),
+                    postfix: new HarmonyMethod(self.GetMethod(nameof(PostfixEngineHud), BindingFlags.Static | BindingFlags.NonPublic)));
+                hooked++;
+            }
+            _log?.Invoke($"Engine profiler Game1 hooks installed ({hooked}/2).");
+        }
+        catch (Exception ex)
+        {
+            _log?.Invoke($"Engine profiler Game1 hooks failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private static void PrefixEngineTimeAlloc(out (long Ts, long Alloc) __state) =>
+        __state = (Stopwatch.GetTimestamp(), GC.GetAllocatedBytesForCurrentThread());
+
+    private static void PostfixEngineWorld((long Ts, long Alloc) __state) =>
+        SvlPcShaderPacing.RecordEngineWorld(__state.Ts, __state.Alloc);
+
+    private static void PostfixEngineHud(long __state) =>
+        SvlPcShaderPacing.RecordEngineHud(__state);
+
+    private static void PostfixEngineBatch((long Ts, long Alloc) __state) =>
+        SvlPcShaderPacing.RecordEngineBatch(__state.Ts, __state.Alloc);
+
+    private static void PrefixEngineFlush(out (long Ts, long Alloc) __state)
+    {
+        SvlPcGlesFastPath.EnterSpriteBatchFlush();
+        __state = (Stopwatch.GetTimestamp(), GC.GetAllocatedBytesForCurrentThread());
+    }
+
+    private static void PostfixEngineFlush(int __0, int __1, (long Ts, long Alloc) __state) =>
+        SvlPcShaderPacing.RecordEngineFlush(__state.Ts, __state.Alloc, Math.Max(0, (__1 - __0) / 4));
+
+    private static Exception? FinalizerEngineFlush(Exception? __exception)
+    {
+        SvlPcGlesFastPath.ExitSpriteBatchFlush();
+        return __exception;
+    }
 
     private static IEnumerable<CodeInstruction> UseNormalFarmerShadow(
         IEnumerable<CodeInstruction> instructions, MethodBase __originalMethod)
@@ -1249,14 +1366,16 @@ internal static class SvlPcAndroidGlCompat
         {
             var target = typeof(GraphicsDevice).GetMethod("PlatformApplyRenderTargets",
                 BindingFlags.Instance | BindingFlags.NonPublic);
+            var prefix = typeof(SvlPcAndroidGlCompat).GetMethod(nameof(PrefixStageTimer),
+                BindingFlags.Static | BindingFlags.NonPublic);
             var postfix = typeof(SvlPcAndroidGlCompat).GetMethod(nameof(PostfixPlatformApplyRenderTargets),
                 BindingFlags.Static | BindingFlags.NonPublic);
-            if (target is null || postfix is null) return;
+            if (target is null || prefix is null || postfix is null) return;
 
             var harmony = new Harmony("io.qzz.svl.android-gl-fbo-guard");
-            harmony.Patch(target, postfix: new HarmonyMethod(postfix));
+            harmony.Patch(target, prefix: new HarmonyMethod(prefix), postfix: new HarmonyMethod(postfix));
             _renderTargetFeedbackGuardPatched = true;
-            log("Patched GraphicsDevice.PlatformApplyRenderTargets for GLES texture-FBO feedback loop guard.");
+            log("Patched GraphicsDevice.PlatformApplyRenderTargets for GLES texture-FBO feedback loop guard + RT timer.");
         }
         catch (Exception ex)
         {
@@ -1272,8 +1391,10 @@ internal static class SvlPcAndroidGlCompat
     private static void PostfixPlatformApplyRenderTargets(
         GraphicsDevice __instance,
         RenderTargetBinding[]? ____currentRenderTargetBindings,
-        int ____currentRenderTargetCount)
+        int ____currentRenderTargetCount,
+        long __state)
     {
+        SvlPcShaderPacing.RecordEngineRtSwitch(__state);
         if (____currentRenderTargetBindings is null || ____currentRenderTargetCount <= 0 || GetBoundTexturesArray is null)
             return;
 
