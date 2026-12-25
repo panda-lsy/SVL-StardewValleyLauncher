@@ -249,6 +249,15 @@ internal static class SvlPcAndroidGlCompat
             InstallGameEngineProfilerHooks(assembly);
             return;
         }
+        if (name == "StardewModdingAPI")
+        {
+            lock (Sync)
+            {
+                if (!PatchedAssemblies.Add(name)) return;
+            }
+            InstallSmapiRenderFrameCompatHooks(assembly);
+            return;
+        }
         if (name == "SpaceCore")
         {
             lock (Sync)
@@ -1813,6 +1822,83 @@ internal static class SvlPcAndroidGlCompat
             ? s.Native.ReadForFrame(SvlPcShaderPacing.DrawFrameId)
             : -1L;
         return false;
+    }
+
+    private static readonly PcSmapiRenderFrameGate SmapiRenderGate = new();
+    private static Func<object, object?>? _getSmapiLastRenderEventTick;
+    private static Func<uint>? _getSmapiTicksElapsed;
+    private static Func<object, uint>? _getPerScreenUint;
+    private static Action<object, uint>? _setPerScreenUint;
+
+    private static void InstallSmapiRenderFrameCompatHooks(Assembly assembly)
+    {
+        try
+        {
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Static |
+                                       BindingFlags.Public | BindingFlags.NonPublic;
+            var sCoreType = assembly.GetType("StardewModdingAPI.Framework.SCore", throwOnError: false);
+            var onRenderingStep = sCoreType?.GetMethod("OnRenderingStep", flags);
+            var lastTickField = sCoreType?.GetField("LastRenderEventTick", flags);
+            var ticksElapsedGetter = sCoreType?.GetProperty("TicksElapsed", flags)?.GetMethod;
+            var perScreenType = lastTickField?.FieldType;
+            var getValueMethod = perScreenType?.GetProperty("Value", flags)?.GetMethod;
+            var setValueMethod = perScreenType?.GetProperty("Value", flags)?.SetMethod;
+            if (sCoreType is null || onRenderingStep is null || lastTickField is null ||
+                ticksElapsedGetter is null || perScreenType is null ||
+                getValueMethod is null || setValueMethod is null)
+            {
+                _log?.Invoke("SMAPI render frame compat skipped: SCore.OnRenderingStep members missing.");
+                return;
+            }
+
+            var coreParam = Expression.Parameter(typeof(object), "core");
+            _getSmapiLastRenderEventTick = Expression.Lambda<Func<object, object?>>(
+                Expression.Convert(Expression.Field(Expression.Convert(coreParam, sCoreType), lastTickField), typeof(object)),
+                coreParam).Compile();
+
+            _getSmapiTicksElapsed = Expression.Lambda<Func<uint>>(
+                Expression.Call(ticksElapsedGetter)).Compile();
+
+            var psGetParam = Expression.Parameter(typeof(object), "ps");
+            _getPerScreenUint = Expression.Lambda<Func<object, uint>>(
+                Expression.Call(Expression.Convert(psGetParam, perScreenType), getValueMethod),
+                psGetParam).Compile();
+
+            var psSetParam = Expression.Parameter(typeof(object), "ps");
+            var valParam = Expression.Parameter(typeof(uint), "value");
+            _setPerScreenUint = Expression.Lambda<Action<object, uint>>(
+                Expression.Call(Expression.Convert(psSetParam, perScreenType), setValueMethod, valParam),
+                psSetParam, valParam).Compile();
+
+            SmapiRenderGate.Reset();
+            var prefix = typeof(SvlPcAndroidGlCompat).GetMethod(
+                nameof(PrefixSmapiOnRenderingStep),
+                BindingFlags.NonPublic | BindingFlags.Static);
+            if (prefix is null) return;
+
+            var harmony = new Harmony("io.qzz.svl.android-smapi-render-compat");
+            harmony.Patch(onRenderingStep, prefix: new HarmonyMethod(prefix));
+            _log?.Invoke("Patched SMAPI!SCore.OnRenderingStep for per-draw Display.Rendering (>60 FPS compat).");
+        }
+        catch (Exception ex)
+        {
+            _log?.Invoke($"SMAPI render frame compat patch failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private static void PrefixSmapiOnRenderingStep(object __instance)
+    {
+        if (_getSmapiLastRenderEventTick is null || _getSmapiTicksElapsed is null ||
+            _getPerScreenUint is null || _setPerScreenUint is null)
+            return;
+
+        var perScreen = _getSmapiLastRenderEventTick(__instance);
+        if (perScreen is null) return;
+
+        var ticks = _getSmapiTicksElapsed();
+        var lastTick = _getPerScreenUint(perScreen);
+        if (SmapiRenderGate.ShouldResetLastRenderTick(SvlPcShaderPacing.DrawFrameId, lastTick, ticks, out var resetTick))
+            _setPerScreenUint(perScreen, resetTick);
     }
 
     private static IntPtr ResolveRaw(string? name)

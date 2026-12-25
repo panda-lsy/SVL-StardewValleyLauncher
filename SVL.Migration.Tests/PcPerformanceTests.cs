@@ -1128,4 +1128,67 @@ public sealed class PcPerformanceTests
             dir.Delete(true);
         }
     }
+
+    [TestMethod]
+    public void SmapiRenderFrameGate_DisablesResetWhenDrawFrameIdInvalid()
+    {
+        var gate = new PcSmapiRenderFrameGate();
+        Assert.IsFalse(gate.ShouldResetLastRenderTick(0, lastRenderEventTick: 10u, ticksElapsed: 10u, out var reset0));
+        Assert.AreEqual(10u, reset0);
+        Assert.IsFalse(gate.ShouldResetLastRenderTick(-3, lastRenderEventTick: 10u, ticksElapsed: 10u, out var resetNeg));
+        Assert.AreEqual(10u, resetNeg);
+    }
+
+    [TestMethod]
+    public void SmapiRenderFrameGate_Normal60Fps_NeverResetsAndIsIdempotentPerFrame()
+    {
+        var gate = new PcSmapiRenderFrameGate();
+        // Frame 1, tick 10 (SMAPI hasn't fired Rendering for tick 10 yet)
+        Assert.IsFalse(gate.ShouldResetLastRenderTick(1, lastRenderEventTick: 9u, ticksElapsed: 10u, out var v1));
+        Assert.AreEqual(9u, v1);
+        // Subsequent RenderSteps in the same frame after SMAPI updated LastRenderEventTick to 10
+        Assert.IsFalse(gate.ShouldResetLastRenderTick(1, lastRenderEventTick: 10u, ticksElapsed: 10u, out var v1b));
+        Assert.AreEqual(10u, v1b);
+
+        // Frame 2, tick 11
+        Assert.IsFalse(gate.ShouldResetLastRenderTick(2, lastRenderEventTick: 10u, ticksElapsed: 11u, out var v2));
+        Assert.AreEqual(10u, v2);
+        Assert.IsFalse(gate.ShouldResetLastRenderTick(2, lastRenderEventTick: 11u, ticksElapsed: 11u, out var v2b));
+        Assert.AreEqual(11u, v2b);
+    }
+
+    [TestMethod]
+    public void SmapiRenderFrameGate_DecoupledHighFps_ResetsOnAdditionalDrawsSameTick()
+    {
+        var gate = new PcSmapiRenderFrameGate();
+        // Draw 1 on tick 42: lastTick=41 -> SMAPI fires Rendering naturally
+        Assert.IsFalse(gate.ShouldResetLastRenderTick(10, lastRenderEventTick: 41u, ticksElapsed: 42u, out _));
+        Assert.IsFalse(gate.ShouldResetLastRenderTick(10, lastRenderEventTick: 42u, ticksElapsed: 42u, out _));
+
+        // Draw 2 on tick 42 (120 FPS): lastTick already 42 -> must reset to 41 once on first step
+        Assert.IsTrue(gate.ShouldResetLastRenderTick(11, lastRenderEventTick: 42u, ticksElapsed: 42u, out var r2));
+        Assert.AreEqual(41u, r2);
+        Assert.IsFalse(gate.ShouldResetLastRenderTick(11, lastRenderEventTick: 42u, ticksElapsed: 42u, out _));
+
+        // Draw 3 on tick 42 (180 FPS): must reset again once
+        Assert.IsTrue(gate.ShouldResetLastRenderTick(12, lastRenderEventTick: 42u, ticksElapsed: 42u, out var r3));
+        Assert.AreEqual(41u, r3);
+        Assert.IsFalse(gate.ShouldResetLastRenderTick(12, lastRenderEventTick: 42u, ticksElapsed: 42u, out _));
+
+        // Draw 4 advances to tick 43: natural trigger
+        Assert.IsFalse(gate.ShouldResetLastRenderTick(13, lastRenderEventTick: 42u, ticksElapsed: 43u, out _));
+    }
+
+    [TestMethod]
+    public void SmapiRenderFrameGate_ZeroTick_WrapsUnsignedToMaxValue()
+    {
+        var gate = new PcSmapiRenderFrameGate();
+        Assert.IsTrue(gate.ShouldResetLastRenderTick(1, lastRenderEventTick: 0u, ticksElapsed: 0u, out var reset));
+        Assert.AreEqual(uint.MaxValue, reset);
+        Assert.IsFalse(gate.ShouldResetLastRenderTick(1, lastRenderEventTick: 0u, ticksElapsed: 0u, out _));
+
+        gate.Reset();
+        Assert.IsTrue(gate.ShouldResetLastRenderTick(1, lastRenderEventTick: 0u, ticksElapsed: 0u, out var resetAfter));
+        Assert.AreEqual(uint.MaxValue, resetAfter);
+    }
 }
