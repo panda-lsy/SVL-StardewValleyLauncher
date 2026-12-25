@@ -587,6 +587,7 @@ public sealed class AndroidVersionSelectionTests
 
             vm.ReloadFromSettings();
             Assert.IsTrue(vm.IsMobilePc);
+            Assert.AreEqual("启动设置", vm.InstanceSettingsNavText);
             Assert.IsTrue(vm.ShowMobilePcLaunchPresets);
             Assert.IsFalse(vm.ShowDesktopLaunchSettings);
             Assert.IsFalse(vm.HasMobilePcPresetOverride);

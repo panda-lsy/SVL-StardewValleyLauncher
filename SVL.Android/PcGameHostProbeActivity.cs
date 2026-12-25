@@ -318,6 +318,16 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                 PcSmapiLogBuffer.Append("SVL.Pacing", msg, 1);
                 global::Android.Util.Log.Info("SVL.PcHost", msg);
             });
+            SvlPcAndroidGamepadCompat.EnsureInstalled(msg =>
+            {
+                PcSmapiLogBuffer.Append("SVL.Gamepad", msg, 1);
+                global::Android.Util.Log.Info("SVL.PcHost", msg);
+            });
+            SvlPcAndroidMouseBridge.TryPatchMonoGameMouse(msg =>
+            {
+                PcSmapiLogBuffer.Append("SVL.Input", msg, 1);
+                global::Android.Util.Log.Info("SVL.PcHost", msg);
+            });
 #endif
             _game = _entryLoader?.CreateGameRunner() ?? new SvlMonoGameProbeGame(content,
                 probeAudio: Intent?.GetBooleanExtra(ExtraProbeXactAudio, false) == true);
@@ -347,7 +357,8 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                 {
                     _inGameMenu = new PcInGameMenuOverlay(
                         this, _game, _controls, _logOverlay, _fpsTracker, _fpsHud,
-                        _displayOptions, _displayOptionsPath, PreviewRenderScale, ApplyFramePacingLive, _smapiSession);
+                        _displayOptions, _displayOptionsPath, PreviewRenderScale, ApplyFramePacingLive, _smapiSession,
+                        () => _gameSurfaceView?.RequestFocus());
                     root.AddView(_inGameMenu, 3, new ViewGroup.LayoutParams(-1, -1));
                     _logOverlay.BringToFront();
                 }
@@ -500,18 +511,36 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         _resumed = false;
         _launchOverlay?.SetForeground(false);
         _controls?.ResetInput();
+        SvlPcAndroidGamepadCompat.CancelAllVibration();
         base.OnPause();
     }
 
     public override bool OnKeyDown(global::Android.Views.Keycode keyCode,
         global::Android.Views.KeyEvent? e)
     {
+        if (SvlPcAndroidGamepadCompat.TryForwardKeyDown(keyCode, e))
+            return true;
         // 实体键盘字符经宿主输入桥转交 PC 游戏。
         // 角色创建页的软键盘由 PcCharacterInput 在原生编辑器完成组合输入。
         var codePoint = e?.UnicodeChar ?? 0;
         if (codePoint >= 32 && codePoint <= char.MaxValue && _game is not null)
             SvlPcMonoGameCompatHooks.EnqueueTextInput(_game.Window, (char)codePoint);
         return base.OnKeyDown(keyCode, e);
+    }
+
+    public override bool OnKeyUp(global::Android.Views.Keycode keyCode,
+        global::Android.Views.KeyEvent? e)
+    {
+        if (SvlPcAndroidGamepadCompat.TryForwardKeyUp(keyCode, e))
+            return true;
+        return base.OnKeyUp(keyCode, e);
+    }
+
+    public override bool OnGenericMotionEvent(MotionEvent? e)
+    {
+        if (SvlPcAndroidGamepadCompat.TryForwardGenericMotion(e))
+            return true;
+        return base.OnGenericMotionEvent(e);
     }
 
     protected override void OnDestroy()
@@ -530,6 +559,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         PcMenuScrollState.Current = PcScrollableMenuBounds.Inactive;
         SvlPcAndroidMouseBridge.Reset(resetScrollWheel: true);
         SvlPcAndroidKeyboardBridge.Reset();
+        SvlPcAndroidGamepadCompat.CancelAllVibration();
         _entryLoader?.Dispose();
         _entryLoader = null;
         _game = null; // MonoGame AndroidGameActivity 自行管理 Game 的释放。

@@ -41,6 +41,9 @@ internal sealed class PcToolbarTouchController : GameComponent
     private readonly Func<object?, object?>? _getOptions;
     private readonly Func<object?, object?>? _getUiScale;
     private readonly Func<object, float>? _getUiScaleFloat;
+    private readonly Func<object?, object?>? _getHardwareCursor;
+    private readonly Action<object?, object?>? _setHardwareCursor;
+    private object? _lastCheckedOptions;
     private readonly Type? _toolbarType;
     private readonly Func<object?, object?>? _getButtons;
     private readonly Action<object?, object?>? _setHoverItem;
@@ -111,6 +114,8 @@ internal sealed class PcToolbarTouchController : GameComponent
             {
                 _getUiScale = ResolveGetter(optionsType, "uiScale");
                 _getUiScaleFloat = ResolveInstanceTypedGetter<float>(optionsType, "uiScale");
+                _getHardwareCursor = ResolveGetter(optionsType, "hardwareCursor");
+                _setHardwareCursor = ResolveSetter(optionsType, "hardwareCursor");
                 BindZoom(game1, optionsType);
             }
             _getButtons = ResolveGetter(_toolbarType!, "buttons");
@@ -365,6 +370,10 @@ internal sealed class PcToolbarTouchController : GameComponent
             }
             UpdateScrollableMenuBounds(activeMenu, uiScale);
 
+            var options = _getOptions?.Invoke(null);
+            if (options is not null && !ReferenceEquals(options, _lastCheckedOptions))
+                EnsureSoftwareCursor(options);
+
             if (_toolbarReady && !_toolbarDisabled)
                 UpdateToolbarPolicy(activeMenu, uiScale);
         }
@@ -528,6 +537,24 @@ internal sealed class PcToolbarTouchController : GameComponent
             _setHoverItem?.Invoke(toolbar, null);
             _setHoverTitle?.Invoke(toolbar, string.Empty);
         }
+    }
+
+    private void EnsureSoftwareCursor(object options)
+    {
+        _lastCheckedOptions = options;
+        if (_getHardwareCursor is null || _setHardwareCursor is null)
+            return;
+        try
+        {
+            if (_getHardwareCursor(options) is true)
+            {
+                _setHardwareCursor(options, false);
+                var msg = "Android 宿主已关闭 hardwareCursor，确保手柄与软件指针正常渲染";
+                global::Android.Util.Log.Info("SVL.PcInput", msg);
+                PcSmapiLogBuffer.Session?.Write("SVL", msg);
+            }
+        }
+        catch { }
     }
 
     private float GetUiScale()

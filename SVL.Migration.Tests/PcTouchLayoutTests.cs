@@ -404,6 +404,51 @@ public sealed class PcTouchLayoutTests
         Assert.IsTrue(input.OwnsKey(7));
     }
 
+    [TestMethod]
+    public void PcGamepadVibrationPolicy_StopsOnZeroThrottlesActiveAndScalesAmplitude()
+    {
+        var policy = new PcGamepadVibrationPolicy();
+
+        // Idle zeros are no-ops
+        var idle = policy.Update(0f, 0f, 0f, 0f, 100);
+        Assert.AreEqual(PcGamepadVibrationAction.None, idle.Action);
+
+        // NaN / negative inputs are sanitized to zero
+        var sanitized = policy.Update(float.NaN, -0.5f, float.PositiveInfinity, 0f, 110);
+        Assert.AreEqual(PcGamepadVibrationAction.None, sanitized.Action);
+
+        // Active intensity scales to 1..255 amplitude
+        var start = policy.Update(0.5f, 0f, 0f, 0f, 200);
+        Assert.AreEqual(PcGamepadVibrationAction.Vibrate, start.Action);
+        Assert.AreEqual(128, start.Amplitude);
+        Assert.AreEqual(PcGamepadVibrationPolicy.DefaultPulseMs, start.DurationMs);
+
+        // Within throttle window and small delta -> None
+        var throttled = policy.Update(0.52f, 0f, 0f, 0f, 240);
+        Assert.AreEqual(PcGamepadVibrationAction.None, throttled.Action);
+
+        // Large amplitude change bypasses throttle
+        var spiked = policy.Update(1.0f, 0f, 0f, 0f, 250);
+        Assert.AreEqual(PcGamepadVibrationAction.Vibrate, spiked.Action);
+        Assert.AreEqual(255, spiked.Amplitude);
+
+        // After throttle window expires -> refreshes pulse
+        var refreshed = policy.Update(0.0f, 1.0f, 0f, 0f, 340);
+        Assert.AreEqual(PcGamepadVibrationAction.Vibrate, refreshed.Action);
+        Assert.AreEqual(255, refreshed.Amplitude);
+
+        // Zero cancels once, subsequent zero is None
+        var stop = policy.Update(0f, 0f, 0f, 0f, 360);
+        Assert.AreEqual(PcGamepadVibrationAction.Cancel, stop.Action);
+        var stoppedAgain = policy.Update(0f, 0f, 0f, 0f, 380);
+        Assert.AreEqual(PcGamepadVibrationAction.None, stoppedAgain.Action);
+
+        // Reset clears active state
+        Assert.AreEqual(PcGamepadVibrationAction.Vibrate, policy.Update(0.4f, 0f, 0f, 0f, 400).Action);
+        policy.Reset();
+        Assert.AreEqual(PcGamepadVibrationAction.None, policy.Update(0f, 0f, 0f, 0f, 420).Action);
+    }
+
     private sealed class TestDialogs : IPlatformDialogBridge
     {
         public bool Confirm;

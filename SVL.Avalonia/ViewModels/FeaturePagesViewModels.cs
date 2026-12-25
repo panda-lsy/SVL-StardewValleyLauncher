@@ -4708,7 +4708,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     private string _modManageNavText = "Mod管理";
 
     [ObservableProperty]
-    private string _instanceSettingsNavText = "设置";
+    private string _instanceSettingsNavText = "启动设置";
 
     [ObservableProperty]
     private string _exportNavText = "导出";
@@ -5577,7 +5577,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         OverviewNavText = L("VersionSettings.Nav.Overview", "概览");
         AutoInstallNavText = L("VersionSettings.Nav.AutoInstall", "自动安装");
         ModManageNavText = L("VersionSettings.Nav.ModManage", "Mod管理");
-        InstanceSettingsNavText = L("VersionSettings.Nav.Settings", "设置");
+        InstanceSettingsNavText = L("VersionSettings.Nav.Settings", "启动设置");
         ExportNavText = L("VersionSettings.Nav.Export", "导出");
         OverviewVersionCardTitleText = L("VersionSettings.Overview.VersionInfoTitle", "版本信息");
         OverviewPersonalizationCardTitleText = L("VersionSettings.Overview.PersonalizationTitle", "个性化");

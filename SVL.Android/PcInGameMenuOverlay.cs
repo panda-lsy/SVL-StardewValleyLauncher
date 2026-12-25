@@ -22,6 +22,7 @@ internal sealed class PcInGameMenuOverlay : FrameLayout
     private readonly Func<int, (int Width, int Height)> _previewRenderScale;
     private readonly Action<int, bool> _applyFramePacing;
     private readonly bool _smapi;
+    private readonly Action? _onOverlayClosed;
 
     private readonly View _scrim;
     private readonly LinearLayout _drawer;
@@ -61,7 +62,8 @@ internal sealed class PcInGameMenuOverlay : FrameLayout
         string displayOptionsPath,
         Func<int, (int Width, int Height)> previewRenderScale,
         Action<int, bool> applyFramePacing,
-        bool smapi)
+        bool smapi,
+        Action? onOverlayClosed = null)
         : base(activity)
     {
         _activity = activity;
@@ -75,6 +77,7 @@ internal sealed class PcInGameMenuOverlay : FrameLayout
         _previewRenderScale = previewRenderScale;
         _applyFramePacing = applyFramePacing;
         _smapi = smapi;
+        _onOverlayClosed = onOverlayClosed;
         _perfTick = new PcUiTick(RefreshPerfAndReschedule);
         Elevation = Dp(18);
         Visibility = ViewStates.Gone;
@@ -537,7 +540,11 @@ internal sealed class PcInGameMenuOverlay : FrameLayout
             if (_drawerOpen) return;
             _scrim.Visibility = ViewStates.Gone;
             _drawer.Visibility = ViewStates.Gone;
-            if (_editBar.Visibility != ViewStates.Visible) Visibility = ViewStates.Gone;
+            if (_editBar.Visibility != ViewStates.Visible)
+            {
+                Visibility = ViewStates.Gone;
+                _onOverlayClosed?.Invoke();
+            }
         }, 190);
     }
 
@@ -554,7 +561,11 @@ internal sealed class PcInGameMenuOverlay : FrameLayout
     {
         _keyPicker.Close();
         _editBar.Visibility = ViewStates.Gone;
-        if (!_drawerOpen) Visibility = ViewStates.Gone;
+        if (!_drawerOpen)
+        {
+            Visibility = ViewStates.Gone;
+            _onOverlayClosed?.Invoke();
+        }
     }
 
     private void ShowProfilePicker()

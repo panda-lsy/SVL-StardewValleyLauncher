@@ -153,14 +153,15 @@ public static class SvlPcAndroidMouseBridge
     private static bool _mousePatched;
 
     /// <summary>
-    /// 通过 Harmony 拦截 Microsoft.Xna.Framework.Input.Mouse.GetState()，
-    /// 让未经 IL 改写的外部 Mod（如 GMCM）也能读取虚拟触控鼠标状态。
+    /// 通过 Harmony 拦截 Microsoft.Xna.Framework.Input.Mouse.GetState()/SetPosition()，
+    /// 让未经 IL 改写的外部 Mod（如 GMCM）与手柄指针更新都共享同一套虚拟鼠标状态。
     /// </summary>
     public static bool TryPatchMonoGameMouse(Action<string> log)
     {
         if (_mousePatched) return true;
         try
         {
+            var harmony = new HarmonyLib.Harmony("io.qzz.svl.mouse-bridge");
             var target = typeof(Mouse).GetMethod(nameof(Mouse.GetState), Type.EmptyTypes);
             var prefix = typeof(SvlPcAndroidMouseBridge).GetMethod(nameof(PrefixGetState),
                 System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
@@ -170,10 +171,20 @@ public static class SvlPcAndroidMouseBridge
                 return false;
             }
 
-            var harmony = new HarmonyLib.Harmony("io.qzz.svl.mouse-bridge");
             harmony.Patch(target, prefix: new HarmonyLib.HarmonyMethod(prefix));
+
+            var windowGetter = typeof(Mouse).GetMethod(nameof(Mouse.GetState), [typeof(Microsoft.Xna.Framework.GameWindow)]);
+            if (windowGetter is not null)
+                harmony.Patch(windowGetter, prefix: new HarmonyLib.HarmonyMethod(prefix));
+
+            var setPosTarget = typeof(Mouse).GetMethod(nameof(Mouse.SetPosition), [typeof(int), typeof(int)]);
+            var setPosPrefix = typeof(SvlPcAndroidMouseBridge).GetMethod(nameof(PrefixSetPosition),
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            if (setPosTarget is not null && setPosPrefix is not null)
+                harmony.Patch(setPosTarget, prefix: new HarmonyLib.HarmonyMethod(setPosPrefix));
+
             _mousePatched = true;
-            log("Patched Microsoft.Xna.Framework.Input.Mouse.GetState() via Harmony.");
+            log("Patched Microsoft.Xna.Framework.Input.Mouse.GetState()/SetPosition() via Harmony.");
             return true;
         }
         catch (Exception ex)
@@ -197,6 +208,12 @@ public static class SvlPcAndroidMouseBridge
             _inBridge = false;
         }
     }
+
+    private static bool PrefixSetPosition(int x, int y)
+    {
+        SetPosition(x, y);
+        return false;
+    }
 #endif
 
     public static void SetPosition(int x, int y)
@@ -205,6 +222,17 @@ public static class SvlPcAndroidMouseBridge
         {
             _x = Math.Max(0, x);
             _y = Math.Max(0, y);
+            _touched = true;
+        }
+    }
+
+    /// <summary>仅释放触摸与虚拟鼠标按键状态，保留光标坐标（避免焦点切换清空手柄吸附指针）。</summary>
+    internal static void ReleaseButtons()
+    {
+        lock (Sync)
+        {
+            _down = _releasePending = _pressSampled = _frameEmittedPress = _frameSawRelease = false;
+            _virtualLeft = _virtualRight = _virtualMiddle = false;
         }
     }
 

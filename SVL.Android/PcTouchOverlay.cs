@@ -729,7 +729,7 @@ internal sealed class PcTouchOverlay : View
         _menuScroll.Reset();
         _input.Reset();
         SvlPcAndroidKeyboardBridge.Reset();
-        SvlPcAndroidMouseBridge.Reset();
+        SvlPcAndroidMouseBridge.ReleaseButtons();
         Invalidate();
     }
 }
