@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -103,6 +105,10 @@ public sealed class CommunityLocalizationService
     /// <summary>Gitee 源基础 URL。</summary>
     public const string GiteeBaseUrl = "https://gitee.com/mc_shengxia/StardewValley-Community-Localization/raw/main/";
 
+    private static readonly TimeSpan MissingEntryCacheTtl = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan ProviderCooldownDuration = TimeSpan.FromMinutes(2);
+    private static readonly ConcurrentDictionary<string, DateTimeOffset> s_missingEntryCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<string, DateTimeOffset> s_providerCooldownUntil = new(StringComparer.OrdinalIgnoreCase);
     private static readonly HttpClient s_httpClient = CreateHttpClient();
     private static readonly JsonSerializerOptions s_jsonOptions = new()
     {
@@ -110,10 +116,17 @@ public sealed class CommunityLocalizationService
     };
 
     private readonly AppUserSettingsStore _settingsStore;
+    private readonly HttpClient _httpClient;
 
     public CommunityLocalizationService(AppUserSettingsStore settingsStore)
+        : this(settingsStore, null)
+    {
+    }
+
+    public CommunityLocalizationService(AppUserSettingsStore settingsStore, HttpClient? httpClient)
     {
         _settingsStore = settingsStore;
+        _httpClient = httpClient ?? s_httpClient;
     }
 
     /// <summary>按 entityType+platform+id 获取汉化条目（带缓存）。</summary>
@@ -164,6 +177,17 @@ public sealed class CommunityLocalizationService
         if (cached != null)
         {
             return cached;
+        }
+
+        // 1.5 命中缺失负缓存时跳过重复网络请求
+        if (!forceRefresh && s_missingEntryCache.TryGetValue(relativePath, out var missingExpiresAt))
+        {
+            if (missingExpiresAt > DateTimeOffset.UtcNow)
+            {
+                return TryReadStaleCache(provider, relativePath);
+            }
+
+            s_missingEntryCache.TryRemove(relativePath, out _);
         }
 
         // 2. 网络下载
@@ -327,6 +351,16 @@ public sealed class CommunityLocalizationService
                 Directory.Delete(root, true);
             }
         }
+
+        s_missingEntryCache.Clear();
+        if (string.IsNullOrWhiteSpace(provider))
+        {
+            s_providerCooldownUntil.Clear();
+        }
+        else
+        {
+            s_providerCooldownUntil.TryRemove(provider, out _);
+        }
     }
 
     /// <summary>获取缓存目录大小（字节）。</summary>
@@ -420,55 +454,65 @@ public sealed class CommunityLocalizationService
 
     private async Task<CommunityLocalizationEntry?> TryDownloadAsync(string provider, string relativePath)
     {
-        var url = BuildRawUrl(provider, relativePath);
-        if (string.IsNullOrWhiteSpace(url))
-        {
-            return null;
-        }
+        var fallbackProvider = string.Equals(provider, "GitHub", StringComparison.OrdinalIgnoreCase)
+            ? "Gitee" : "GitHub";
+        var candidates = new[] { provider, fallbackProvider };
 
-        try
+        foreach (var candidate in candidates)
         {
-            using var response = await s_httpClient.GetAsync(url);
-            if (!response.IsSuccessStatusCode)
+            if (s_providerCooldownUntil.TryGetValue(candidate, out var cooldownUntil))
             {
-                // 首选源失败：尝试备用源
-                var fallbackProvider = string.Equals(provider, "GitHub", StringComparison.OrdinalIgnoreCase)
-                    ? "Gitee" : "GitHub";
-                var fallbackUrl = BuildRawUrl(fallbackProvider, relativePath);
-                if (!string.IsNullOrWhiteSpace(fallbackUrl))
+                if (cooldownUntil > DateTimeOffset.UtcNow)
                 {
-                    using var fallbackResponse = await s_httpClient.GetAsync(fallbackUrl);
-                    if (fallbackResponse.IsSuccessStatusCode)
-                    {
-                        var fallbackJson = await fallbackResponse.Content.ReadAsStringAsync();
-                        var entry = Deserialize(fallbackJson);
-                        if (entry != null)
-                        {
-                            WriteCache(fallbackProvider, relativePath, fallbackJson);
-                            return entry;
-                        }
-                    }
+                    continue;
                 }
 
-                // 双源均失败：降级读取过期缓存
-                return TryReadStaleCache(provider, relativePath);
+                s_providerCooldownUntil.TryRemove(candidate, out _);
             }
 
-            var json = await response.Content.ReadAsStringAsync();
-            var downloaded = Deserialize(json);
-            if (downloaded == null)
+            var url = BuildRawUrl(candidate, relativePath);
+            if (string.IsNullOrWhiteSpace(url))
             {
-                return TryReadStaleCache(provider, relativePath);
+                continue;
             }
 
-            WriteCache(provider, relativePath, json);
-            return downloaded;
+            try
+            {
+                using var response = await _httpClient.GetAsync(url);
+                if (!response.IsSuccessStatusCode)
+                {
+                    if (response.StatusCode == HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500)
+                    {
+                        s_providerCooldownUntil[candidate] = DateTimeOffset.UtcNow.Add(ProviderCooldownDuration);
+                    }
+
+                    continue;
+                }
+
+                var json = await response.Content.ReadAsStringAsync();
+                var downloaded = Deserialize(json);
+                if (downloaded == null)
+                {
+                    continue;
+                }
+
+                WriteCache(candidate, relativePath, json);
+                return downloaded;
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+            {
+                // 网络错误或超时：对该源短暂冷却并继续尝试备用源
+                s_providerCooldownUntil[candidate] = DateTimeOffset.UtcNow.Add(ProviderCooldownDuration);
+            }
+            catch
+            {
+                // 单源解析/读取异常不影响继续尝试备用源
+            }
         }
-        catch
-        {
-            // 网络异常：降级读取过期缓存
-            return TryReadStaleCache(provider, relativePath);
-        }
+
+        // 双源均未命中（含冷却跳过或 404/异常）：写入短时负缓存并尝试降级读取过期缓存
+        s_missingEntryCache[relativePath] = DateTimeOffset.UtcNow.Add(MissingEntryCacheTtl);
+        return TryReadStaleCache(provider, relativePath);
     }
 
     private static CommunityLocalizationEntry? Deserialize(string json)
@@ -493,6 +537,7 @@ public sealed class CommunityLocalizationService
             }
 
             File.WriteAllText(cacheFilePath, json);
+            s_missingEntryCache.TryRemove(relativePath, out _);
         }
         catch
         {
@@ -504,7 +549,7 @@ public sealed class CommunityLocalizationService
     {
         var client = new HttpClient
         {
-            Timeout = TimeSpan.FromSeconds(15)
+            Timeout = TimeSpan.FromSeconds(3.5)
         };
         client.DefaultRequestHeaders.UserAgent.ParseAdd("SVL-CommunityLocalization/1.0");
         return client;

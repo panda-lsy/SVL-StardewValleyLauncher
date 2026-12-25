@@ -2392,7 +2392,24 @@ public sealed class ModpackInstallService
             modsPath,
             preferredName,
             expectedUniqueId: null,
-            out installedNames);
+            out installedNames,
+            out _);
+    }
+
+    internal static bool InstallDownloadedModArchiveWithKind(
+        string zipPath,
+        string modsPath,
+        string preferredName,
+        out List<string> installedNames,
+        out bool isLocalizationOverlay)
+    {
+        return InstallDownloadedModArchiveCore(
+            zipPath,
+            modsPath,
+            preferredName,
+            expectedUniqueId: null,
+            out installedNames,
+            out isLocalizationOverlay);
     }
 
     internal static bool InstallDownloadedModArchiveTargeted(
@@ -2407,7 +2424,8 @@ public sealed class ModpackInstallService
             modsPath,
             preferredName,
             expectedUniqueId,
-            out installedNames);
+            out installedNames,
+            out _);
     }
 
     private static bool InstallDownloadedModArchiveCore(
@@ -2415,9 +2433,11 @@ public sealed class ModpackInstallService
         string modsPath,
         string preferredName,
         string? expectedUniqueId,
-        out List<string> installedNames)
+        out List<string> installedNames,
+        out bool isLocalizationOverlay)
     {
         installedNames = [];
+        isLocalizationOverlay = false;
         if (!IsValidModArchive(zipPath))
         {
             return false;
@@ -2446,6 +2466,14 @@ public sealed class ModpackInstallService
             var reservedTargetNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (manifestDirectories.Count == 0)
             {
+                if (string.IsNullOrWhiteSpace(expectedUniqueId) &&
+                    HasInstallableLocalizationPatchPayload(stagingDirectory) &&
+                    TryInstallLocalizationOverlay(stagingDirectory, modsPath, out installedNames))
+                {
+                    isLocalizationOverlay = true;
+                    return true;
+                }
+
                 return false;
             }
 
@@ -2608,7 +2636,8 @@ public sealed class ModpackInstallService
         {
             Directory.CreateDirectory(stagingDirectory);
             ExtractModArchive(path, stagingDirectory);
-            return GetInstallableManifestDirectories(stagingDirectory).Count > 0;
+            return GetInstallableManifestDirectories(stagingDirectory).Count > 0 ||
+                   HasInstallableLocalizationPatchPayload(stagingDirectory);
         }
         catch
         {
@@ -3345,6 +3374,122 @@ public sealed class ModpackInstallService
         }
     }
 
+    private static readonly HashSet<string> KnownLocaleJsonFileNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "zh.json", "zh-cn.json", "default.json", "en.json",
+        "ja.json", "ko.json", "de.json", "es.json", "fr.json",
+        "hu.json", "it.json", "pt.json", "ru.json", "tr.json"
+    };
+
+    private static bool HasInstallableLocalizationPatchPayload(string stagingDirectory)
+    {
+        foreach (var jsonFile in EnumerateFilesSafe(stagingDirectory)
+                     .Where(path => path.EndsWith(".json", StringComparison.OrdinalIgnoreCase)))
+        {
+            var fileName = Path.GetFileName(jsonFile);
+            var parentName = Path.GetFileName(Path.GetDirectoryName(jsonFile));
+            var isI18nChild = string.Equals(parentName, "i18n", StringComparison.OrdinalIgnoreCase);
+            if (!isI18nChild && !KnownLocaleJsonFileNames.Contains(fileName))
+            {
+                continue;
+            }
+
+            try
+            {
+                using var doc = JsonDocument.Parse(ReadTextFileWithBom(jsonFile), ManifestJsonOptions);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    return true;
+                }
+            }
+            catch
+            {
+                // Ignore malformed or non-object JSON files when probing for localization patches.
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryInstallLocalizationOverlay(
+        string stagingDirectory,
+        string modsPath,
+        out List<string> installedNames)
+    {
+        installedNames = [];
+        if (string.IsNullOrWhiteSpace(modsPath) || !Directory.Exists(modsPath))
+        {
+            return false;
+        }
+
+        var stagingRoot = Path.GetFullPath(stagingDirectory)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var candidates = new List<(string Directory, string FolderName, int Depth)>();
+
+        foreach (var dir in Directory.EnumerateDirectories(stagingRoot, "*", SearchOption.AllDirectories))
+        {
+            var folderName = Path.GetFileName(dir);
+            if (string.IsNullOrWhiteSpace(folderName) ||
+                string.Equals(folderName, "i18n", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var targetCandidate = Path.Combine(modsPath, folderName);
+            if (!Directory.Exists(targetCandidate) || !IsInstalledModDirectory(targetCandidate))
+            {
+                continue;
+            }
+
+            if (!EnumerateFilesSafe(dir)
+                    .Any(path => path.EndsWith(".json", StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            var relative = Path.GetRelativePath(stagingRoot, dir);
+            var depth = relative.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                StringSplitOptions.RemoveEmptyEntries).Length;
+            candidates.Add((dir, folderName, depth));
+        }
+
+        var matchedTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var selectedDirs = new List<string>();
+        foreach (var candidate in candidates.OrderBy(c => c.Depth))
+        {
+            var fullCandidate = Path.GetFullPath(candidate.Directory)
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            if (selectedDirs.Any(parent => fullCandidate.StartsWith(parent, StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            if (!matchedTargets.Add(candidate.FolderName))
+            {
+                continue;
+            }
+
+            var targetDirectory = Path.Combine(modsPath, candidate.FolderName);
+            foreach (var sourceFile in Directory.EnumerateFiles(candidate.Directory, "*", SearchOption.AllDirectories))
+            {
+                var relPath = Path.GetRelativePath(candidate.Directory, sourceFile);
+                var destFile = Path.Combine(targetDirectory, relPath);
+                var destParent = Path.GetDirectoryName(destFile);
+                if (!string.IsNullOrWhiteSpace(destParent))
+                {
+                    Directory.CreateDirectory(destParent);
+                }
+
+                File.Copy(sourceFile, destFile, overwrite: true);
+            }
+
+            selectedDirs.Add(fullCandidate);
+            installedNames.Add(candidate.FolderName);
+        }
+
+        return installedNames.Count > 0;
+    }
+
     private static bool IsValidModArchive(string path)
     {
         if (ArchiveExtractor.IsSevenZip(path))
@@ -3352,6 +3497,19 @@ public sealed class ModpackInstallService
             try
             {
                 using var archive = SharpCompress.Archives.SevenZip.SevenZipArchive.OpenArchive(path);
+                return archive.Entries.Any(entry => !entry.IsDirectory);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        if (ArchiveExtractor.IsRar(path))
+        {
+            try
+            {
+                using var archive = SharpCompress.Archives.Rar.RarArchive.OpenArchive(path);
                 return archive.Entries.Any(entry => !entry.IsDirectory);
             }
             catch
@@ -3368,6 +3526,12 @@ public sealed class ModpackInstallService
         if (ArchiveExtractor.IsSevenZip(archivePath))
         {
             ArchiveExtractor.ExtractSevenZipToDirectory(archivePath, destinationDirectory);
+            return;
+        }
+
+        if (ArchiveExtractor.IsRar(archivePath))
+        {
+            ArchiveExtractor.ExtractRarToDirectory(archivePath, destinationDirectory);
             return;
         }
 

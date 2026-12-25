@@ -18,6 +18,7 @@ public sealed class RemoteCatalogService
     private const int MaxNexusSearchBatch = 80;
     private const int MaxCurseforgeSearchBatch = 50;
     private const string NexusGameDomain = "stardewvalley";
+    private const string NexusStardewGameId = "1303";
     private readonly AppUserSettingsStore _settingsStore;
     private readonly HttpClient? _httpClientOverride;
     private CommunityLocalizationService? _localizationService;
@@ -26,7 +27,76 @@ public sealed class RemoteCatalogService
     private static HttpClient? _directHttpClient;
     private static string _httpClientProxySignature = string.Empty;
     private static readonly TimeSpan NexusAuthNotifyCooldown = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan CurseforgeBlockedCooldown = TimeSpan.FromMinutes(2);
     private DateTimeOffset _lastNexusAuthNotifiedAt = DateTimeOffset.MinValue;
+    private DateTimeOffset _curseforgeBlockedUntil = DateTimeOffset.MinValue;
+    private string _curseforgeBlockedProxyFingerprint = string.Empty;
+
+    public bool IsCurseforgeTemporarilyBlocked
+    {
+        get
+        {
+            if (DateTimeOffset.UtcNow >= _curseforgeBlockedUntil)
+            {
+                return false;
+            }
+
+            var currentFingerprint = GetCurrentProxyFingerprint();
+            if (!string.Equals(currentFingerprint, _curseforgeBlockedProxyFingerprint, StringComparison.Ordinal))
+            {
+                _curseforgeBlockedUntil = DateTimeOffset.MinValue;
+                _curseforgeBlockedProxyFingerprint = string.Empty;
+                return false;
+            }
+
+            return true;
+        }
+    }
+
+    private string GetCurrentProxyFingerprint()
+    {
+        try
+        {
+            var settings = _settingsStore.Load();
+            return $"{settings.EnableDownloadProxy}|{settings.DownloadProxyUrl?.Trim()}";
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    private void RecordCurseforgeBlockedIfApplicable(HttpStatusCode statusCode, string? responseBody)
+    {
+        if (statusCode != HttpStatusCode.Forbidden && statusCode != HttpStatusCode.TooManyRequests)
+        {
+            return;
+        }
+
+        var body = responseBody ?? string.Empty;
+        var looksLikeChallenge =
+            body.Contains("<html", StringComparison.OrdinalIgnoreCase) ||
+            body.Contains("<!DOCTYPE", StringComparison.OrdinalIgnoreCase) ||
+            body.Contains("cloudflare", StringComparison.OrdinalIgnoreCase) ||
+            body.Contains("cf-", StringComparison.OrdinalIgnoreCase);
+        if (!looksLikeChallenge)
+        {
+            return;
+        }
+
+        _curseforgeBlockedProxyFingerprint = GetCurrentProxyFingerprint();
+        _curseforgeBlockedUntil = DateTimeOffset.UtcNow.Add(CurseforgeBlockedCooldown);
+        LogDebug($"Curseforge/cooldown enabled for {(int)CurseforgeBlockedCooldown.TotalSeconds}s (status={(int)statusCode})");
+    }
+
+    private void ClearCurseforgeBlockedCooldown()
+    {
+        if (_curseforgeBlockedUntil != DateTimeOffset.MinValue)
+        {
+            _curseforgeBlockedUntil = DateTimeOffset.MinValue;
+            _curseforgeBlockedProxyFingerprint = string.Empty;
+        }
+    }
 
     public Action<string>? DebugLogger { get; set; }
 
@@ -408,6 +478,12 @@ public sealed class RemoteCatalogService
 
     private async Task<List<string>> FetchCurseforgeGameVersionsAsync()
     {
+        if (IsCurseforgeTemporarilyBlocked)
+        {
+            LogDebug("Curseforge/cooldown active, skipping GameVersions/curse");
+            return [];
+        }
+
         var url = $"https://api.curse.tools/v1/games/{StardewCurseforgeGameId}/versions";
         LogDebug($"GameVersions/curse request url={url}");
 
@@ -416,8 +492,11 @@ public sealed class RemoteCatalogService
         {
             var body = await SafeReadBodySnippetAsync(response, 240);
             LogDebug($"GameVersions/curse failed status={(int)response.StatusCode} {response.ReasonPhrase}, body={body}");
+            RecordCurseforgeBlockedIfApplicable(response.StatusCode, body);
             return [];
         }
+
+        ClearCurseforgeBlockedCooldown();
 
         await using var stream = await response.Content.ReadAsStreamAsync();
         using var doc = await JsonDocument.ParseAsync(stream);
@@ -740,7 +819,9 @@ public sealed class RemoteCatalogService
         return Deduplicate(results);
     }
 
-    public async Task<CatalogResourceDetails> GetResourceDetailsAsync(CatalogResourceIdentity identity)
+    public async Task<CatalogResourceDetails> GetResourceDetailsAsync(
+        CatalogResourceIdentity identity,
+        bool includeCommunityLocalization = true)
     {
         if (identity.ResourceId <= 0 && identity.Source == CatalogSource.Unknown)
         {
@@ -759,10 +840,12 @@ public sealed class RemoteCatalogService
             _ => CatalogResourceDetails.Empty
         };
 
-        return await ApplyCommunityLocalizationToDetailsAsync(identity, details);
+        return includeCommunityLocalization
+            ? await ApplyCommunityLocalizationToDetailsAsync(identity, details)
+            : details;
     }
 
-    private async Task<CatalogResourceDetails> ApplyCommunityLocalizationToDetailsAsync(
+    internal async Task<CatalogResourceDetails> ApplyCommunityLocalizationToDetailsAsync(
         CatalogResourceIdentity identity,
         CatalogResourceDetails details)
     {
@@ -970,6 +1053,12 @@ public sealed class RemoteCatalogService
 
     private async Task<List<RemoteSearchItem>> SearchCurseforgeModsAsync(string keyword, int pageSize = 20, int index = 0)
     {
+        if (IsCurseforgeTemporarilyBlocked)
+        {
+            LogDebug($"Curseforge/cooldown active, skipping Curseforge/search keyword='{keyword}'");
+            return [];
+        }
+
         var url = BuildCurseforgeSearchUrl(keyword, pageSize, index);
         LogDebug($"Curseforge/search request url={url}");
         try
@@ -981,8 +1070,11 @@ public sealed class RemoteCatalogService
             {
                 var errorBody = await SafeReadBodySnippetAsync(response, 300);
                 LogDebug($"Curseforge/search error body: {errorBody}");
+                RecordCurseforgeBlockedIfApplicable(response.StatusCode, errorBody);
                 return [];
             }
+
+            ClearCurseforgeBlockedCooldown();
 
             await using var stream = await response.Content.ReadAsStreamAsync();
             using var doc = await JsonDocument.ParseAsync(stream);
@@ -1080,6 +1172,12 @@ public sealed class RemoteCatalogService
         int pageSize = 20,
         int index = 0)
     {
+        if (IsCurseforgeTemporarilyBlocked)
+        {
+            LogDebug($"Curseforge/cooldown active, skipping Curseforge/modpacks keyword='{keyword}'");
+            return [];
+        }
+
         // 参考旧架构：通过 classId 过滤 Modpacks 分类，而非关键词拼接
         var modpackClassId = await TryGetModpackClassIdAsync();
         var normalizedPageSize = Math.Clamp(pageSize, 1, 50);
@@ -1091,9 +1189,13 @@ public sealed class RemoteCatalogService
             using var response = await GetWithRedirectAsync(url);
             if (!response.IsSuccessStatusCode)
             {
+                var errorBody = await SafeReadBodySnippetAsync(response, 300);
                 LogDebug($"Curseforge/modpacks failed status={(int)response.StatusCode} {response.ReasonPhrase}");
+                RecordCurseforgeBlockedIfApplicable(response.StatusCode, errorBody);
                 return [];
             }
+
+            ClearCurseforgeBlockedCooldown();
 
             await using var stream = await response.Content.ReadAsStreamAsync();
             using var doc = await JsonDocument.ParseAsync(stream);
@@ -1525,6 +1627,162 @@ public sealed class RemoteCatalogService
         return false;
     }
 
+    internal static bool TryParseNexusModIdQuery(string? keyword, out long modId)
+    {
+        modId = 0;
+        if (string.IsNullOrWhiteSpace(keyword))
+        {
+            return false;
+        }
+
+        var trimmed = keyword.Trim();
+        if (NexusSourceParser.TryParseModId(trimmed, out modId))
+        {
+            return true;
+        }
+
+        var candidate = trimmed;
+        if (candidate.StartsWith('#'))
+        {
+            candidate = candidate[1..].Trim();
+        }
+        else
+        {
+            foreach (var prefix in new[] { "nexusmods:", "nexus:", "mod:", "id:" })
+            {
+                if (candidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    candidate = candidate[prefix.Length..].Trim();
+                    break;
+                }
+            }
+        }
+
+        return long.TryParse(candidate, NumberStyles.None, CultureInfo.InvariantCulture, out modId) &&
+               modId > 0;
+    }
+
+    private async Task<List<RemoteSearchItem>> SearchNexusModByIdAsync(long modId, AppUserSettings settings)
+    {
+        var idString = modId.ToString(CultureInfo.InvariantCulture);
+        const string graphQlQuery = @"
+            query SearchModById($filter: ModsFilter, $count: Int) {
+                mods(filter: $filter, count: $count) {
+                    nodes {
+                        modId
+                        name
+                        summary
+                        description
+                        pictureUrl
+                        downloads
+                        category
+                        updatedAt
+                    }
+                }
+            }";
+
+        var requestBody = new
+        {
+            query = graphQlQuery,
+            variables = new
+            {
+                filter = new
+                {
+                    gameId = new[] { new { op = "EQUALS", value = NexusStardewGameId } },
+                    modId = new[] { new { op = "EQUALS", value = idString } }
+                },
+                count = 1
+            }
+        };
+
+        using (var doc = await ExecuteNexusGraphQlAsync(requestBody, settings))
+        {
+            if (doc != null)
+            {
+                var parsed = ParseNexusModsFromGraphQl(doc.RootElement);
+                if (parsed.Count > 0)
+                {
+                    return parsed;
+                }
+            }
+        }
+
+        try
+        {
+            using var modRequest = new HttpRequestMessage(
+                HttpMethod.Get,
+                $"https://api.nexusmods.com/v1/games/{NexusGameDomain}/mods/{modId}.json");
+            ApplyNexusHeaders(modRequest, settings);
+            using var modResponse = await GetHttpClient(settings).SendAsync(modRequest);
+            NexusApiRateLimitService.Record(modResponse.Headers);
+            if (IsUnauthorizedStatusCode(modResponse.StatusCode))
+            {
+                var body = await SafeReadBodySnippetAsync(modResponse, 260);
+                HandleNexusAuthExpired("Nexus/search-mod-by-id", settings, modResponse.StatusCode, body);
+                return [];
+            }
+
+            if (!modResponse.IsSuccessStatusCode)
+            {
+                return [];
+            }
+
+            await using var modStream = await modResponse.Content.ReadAsStreamAsync();
+            using var modDoc = await JsonDocument.ParseAsync(modStream);
+            var root = modDoc.RootElement;
+            var name = TryGetString(root, "name");
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return [];
+            }
+
+            var resolvedId = TryGetLong(root, "mod_id");
+            if (resolvedId <= 0)
+            {
+                resolvedId = modId;
+            }
+
+            var summary = FirstNonEmpty(TryGetString(root, "summary"), TryGetString(root, "description"));
+            var pictureUrl = FirstNonEmpty(TryGetString(root, "picture_url"), TryGetString(root, "pictureUrl"));
+            var downloads = TryGetLong(root, "mod_downloads");
+            if (downloads <= 0)
+            {
+                downloads = TryGetLong(root, "mod_unique_downloads");
+            }
+
+            var category = TryGetString(root, "category_id");
+            var versions = ParsePossibleGameVersions(summary);
+            return
+            [
+                new RemoteSearchItem
+                {
+                    ResourceId = resolvedId,
+                    Name = name,
+                    Summary = summary,
+                    Stat = BuildDownloadsMetric("downloads", downloads),
+                    TimeTag = BuildTimeTag(TryGetString(root, "updated_time")),
+                    IconUrl = pictureUrl,
+                    FullIconUrl = pictureUrl,
+                    ModType = NormalizeModTypeTag($"{category} {summary}"),
+                    SupportedGameVersions = versions,
+                    GameVersionTag = versions.FirstOrDefault() ?? string.Empty,
+                    Source = CatalogSource.NexusMods,
+                    SourceTagHint = "NexusMod"
+                }
+            ];
+        }
+        catch (Exception ex) when (IsNexusUnauthorizedMessage(ex.Message))
+        {
+            HandleNexusAuthExpired("Nexus/search-mod-by-id-ex", settings, null, ex.Message);
+            return [];
+        }
+        catch (Exception ex)
+        {
+            LogDebug($"Nexus/search-mod-by-id failed id={modId}: {ex.Message}");
+            return [];
+        }
+    }
+
     private async Task<List<RemoteSearchItem>> SearchNexusModsAsync(string keyword, AppUserSettings settings, int count = 20, int offset = 0)
     {
         if (!HasNexusCredential(settings))
@@ -1534,6 +1792,27 @@ public sealed class RemoteCatalogService
         }
 
         var normalized = string.IsNullOrWhiteSpace(keyword) ? string.Empty : keyword.Trim();
+        var isNexusUrl = NexusSourceParser.TryParseModId(normalized, out _);
+        if (TryParseNexusModIdQuery(normalized, out var parsedModId))
+        {
+            if (offset > 0)
+            {
+                return [];
+            }
+
+            var byId = await SearchNexusModByIdAsync(parsedModId, settings);
+            if (byId.Count > 0 || isNexusUrl)
+            {
+                return byId;
+            }
+        }
+
+        var cleanTerm = normalized.Trim('*').Trim();
+        var splitTokens = string.IsNullOrWhiteSpace(cleanTerm)
+            ? []
+            : cleanTerm.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
         var safeCount = Math.Clamp(count, 1, 80);
         var graphQlQuery = @"
             query SearchModsByGame($filter: ModsFilter, $sort: [ModsSort!], $offset: Int, $count: Int) {
@@ -1552,7 +1831,7 @@ public sealed class RemoteCatalogService
             }";
 
         var filterCandidates = new List<object>();
-        if (string.IsNullOrWhiteSpace(normalized))
+        if (string.IsNullOrWhiteSpace(cleanTerm))
         {
             filterCandidates.Add(new
             {
@@ -1561,22 +1840,29 @@ public sealed class RemoteCatalogService
         }
         else
         {
-            var wildcard = normalized.Contains('*') ? normalized : $"*{normalized}*";
-            var prefixWildcard = normalized.Contains('*') ? normalized : $"{normalized}*";
+            // Nexus GraphQL v2 WILDCARD treats literal '*' characters as part of the term and returns 0 results.
             filterCandidates.Add(new
             {
                 gameDomainName = new[] { new { op = "EQUALS", value = NexusGameDomain } },
-                name = new[] { new { op = "WILDCARD", value = wildcard } }
+                name = new[] { new { op = "WILDCARD", value = cleanTerm } }
+            });
+            if (splitTokens.Length >= 2)
+            {
+                filterCandidates.Add(new
+                {
+                    gameDomainName = new[] { new { op = "EQUALS", value = NexusGameDomain } },
+                    name = splitTokens.Select(token => new { op = "WILDCARD", value = token }).ToArray()
+                });
+            }
+            filterCandidates.Add(new
+            {
+                gameDomainName = new[] { new { op = "EQUALS", value = NexusGameDomain } },
+                nameStemmed = new[] { new { op = "MATCHES", value = cleanTerm } }
             });
             filterCandidates.Add(new
             {
                 gameDomainName = new[] { new { op = "EQUALS", value = NexusGameDomain } },
-                name = new[] { new { op = "WILDCARD", value = prefixWildcard } }
-            });
-            filterCandidates.Add(new
-            {
-                gameDomainName = new[] { new { op = "EQUALS", value = NexusGameDomain } },
-                name = new[] { new { op = "EQUALS", value = normalized } }
+                name = new[] { new { op = "EQUALS", value = cleanTerm } }
             });
         }
 
@@ -1613,7 +1899,7 @@ public sealed class RemoteCatalogService
             }
         }
 
-        if (string.IsNullOrWhiteSpace(normalized))
+        if (string.IsNullOrWhiteSpace(cleanTerm))
         {
             return [];
         }
@@ -1660,8 +1946,11 @@ public sealed class RemoteCatalogService
             }
 
             matchedFallbackItems.AddRange(batch.Where(item =>
-                item.Name.Contains(normalized, StringComparison.OrdinalIgnoreCase) ||
-                item.Summary.Contains(normalized, StringComparison.OrdinalIgnoreCase)));
+                item.Name.Contains(cleanTerm, StringComparison.OrdinalIgnoreCase) ||
+                item.Summary.Contains(cleanTerm, StringComparison.OrdinalIgnoreCase) ||
+                (splitTokens.Length >= 2 && splitTokens.All(token =>
+                    item.Name.Contains(token, StringComparison.OrdinalIgnoreCase) ||
+                    item.Summary.Contains(token, StringComparison.OrdinalIgnoreCase)))));
 
             rawOffset += batch.Count;
             if (batch.Count < requestCount)
@@ -1952,46 +2241,57 @@ public sealed class RemoteCatalogService
 
     private async Task<JsonDocument?> ExecuteNexusGraphQlAsync(object requestBody, AppUserSettings settings)
     {
-        try
+        var payload = JsonSerializer.Serialize(requestBody);
+        for (var attempt = 0; attempt < 2; attempt++)
         {
-            using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.nexusmods.com/v2/graphql")
+            try
             {
-                Content = new StringContent(JsonSerializer.Serialize(requestBody), Encoding.UTF8, "application/json")
-            };
-            ApplyNexusHeaders(request, settings);
+                using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.nexusmods.com/v2/graphql")
+                {
+                    Content = new StringContent(payload, Encoding.UTF8, "application/json")
+                };
+                ApplyNexusHeaders(request, settings);
 
-            using var response = await GetHttpClient(settings).SendAsync(request);
-            NexusApiRateLimitService.Record(response.Headers);
-            if (IsUnauthorizedStatusCode(response.StatusCode))
+                using var response = await GetHttpClient(settings).SendAsync(request);
+                NexusApiRateLimitService.Record(response.Headers);
+                if (IsUnauthorizedStatusCode(response.StatusCode))
+                {
+                    var body = await SafeReadBodySnippetAsync(response, 260);
+                    HandleNexusAuthExpired("Nexus/graphql-http", settings, response.StatusCode, body);
+                    return null;
+                }
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    var body = await SafeReadBodySnippetAsync(response, 260);
+                    LogDebug($"Nexus/graphql failed status={(int)response.StatusCode} {response.ReasonPhrase}, body={body}");
+                    return null;
+                }
+
+                await using var stream = await response.Content.ReadAsStreamAsync();
+                var doc = await JsonDocument.ParseAsync(stream);
+                if (TryExtractNexusGraphQlAuthError(doc.RootElement, out var authError))
+                {
+                    HandleNexusAuthExpired("Nexus/graphql-body", settings, null, authError);
+                    doc.Dispose();
+                    return null;
+                }
+
+                return doc;
+            }
+            catch (Exception ex) when (IsNexusUnauthorizedMessage(ex.Message))
             {
-                var body = await SafeReadBodySnippetAsync(response, 260);
-                HandleNexusAuthExpired("Nexus/graphql-http", settings, response.StatusCode, body);
+                HandleNexusAuthExpired("Nexus/graphql-ex", settings, null, ex.Message);
                 return null;
             }
-
-            if (!response.IsSuccessStatusCode)
+            catch (Exception ex) when (attempt == 0 && (ex is HttpRequestException or IOException or System.Net.WebException))
             {
-                var body = await SafeReadBodySnippetAsync(response, 260);
-                LogDebug($"Nexus/graphql failed status={(int)response.StatusCode} {response.ReasonPhrase}, body={body}");
-                return null;
+                LogDebug($"Nexus/graphql transient {ex.GetType().Name}: {ex.Message}, retrying once...");
+                await Task.Delay(250);
             }
-
-            await using var stream = await response.Content.ReadAsStreamAsync();
-            var doc = await JsonDocument.ParseAsync(stream);
-            if (TryExtractNexusGraphQlAuthError(doc.RootElement, out var authError))
-            {
-                HandleNexusAuthExpired("Nexus/graphql-body", settings, null, authError);
-                doc.Dispose();
-                return null;
-            }
-
-            return doc;
         }
-        catch (Exception ex) when (IsNexusUnauthorizedMessage(ex.Message))
-        {
-            HandleNexusAuthExpired("Nexus/graphql-ex", settings, null, ex.Message);
-            return null;
-        }
+
+        return null;
     }
 
     private static bool HasNexusCredential(AppUserSettings settings)

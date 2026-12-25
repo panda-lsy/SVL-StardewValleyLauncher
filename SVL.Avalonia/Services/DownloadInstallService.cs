@@ -301,6 +301,7 @@ public sealed class DownloadInstallService
         var installPath = Path.Combine(targetModsPath, safeName);
         var installedNames = new List<string>();
         var isArchive = IsArchiveFile(downloadedFilePath);
+        var isLocalizationOverlay = false;
 
         try
         {
@@ -313,31 +314,47 @@ public sealed class DownloadInstallService
                     // Mod 发布包常见为“发行包名/实际 Mod 目录/manifest.json”。
                     // 以 manifest 的父目录为安装根，避免 Mods/任务名/发行包名/...
                     // 这种游戏无法识别的多余嵌套；同时拒绝没有 manifest 的损坏/错误下载。
-                    if (!ModpackInstallService.InstallDownloadedModArchive(
-                        downloadedFilePath, targetModsPath, safeName, out var archiveInstalledNames))
+                    if (!ModpackInstallService.InstallDownloadedModArchiveWithKind(
+                        downloadedFilePath, targetModsPath, safeName, out var archiveInstalledNames, out isLocalizationOverlay))
                     {
-                        throw new InvalidDataException("Mod 压缩包中未找到有效的 manifest.json");
+                        throw new InvalidDataException("Mod 压缩包中未找到 manifest.json，且未匹配到已安装的对应 Mod 目录（归档已保留在下载目录，若为汉化/覆盖补丁请手动放入对应 Mod 的 i18n 目录）");
                     }
 
                     installedNames.AddRange(archiveInstalledNames);
-                    return;
                 }
-
-                // 压缩包安装由 ModpackInstallService 负责事务式替换。
-                // 只有普通文件安装才在复制前处理同名目录，避免损坏压缩包
-                // 替换前误删旧 Mod，导致新包安装失败后无法恢复。
-                if (Directory.Exists(installPath))
+                else
                 {
-                    if (!RecycleBinService.TryMoveToRecycleBin(installPath, out var recycleError))
+                    // 压缩包安装由 ModpackInstallService 负责事务式替换。
+                    // 只有普通文件安装才在复制前处理同名目录，避免损坏压缩包
+                    // 替换前误删旧 Mod，导致新包安装失败后无法恢复。
+                    if (Directory.Exists(installPath))
                     {
-                        throw new IOException($"无法将原有 Mod 移入回收站：{recycleError}");
+                        if (!RecycleBinService.TryMoveToRecycleBin(installPath, out var recycleError))
+                        {
+                            throw new IOException($"无法将原有 Mod 移入回收站：{recycleError}");
+                        }
                     }
+
+                    Directory.CreateDirectory(installPath);
+                    var targetFile = Path.Combine(installPath, Path.GetFileName(downloadedFilePath));
+                    File.Copy(downloadedFilePath, targetFile, true);
+                    installedNames.Add(safeName);
                 }
 
-                Directory.CreateDirectory(installPath);
-                var targetFile = Path.Combine(installPath, Path.GetFileName(downloadedFilePath));
-                File.Copy(downloadedFilePath, targetFile, true);
-                installedNames.Add(safeName);
+                // 来源凭证写入在后台线程执行，避免大模组目录递归扫描阻塞 Android UI 线程触发 ANR；
+                // 纯 i18n 汉化覆盖补丁跳过写入，保留底座 Mod 原有的 svl-source.json。
+                if (!isLocalizationOverlay)
+                {
+                    WriteSourceCredentials(
+                        targetModsPath,
+                        installedNames,
+                        sourcePlatform,
+                        sourceProjectId,
+                        sourceFileId,
+                        sourceDownloadUrl,
+                        sourceFileName,
+                        sourceRepository);
+                }
             }, cancellationToken);
         }
         catch (OperationCanceledException)
@@ -348,16 +365,6 @@ public sealed class DownloadInstallService
         {
             return DownloadInstallResult.Failed($"安装失败: {ex.Message}");
         }
-
-        WriteSourceCredentials(
-            targetModsPath,
-            installedNames,
-            sourcePlatform,
-            sourceProjectId,
-            sourceFileId,
-            sourceDownloadUrl,
-            sourceFileName,
-            sourceRepository);
 
         var primaryName = installedNames.FirstOrDefault() ?? safeName;
         return DownloadInstallResult.Success(Path.Combine(targetModsPath, primaryName), installedNames);
@@ -988,7 +995,8 @@ public sealed class DownloadInstallService
     private static bool IsArchiveFile(string path)
     {
         return ArchiveExtractor.IsZip(path) ||
-               ArchiveExtractor.IsSevenZip(path);
+               ArchiveExtractor.IsSevenZip(path) ||
+               ArchiveExtractor.IsRar(path);
     }
 
     private static void ExtractArchive(string archivePath, string destinationDirectory)
@@ -996,6 +1004,12 @@ public sealed class DownloadInstallService
         if (ArchiveExtractor.IsSevenZip(archivePath))
         {
             ArchiveExtractor.ExtractSevenZipToDirectory(archivePath, destinationDirectory);
+            return;
+        }
+
+        if (ArchiveExtractor.IsRar(archivePath))
+        {
+            ArchiveExtractor.ExtractRarToDirectory(archivePath, destinationDirectory);
             return;
         }
 

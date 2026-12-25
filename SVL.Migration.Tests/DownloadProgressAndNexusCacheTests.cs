@@ -5352,4 +5352,328 @@ public sealed class DownloadProgressAndNexusCacheTests
         using var writer = new StreamWriter(archive.CreateEntry(path).Open(), encoding);
         writer.Write(content);
     }
+
+    [TestMethod]
+    public void QueueUrlDownload_ShouldEnqueueAsSaveOnly()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "SVL.Avalonia", "ViewModels", "DownloadPageViewModel.cs")))
+            dir = dir.Parent;
+        Assert.IsNotNull(dir);
+
+        var text = File.ReadAllText(Path.Combine(dir.FullName, "SVL.Avalonia", "ViewModels", "DownloadPageViewModel.cs"));
+        var idx = text.IndexOf("private async Task QueueUrlDownload()", StringComparison.Ordinal);
+        Assert.IsTrue(idx >= 0, "Expected QueueUrlDownload() in DownloadPageViewModel.cs.");
+        var body = text.Substring(idx, Math.Min(1600, text.Length - idx));
+        StringAssert.Contains(body, "TaskKind = DownloadTaskKind.Generic,");
+        StringAssert.Contains(body, "TaskAction = DownloadTaskAction.SaveOnly,");
+    }
+
+    [TestMethod]
+    public void ModpackInstall_ValidatesAndOverlaysLocalizationPatchArchiveWithoutManifest()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "svl-i18n-overlay-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var modsPath = Path.Combine(root, "Mods");
+            var modDir = Path.Combine(modsPath, "PelipperTown.Mod");
+            var i18nDir = Path.Combine(modDir, "i18n");
+            Directory.CreateDirectory(i18nDir);
+            File.WriteAllText(Path.Combine(modDir, "manifest.json"), "{\"Name\":\"Pelipper Town\",\"UniqueID\":\"PelipperTown.Mod\",\"Version\":\"1.2.7\"}");
+            File.WriteAllText(Path.Combine(i18nDir, "default.json"), "{\"hello\":\"Hello\"}");
+
+            var patchZip = Path.Combine(root, "pt-zh.zip");
+            using (var zip = ZipFile.Open(patchZip, ZipArchiveMode.Create))
+            {
+                WriteArchiveText(zip, "PelipperTown.Mod/i18n/zh.json", "{\"hello\":\"你好\"}");
+            }
+
+            Assert.IsTrue(ModpackInstallService.IsValidModArchiveFile(patchZip));
+
+            var installMethod = typeof(ModpackInstallService).GetMethod("InstallDownloadedModArchive",
+                BindingFlags.Static | BindingFlags.NonPublic);
+            Assert.IsNotNull(installMethod);
+            object[] args = [patchZip, modsPath, "pt-zh", null!];
+            var ok = (bool)installMethod!.Invoke(null, args)!;
+            Assert.IsTrue(ok);
+            Assert.IsTrue(File.Exists(Path.Combine(modDir, "manifest.json")));
+            Assert.IsTrue(File.Exists(Path.Combine(i18nDir, "default.json")));
+            StringAssert.Contains(File.ReadAllText(Path.Combine(i18nDir, "zh.json")), "你好");
+
+            var badZip = Path.Combine(root, "error.zip");
+            using (var zip = ZipFile.Open(badZip, ZipArchiveMode.Create))
+            {
+                WriteArchiveText(zip, "error.html", "<html>not a mod</html>");
+            }
+
+            Assert.IsFalse(ModpackInstallService.IsValidModArchiveFile(badZip));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [TestMethod]
+    public void ArchiveExtractor_DetectsRar4AndRar5SignaturesOnly()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "svl-rar-sig-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var rar4 = Path.Combine(root, "v4.bin");
+            File.WriteAllBytes(rar4, [0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00, 0x01]);
+            Assert.IsTrue(SVL.Core.Platform.IO.ArchiveExtractor.IsRar(rar4));
+
+            var rar5 = Path.Combine(root, "v5.bin");
+            File.WriteAllBytes(rar5, [0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00]);
+            Assert.IsTrue(SVL.Core.Platform.IO.ArchiveExtractor.IsRar(rar5));
+
+            var html = Path.Combine(root, "fake.rar");
+            File.WriteAllText(html, "<!DOCTYPE html><html></html>");
+            Assert.IsFalse(SVL.Core.Platform.IO.ArchiveExtractor.IsRar(html));
+
+            var zip = Path.Combine(root, "sample.rar");
+            File.WriteAllBytes(zip, [0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00]);
+            Assert.IsFalse(SVL.Core.Platform.IO.ArchiveExtractor.IsRar(zip));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task HttpDownloadService_HtmlPayload_ReportsHtmlValidationHint()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "svl-html-validate-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var serverCts = new CancellationTokenSource();
+        var body = Encoding.UTF8.GetBytes("<!DOCTYPE html><html><body>Login required</body></html>");
+        var header = Encoding.ASCII.GetBytes(
+            $"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n");
+        var serverTask = Task.Run(async () =>
+        {
+            while (!serverCts.IsCancellationRequested)
+            {
+                TcpClient client;
+                try
+                {
+                    client = await listener.AcceptTcpClientAsync(serverCts.Token);
+                }
+                catch
+                {
+                    break;
+                }
+
+                try
+                {
+                    using (client)
+                    using (var stream = client.GetStream())
+                    {
+                        var reqBuf = new byte[4096];
+                        var totalRead = 0;
+                        while (totalRead < reqBuf.Length)
+                        {
+                            var read = await stream.ReadAsync(reqBuf.AsMemory(totalRead), serverCts.Token);
+                            if (read == 0)
+                            {
+                                break;
+                            }
+
+                            totalRead += read;
+                            var headerTextSoFar = Encoding.ASCII.GetString(reqBuf, 0, totalRead);
+                            if (headerTextSoFar.Contains("\r\n\r\n", StringComparison.Ordinal))
+                            {
+                                break;
+                            }
+                        }
+
+                        var reqText = Encoding.ASCII.GetString(reqBuf, 0, totalRead);
+                        var isHead = reqText.StartsWith("HEAD ", StringComparison.OrdinalIgnoreCase);
+                        await stream.WriteAsync(header, serverCts.Token);
+                        if (!isHead)
+                        {
+                            await stream.WriteAsync(body, serverCts.Token);
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+        });
+        try
+        {
+            var store = new AppUserSettingsStore(root);
+            store.Save(new AppUserSettings { EnableDownloadCache = true, DownloadSegmentThreads = 1 });
+            var service = new HttpDownloadService(store);
+            var target = Path.Combine(root, "mod.zip");
+            using var downloadCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var ex = await Assert.ThrowsExceptionAsync<InvalidDataException>(() =>
+                service.DownloadAsync($"http://127.0.0.1:{port}/mod.zip", target, onProgress: null, cancellationToken: downloadCts.Token, cacheValidator: _ => false));
+            StringAssert.Contains(ex.Message, "下载结果未通过文件校验");
+            StringAssert.Contains(ex.Message, "HTML");
+            Assert.IsFalse(File.Exists(target));
+        }
+        finally
+        {
+            serverCts.Cancel();
+            listener.Stop();
+            await serverTask;
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [TestMethod]
+    public void SessionLog_SafeLine_ShouldPreserveCatalogLoadLogsWhileRedactingRealSecrets()
+    {
+        var safeLine = typeof(SVL.Core.Platform.Diagnostics.SessionLog)
+            .GetMethod("SafeLine", BindingFlags.Static | BindingFlags.NonPublic);
+        Assert.IsNotNull(safeLine);
+
+        var sanitizedError = DownloadPageViewModel.SanitizeCatalogErrorForLog(
+            "An error occurred while sending the request to https://api.nexusmods.com/v2/graphql?key=abc.");
+        Assert.IsFalse(sanitizedError.Contains("://", StringComparison.Ordinal));
+        StringAssert.Contains(sanitizedError, "[url]");
+
+        var beginLine = "[12:00:01.000 +08:00] [SVL] [Catalog] Begin load req=42, category=Mods, initialLoad=False";
+        var failedLine = $"[12:00:02.000 +08:00] [SVL] [Catalog] Load failed req=42, errorType=HttpRequestException, error={sanitizedError}";
+        var endLine = "[12:00:02.001 +08:00] [SVL] [Catalog] End load req=42, hasItems=False";
+        Assert.AreEqual(beginLine, safeLine!.Invoke(null, [beginLine]));
+        Assert.AreEqual(failedLine, safeLine.Invoke(null, [failedLine]));
+        Assert.AreEqual(endLine, safeLine.Invoke(null, [endLine]));
+
+        var secretLine = "[12:00:03.000 +08:00] [SVL] header authorization: Bearer secret-value";
+        StringAssert.Contains((string)safeLine.Invoke(null, [secretLine])!, "已隐藏含链接或认证信息的日志");
+
+        var legacyTokenLine = "[12:00:03.000 +08:00] [SVL] Load failed token=42";
+        StringAssert.Contains((string)safeLine.Invoke(null, [legacyTokenLine])!, "已隐藏含链接或认证信息的日志");
+    }
+
+    private sealed class NullGameInstallPathLocator : SVL.Core.Platform.Abstractions.IGameInstallPathLocator
+    {
+        public string TryLocateSteamStardewPath() => null;
+        public string TryLocateGogStardewPath() => null;
+    }
+
+    [TestMethod]
+    public async Task DownloadInstallService_LocalizationOverlay_ShouldPreserveBaseModSourceCredential()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "svl-overlay-src-keep-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var modsPath = Path.Combine(root, "Mods");
+            var modDir = Path.Combine(modsPath, "PelipperTown.Mod");
+            var i18nDir = Path.Combine(modDir, "i18n");
+            Directory.CreateDirectory(i18nDir);
+            File.WriteAllText(Path.Combine(modDir, "manifest.json"), "{\"Name\":\"Pelipper Town\",\"UniqueID\":\"PelipperTown.Mod\",\"Version\":\"1.2.7\"}");
+            File.WriteAllText(Path.Combine(i18nDir, "default.json"), "{\"hello\":\"Hello\"}");
+            var originalSource = "{\"platform\":\"NexusMods\",\"projectId\":\"50344\",\"fileId\":\"180000\"}";
+            var sourcePath = Path.Combine(modDir, "svl-source.json");
+            File.WriteAllText(sourcePath, originalSource);
+
+            var patchZip = Path.Combine(root, "53049_184510.zip");
+            using (var zip = ZipFile.Open(patchZip, ZipArchiveMode.Create))
+            {
+                WriteArchiveText(zip, "PelipperTown.Mod/i18n/zh.json", "{\"hello\":\"你好\"}");
+            }
+
+            var installer = new DownloadInstallService(new NullGameInstallPathLocator())
+            {
+                CurrentModsPathResolver = () => modsPath
+            };
+
+            var result = await installer.InstallAsync(
+                patchZip,
+                "53049_184510.zip",
+                sourcePlatform: "NexusMods",
+                sourceProjectId: 53049,
+                sourceFileId: 184510,
+                sourceDownloadUrl: "svl-nexus-cache://53049/184510",
+                sourceFileName: "53049_184510.zip");
+
+            Assert.IsTrue(result.IsSuccess);
+            StringAssert.Contains(File.ReadAllText(Path.Combine(i18nDir, "zh.json")), "你好");
+            Assert.AreEqual(originalSource, File.ReadAllText(sourcePath));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task DownloadInstallService_InstallAsync_ShouldRunSourceCredentialWriteInsideBackgroundTask()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "svl-mod-bg-src-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var modsPath = Path.Combine(root, "Mods");
+            Directory.CreateDirectory(modsPath);
+            var modZip = Path.Combine(root, "50344_180000.zip");
+            using (var zip = ZipFile.Open(modZip, ZipArchiveMode.Create))
+            {
+                WriteArchiveText(zip, "SampleMod/manifest.json", "{\"Name\":\"Sample Mod\",\"UniqueID\":\"Example.Sample\",\"Version\":\"1.0.0\"}");
+            }
+
+            var installer = new DownloadInstallService(new NullGameInstallPathLocator())
+            {
+                CurrentModsPathResolver = () => modsPath
+            };
+
+            var result = await installer.InstallAsync(
+                modZip,
+                "50344_180000.zip",
+                sourcePlatform: "NexusMods",
+                sourceProjectId: 50344,
+                sourceFileId: 180000,
+                sourceDownloadUrl: "svl-nexus-cache://50344/180000",
+                sourceFileName: "50344_180000.zip");
+
+            Assert.IsTrue(result.IsSuccess);
+            var sourcePath = Path.Combine(modsPath, "SampleMod", "svl-source.json");
+            Assert.IsTrue(File.Exists(sourcePath));
+            StringAssert.Contains(File.ReadAllText(sourcePath), "\"projectId\": \"50344\"");
+
+            // Structural invariant: WriteSourceCredentials must execute inside Task.Run, not back on the UI thread.
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            while (dir != null && !File.Exists(Path.Combine(dir.FullName, "SVL.Avalonia", "Services", "DownloadInstallService.cs")))
+            {
+                dir = dir.Parent;
+            }
+            Assert.IsNotNull(dir, "Could not locate repository root.");
+            var src = File.ReadAllText(Path.Combine(dir.FullName, "SVL.Avalonia", "Services", "DownloadInstallService.cs"));
+            var taskRunIdx = src.IndexOf("await Task.Run(() =>", src.IndexOf("public async Task<DownloadInstallResult> InstallAsync("), StringComparison.Ordinal);
+            var writeIdx = src.IndexOf("WriteSourceCredentials(", taskRunIdx, StringComparison.Ordinal);
+            var catchIdx = src.IndexOf("catch (OperationCanceledException)", taskRunIdx, StringComparison.Ordinal);
+            Assert.IsTrue(taskRunIdx > 0 && writeIdx > taskRunIdx && writeIdx < catchIdx,
+                "WriteSourceCredentials must stay inside Task.Run in InstallAsync.");
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
 }

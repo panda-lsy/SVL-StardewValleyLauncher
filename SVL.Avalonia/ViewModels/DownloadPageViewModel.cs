@@ -3103,6 +3103,7 @@ public partial class DownloadPageViewModel : ObservableObject
             Status = "已加入队列（URL 下载）",
             Progress = 0,
             TaskKind = DownloadTaskKind.Generic,
+            TaskAction = DownloadTaskAction.SaveOnly,
             SourceUrl = uri.ToString(),
             OutputFilePath = targetFilePath,
             CanCancel = false,
@@ -3411,7 +3412,7 @@ public partial class DownloadPageViewModel : ObservableObject
                 diag.Contains("2400", StringComparison.Ordinal) ||
                 diag.Contains("898372", StringComparison.Ordinal))
             {
-                EmitLog($"[SMAPI路由] 疑似 SMAPI 但未识别: name={request.ResourceName}, id={request.ResourceId}, src={request.ResourceSource}, token={request.SourceToken}, isSmapi={request.IsSmapiResource}");
+                EmitLog($"[SMAPI路由] 疑似 SMAPI 但未识别: name={request.ResourceName}, id={request.ResourceId}, src={request.ResourceSource}, sourceKind={request.SourceToken}, isSmapi={request.IsSmapiResource}");
             }
 
             // Nexus Collection 安装：先选择 Base 路径和输入版本名，再入队
@@ -5463,7 +5464,7 @@ public partial class DownloadPageViewModel : ObservableObject
         // Clear previous category list now that the loading card is visible.
         CategoryItems.Clear();
         ClearSmapiSourceItems();
-        EmitLog($"[Catalog] Begin load token={loadToken}, category={SelectedCategory}, initialLoad={initialLoad}");
+        EmitLog($"[Catalog] Begin load req={loadToken}, category={SelectedCategory}, initialLoad={initialLoad}");
         OnPropertyChanged(nameof(HasNoCategoryItems));
         OnPropertyChanged(nameof(HasCategoryItems));
 
@@ -5521,7 +5522,7 @@ public partial class DownloadPageViewModel : ObservableObject
 
             if (loadToken != Volatile.Read(ref _catalogLoadToken))
             {
-                EmitLog($"[Catalog] Skip outdated token={loadToken}");
+                EmitLog($"[Catalog] Skip outdated req={loadToken}");
                 return;
             }
 
@@ -5563,7 +5564,15 @@ public partial class DownloadPageViewModel : ObservableObject
             {
                 if (results.Count == 0)
                 {
-                    Status = isHotModsLoad ? "未获取到热门 Mod，请调整来源后重试" : "未找到匹配 Mod";
+                    if (_remoteCatalogService.IsCurseforgeTemporarilyBlocked &&
+                        string.Equals(SelectedModSource?.Trim(), "Curseforge", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Status = "CurseForge 接口当前受 403 拦截，可切换来源为 NexusMods 或开启代理后重试";
+                    }
+                    else
+                    {
+                        Status = isHotModsLoad ? "未获取到热门 Mod，请调整来源后重试" : "未找到匹配 Mod";
+                    }
                     EmitLog("[Catalog] Mod list is empty after search/filter.");
                 }
                 else
@@ -5578,9 +5587,17 @@ public partial class DownloadPageViewModel : ObservableObject
             {
                 if (results.Count == 0)
                 {
-                    Status = isAutoHotCollectionsLoad
-                        ? "未获取到 Nexus 热门 Collection，请稍后重试"
-                        : (initialLoad ? "已加载，暂无可展示资源" : "未找到匹配资源");
+                    if (_remoteCatalogService.IsCurseforgeTemporarilyBlocked &&
+                        string.Equals(SelectedModpackSource?.Trim(), "Curseforge", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Status = "CurseForge 接口当前受 403 拦截，可切换来源为 NexusMods 或开启代理后重试";
+                    }
+                    else
+                    {
+                        Status = isAutoHotCollectionsLoad
+                            ? "未获取到 Nexus 热门 Collection，请稍后重试"
+                            : (initialLoad ? "已加载，暂无可展示资源" : "未找到匹配资源");
+                    }
                 }
                 else
                 {
@@ -5618,7 +5635,7 @@ public partial class DownloadPageViewModel : ObservableObject
             {
                 Status = $"资源加载失败: {message}";
             }
-            EmitLog($"[Catalog] Load failed token={loadToken}, error={ex.Message}");
+            EmitLog($"[Catalog] Load failed req={loadToken}, errorType={ex.GetType().Name}, error={SanitizeCatalogErrorForLog(ex.Message)}");
             CategoryItems.Clear();
             SearchResults.Clear();
             ClearSmapiSourceItems();
@@ -5631,9 +5648,19 @@ public partial class DownloadPageViewModel : ObservableObject
                 IsSearchingMods = false;
                 OnPropertyChanged(nameof(HasNoCategoryItems));
                 OnPropertyChanged(nameof(HasCategoryItems));
-                EmitLog($"[Catalog] End load token={loadToken}, hasItems={CategoryItems.Count > 0 || SmapiGithubItems.Count + SmapiNexusModsItems.Count + SmapiCurseforgeItems.Count > 0}");
+                EmitLog($"[Catalog] End load req={loadToken}, hasItems={CategoryItems.Count > 0 || SmapiGithubItems.Count + SmapiNexusModsItems.Count + SmapiCurseforgeItems.Count > 0}");
             }
         }
+    }
+
+    internal static string SanitizeCatalogErrorForLog(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return string.Empty;
+        }
+
+        return Regex.Replace(message, @"https?://\S+", "[url]", RegexOptions.IgnoreCase);
     }
 
     private void SyncCategoryItems(IEnumerable<ModSearchResultItem> results)

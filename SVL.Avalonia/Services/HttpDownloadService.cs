@@ -123,8 +123,12 @@ public sealed class HttpDownloadService
 
             if (!IsCacheArtifactValid(targetPath, cacheValidator))
             {
+                var isHtml = LooksLikeHtmlFile(targetPath);
                 TryDeleteFile(targetPath);
-                throw new InvalidDataException("下载结果未通过文件校验");
+                throw new InvalidDataException(
+                    isHtml
+                        ? "下载结果未通过文件校验（返回内容为 HTML 网页，可能需要登录或在浏览器下载）"
+                        : "下载结果未通过文件校验");
             }
 
             await DownloadFileCache.SaveAsync(cachePath, targetPath);
@@ -212,6 +216,33 @@ public sealed class HttpDownloadService
             HttpStatusCode.BadGateway or
             HttpStatusCode.ServiceUnavailable or
             HttpStatusCode.GatewayTimeout;
+    }
+
+    private static bool LooksLikeHtmlFile(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return false;
+            }
+
+            Span<byte> buffer = stackalloc byte[256];
+            using var stream = File.OpenRead(path);
+            var read = stream.Read(buffer);
+            if (read <= 0)
+            {
+                return false;
+            }
+
+            var header = Encoding.UTF8.GetString(buffer[..read]).TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
+            return header.StartsWith("<!doctype", StringComparison.OrdinalIgnoreCase) ||
+                   header.StartsWith("<html", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static bool IsCacheArtifactValid(string path, Func<string, bool>? cacheValidator)

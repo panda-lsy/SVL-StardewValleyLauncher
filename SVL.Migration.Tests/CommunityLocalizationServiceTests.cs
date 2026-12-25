@@ -448,4 +448,123 @@ public class CommunityLocalizationServiceTests
         Assert.AreEqual("Collections/200.json",
             CommunityLocalizationService.BuildRelativePath("collection", "", "200"));
     }
+
+    // ================================================================
+    // 负缓存 / 超时降级 / 短超时
+    // ================================================================
+
+    private sealed class StubHttpHandler(Func<System.Net.Http.HttpRequestMessage, System.Threading.CancellationToken, Task<System.Net.Http.HttpResponseMessage>> handler)
+        : System.Net.Http.HttpMessageHandler
+    {
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request,
+            System.Threading.CancellationToken cancellationToken) => handler(request, cancellationToken);
+    }
+
+    [TestMethod]
+    public async Task GetByRelativePathAsync_MissingEntry_ShouldBeNegativeCachedAndSkipRepeatNetworkCalls()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "svl-loc-negcache-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var store = new AppUserSettingsStore(root);
+            store.Save(new SVL.Avalonia.Models.AppUserSettings { LocalizationPreferredSource = "Gitee" });
+            var calls = 0;
+            using var client = new System.Net.Http.HttpClient(new StubHttpHandler((_, _) =>
+            {
+                Interlocked.Increment(ref calls);
+                return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.NotFound));
+            }));
+            var service = new CommunityLocalizationService(store, client);
+
+            var relPath = "Mods/NexusMods/test-missing-negcache-999991.json";
+            var first = await service.GetByRelativePathAsync(relPath);
+            Assert.IsNull(first);
+            Assert.AreEqual(2, calls, "First miss should probe both primary and fallback providers.");
+
+            var second = await service.GetByRelativePathAsync(relPath);
+            Assert.IsNull(second);
+            Assert.AreEqual(2, calls, "Second miss within TTL should hit negative cache without network calls.");
+
+            var forced = await service.GetByRelativePathAsync(relPath, forceRefresh: true);
+            Assert.IsNull(forced);
+            Assert.AreEqual(4, calls, "forceRefresh=true should bypass negative cache.");
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, true);
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task GetByRelativePathAsync_PrimaryTimeout_ShouldFallbackToSecondaryAndCooldownFailedProvider()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "svl-loc-cooldown-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var store = new AppUserSettingsStore(root);
+            store.Save(new SVL.Avalonia.Models.AppUserSettings { LocalizationPreferredSource = "GitHub" });
+            var githubCalls = 0;
+            var giteeCalls = 0;
+            var payload = JsonSerializer.Serialize(new CommunityLocalizationEntry
+            {
+                EntityType = "mod",
+                Platform = "NexusMods",
+                Id = "53049",
+                Name = new CommunityLocalizedText { ZhCn = "大嘴鸥镇 AI 汉化" }
+            });
+            using var client = new System.Net.Http.HttpClient(new StubHttpHandler((req, _) =>
+            {
+                var host = req.RequestUri?.Host ?? string.Empty;
+                if (host.Contains("githubusercontent", StringComparison.OrdinalIgnoreCase))
+                {
+                    Interlocked.Increment(ref githubCalls);
+                    throw new TaskCanceledException("Simulated timeout");
+                }
+
+                Interlocked.Increment(ref giteeCalls);
+                return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new System.Net.Http.StringContent(payload, System.Text.Encoding.UTF8, "application/json")
+                });
+            }));
+            var service = new CommunityLocalizationService(store, client);
+
+            var first = await service.GetByRelativePathAsync("Mods/NexusMods/test-cooldown-a.json");
+            Assert.IsNotNull(first);
+            Assert.AreEqual("大嘴鸥镇 AI 汉化", first!.Name.ZhCn);
+            Assert.AreEqual(1, githubCalls);
+            Assert.AreEqual(1, giteeCalls);
+
+            // Second different entry should skip cooled-down GitHub and go straight to Gitee.
+            var second = await service.GetByRelativePathAsync("Mods/NexusMods/test-cooldown-b.json");
+            Assert.IsNotNull(second);
+            Assert.AreEqual(1, githubCalls, "Failed provider should remain in cooldown for subsequent requests.");
+            Assert.AreEqual(2, giteeCalls);
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, true);
+            }
+        }
+    }
+
+    [TestMethod]
+    public void CreateHttpClient_ShouldUseShortTimeoutForResponsiveUi()
+    {
+        var field = typeof(CommunityLocalizationService).GetField(
+            "s_httpClient",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        Assert.IsNotNull(field);
+        var client = field!.GetValue(null) as System.Net.Http.HttpClient;
+        Assert.IsNotNull(client);
+        Assert.IsTrue(client!.Timeout <= TimeSpan.FromSeconds(5), $"Expected short timeout <= 5s, actual={client.Timeout}");
+    }
 }

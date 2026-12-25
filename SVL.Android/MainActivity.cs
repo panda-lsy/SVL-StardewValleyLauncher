@@ -58,10 +58,25 @@ public sealed class MainActivity : AvaloniaMainActivity<MobileApp>
         ReceiveNxm(intent);
     }
 
+    private const string NxmConsumedExtra = "svl.nxm.consumed";
+
     private static void ReceiveNxm(Intent? intent)
     {
-        if (intent?.Action == Intent.ActionView && intent.DataString is { } link)
+        if (intent is null ||
+            (intent.Flags & ActivityFlags.LaunchedFromHistory) != 0 ||
+            intent.GetBooleanExtra(NxmConsumedExtra, false))
+        {
+            return;
+        }
+
+        if (intent.Action == Intent.ActionView && intent.DataString is { } link)
+        {
+            // 立即标记并清空 Intent，防止进程 ANR 重启或从最近任务返回时重复回放陈旧 NXM 回调。
+            intent.PutExtra(NxmConsumedExtra, true);
+            intent.SetData(null);
+            intent.SetAction(null);
             MobileApp.ReceiveNxm(link);
+        }
     }
 
     public override bool DispatchTouchEvent(MotionEvent? ev)

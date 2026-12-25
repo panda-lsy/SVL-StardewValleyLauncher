@@ -1,4 +1,5 @@
 using SharpCompress.Archives;
+using SharpCompress.Archives.Rar;
 using SharpCompress.Archives.SevenZip;
 using SharpCompress.Common;
 using SharpCompress.Readers;
@@ -91,6 +92,43 @@ public static class ArchiveExtractor
     }
 
     /// <summary>
+    /// 当前归档是否为 RAR 文件（支持 RAR4 与 RAR5 文件签名）。
+    /// </summary>
+    public static bool IsRar(string? archivePath)
+    {
+        if (string.IsNullOrWhiteSpace(archivePath) || !File.Exists(archivePath))
+        {
+            return false;
+        }
+
+        try
+        {
+            // RAR4: 52 61 72 21 1A 07 00
+            // RAR5: 52 61 72 21 1A 07 01 00
+            Span<byte> signature = stackalloc byte[8];
+            using var stream = File.OpenRead(archivePath);
+            var read = stream.Read(signature);
+            if (read < 7 ||
+                signature[0] != 0x52 ||
+                signature[1] != 0x61 ||
+                signature[2] != 0x72 ||
+                signature[3] != 0x21 ||
+                signature[4] != 0x1A ||
+                signature[5] != 0x07)
+            {
+                return false;
+            }
+
+            return signature[6] == 0x00 ||
+                   (read >= 8 && signature[6] == 0x01 && signature[7] == 0x00);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// 使用 SharpCompress 解压 7z。不会跟随越界路径，避免恶意归档写出目标目录。
     /// </summary>
     public static void ExtractSevenZipToDirectory(string archivePath, string destinationDirectory)
@@ -105,7 +143,33 @@ public static class ArchiveExtractor
             .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
         using var archive = SevenZipArchive.OpenArchive(archivePath, new ReaderOptions());
-        foreach (var entry in archive.Entries)
+        ExtractEntriesSafely(archive.Entries, destinationRoot, "7z");
+    }
+
+    /// <summary>
+    /// 使用 SharpCompress 解压 RAR4/RAR5。不会跟随越界路径，避免恶意归档写出目标目录。
+    /// </summary>
+    public static void ExtractRarToDirectory(string archivePath, string destinationDirectory)
+    {
+        if (!File.Exists(archivePath))
+        {
+            throw new FileNotFoundException("归档文件不存在", archivePath);
+        }
+
+        Directory.CreateDirectory(destinationDirectory);
+        var destinationRoot = Path.GetFullPath(destinationDirectory)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
+        using var archive = RarArchive.OpenArchive(archivePath, new ReaderOptions());
+        ExtractEntriesSafely(archive.Entries, destinationRoot, "RAR");
+    }
+
+    private static void ExtractEntriesSafely(
+        IEnumerable<IArchiveEntry> entries,
+        string destinationRoot,
+        string archiveLabel)
+    {
+        foreach (var entry in entries)
         {
             if (string.IsNullOrWhiteSpace(entry.Key))
             {
@@ -118,7 +182,7 @@ public static class ArchiveExtractor
             var destinationPath = Path.GetFullPath(Path.Combine(destinationRoot, relativePath));
             if (!destinationPath.StartsWith(destinationRoot, StringComparison.OrdinalIgnoreCase))
             {
-                throw new InvalidDataException($"7z 归档包含越界路径: {entry.Key}");
+                throw new InvalidDataException($"{archiveLabel} 归档包含越界路径: {entry.Key}");
             }
 
             if (entry.IsDirectory)
