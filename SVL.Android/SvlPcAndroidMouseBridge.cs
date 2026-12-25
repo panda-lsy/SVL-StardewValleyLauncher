@@ -20,6 +20,9 @@ public static class SvlPcAndroidMouseBridge
     private static bool _pressSampled;
     private static bool _frameEmittedPress;
     private static bool _frameSawRelease;
+    private static bool _virtualLeft;
+    private static bool _virtualRight;
+    private static bool _virtualMiddle;
     [ThreadStatic]
     private static bool _inBridge;
 
@@ -78,6 +81,18 @@ public static class SvlPcAndroidMouseBridge
         }
     }
 
+    /// <summary>更新来自虚拟按键的鼠标左/中/右键按住状态。</summary>
+    public static void SetVirtualButtons(bool left, bool right, bool middle)
+    {
+        lock (Sync)
+        {
+            _virtualLeft = left;
+            _virtualRight = right;
+            _virtualMiddle = middle;
+            if (left || right || middle) _touched = true;
+        }
+    }
+
     public static MouseState GetState()
     {
         // 安卓原始 MouseState 的其他按键、滚轮等信息尽量保留。
@@ -108,8 +123,10 @@ public static class SvlPcAndroidMouseBridge
             }
 
             return new MouseState(_x, _y, unchecked(raw.ScrollWheelValue + _scrollWheel),
-                pressed ? ButtonState.Pressed : ButtonState.Released,
-                raw.MiddleButton, raw.RightButton, raw.XButton1, raw.XButton2);
+                pressed || _virtualLeft ? ButtonState.Pressed : ButtonState.Released,
+                _virtualMiddle ? ButtonState.Pressed : raw.MiddleButton,
+                _virtualRight ? ButtonState.Pressed : raw.RightButton,
+                raw.XButton1, raw.XButton2);
         }
     }
 
@@ -198,6 +215,7 @@ public static class SvlPcAndroidMouseBridge
             _x = _y = 0;
             if (resetScrollWheel) _scrollWheel = 0;
             _touched = _down = _releasePending = _pressSampled = _frameEmittedPress = _frameSawRelease = false;
+            _virtualLeft = _virtualRight = _virtualMiddle = false;
         }
     }
 }

@@ -31,6 +31,11 @@ internal sealed class PcTouchOverlay : View
     private bool _hiddenByIme;
     private bool _hiddenByUser;
     private int _svlPointerId = -1;
+    private int _svlKeyIndex = -1;
+    private float _svlDownX, _svlDownY, _svlDragOffsetX, _svlDragOffsetY;
+    private bool _svlDragging;
+    private bool _prevWheelUp;
+    private bool _prevWheelDown;
 
     // 游戏内实时编辑状态
     private bool _editing;
@@ -47,6 +52,9 @@ internal sealed class PcTouchOverlay : View
     public PcTouchProfiles Profiles => _profiles;
     public PcTouchLayout CurrentLayout => _layout;
     public PcTouchKey SelectedKey => _layout.Keys[Math.Clamp(_selectedIndex, 0, _layout.Keys.Length - 1)];
+    public bool CanRemoveSelectedKey => _layout.Keys.Length > 1 && !SelectedKey.IsSvlMenu;
+    public bool CanRebindSelectedKey => !SelectedKey.IsSvlMenu;
+    public bool IsKeyUsed(string keyCode) => _layout.Keys.Any(k => k.Key == keyCode);
 
     public void HideKeys(bool hidden)
     {
@@ -89,7 +97,7 @@ internal sealed class PcTouchOverlay : View
     {
         _layout = layout;
         _input = new PcTouchInput(layout);
-        _keys = layout.Keys.Select(k => k.IsStick || k.IsSvlMenu ? Keys.None : Enum.Parse<Keys>(k.Key)).ToArray();
+        _keys = layout.Keys.Select(k => k.IsStick || k.IsSvlMenu || k.IsMouse ? Keys.None : Enum.Parse<Keys>(k.Key)).ToArray();
         _selectedIndex = Math.Clamp(_selectedIndex, 0, Math.Max(0, layout.Keys.Length - 1));
         Alpha = _editing ? 1f : (float)layout.Opacity;
         PostInvalidateOnAnimation();
@@ -182,15 +190,75 @@ internal sealed class PcTouchOverlay : View
             status = "没有可继续添加的按键";
             return false;
         }
-        var point = (from y in new[] { .5, .68, .32, .86, .14 }
-                     from x in new[] { .5, .4, .6, .3, .7, .2, .8, .1, .9 }
-                     where _layout.HitTest(x * 2, y, 2, 1) < 0
-                     select new PcTouchKey(next, x, y, next == PcTouchKey.SvlMenu ? .10 : .14)).FirstOrDefault()
-            ?? new PcTouchKey(next, .5, .5, next == PcTouchKey.SvlMenu ? .10 : .14);
+        var point = FindOpenSlot(next);
         _selectedIndex = _layout.Keys.Length;
         ApplyLayoutState(_layout with { Keys = [.. _layout.Keys, point] });
         EditStateChanged?.Invoke();
         return true;
+    }
+
+    private PcTouchKey FindOpenSlot(string key)
+    {
+        var size = key == PcTouchKey.Stick ? .39 : key == PcTouchKey.SvlMenu ? .10 : .14;
+        return (from y in new[] { .5, .68, .32, .86, .14 }
+                from x in new[] { .5, .4, .6, .3, .7, .2, .8, .1, .9 }
+                where _layout.HitTest(x * 2, y, 2, 1) < 0
+                select new PcTouchKey(key, x, y, size)).FirstOrDefault()
+            ?? new PcTouchKey(key, .5, .5, size);
+    }
+
+    public bool AddSpecificKey(string keyCode, out string? status)
+    {
+        status = null;
+        if (!_editing || !PcTouchLayout.Choices.Contains(keyCode)) return false;
+        var existing = Array.FindIndex(_layout.Keys, k => k.Key == keyCode);
+        if (existing >= 0)
+        {
+            _selectedIndex = existing;
+            PostInvalidateOnAnimation();
+            EditStateChanged?.Invoke();
+            status = $"「{SelectedKey.Label}」已在布局中，已选中";
+            return true;
+        }
+        if (_layout.Keys.Length >= PcTouchLayout.MaxKeys)
+        {
+            status = "每个方案最多 24 个按键";
+            return false;
+        }
+        var point = FindOpenSlot(keyCode);
+        _selectedIndex = _layout.Keys.Length;
+        ApplyLayoutState(_layout with { Keys = [.. _layout.Keys, point] });
+        EditStateChanged?.Invoke();
+        status = $"已添加「{point.Label}」";
+        return true;
+    }
+
+    public bool RebindSelectedKey(string keyCode, out string? status)
+    {
+        status = null;
+        if (!_editing) return false;
+        if (SelectedKey.IsSvlMenu)
+        {
+            status = "SVL 图标为悬浮菜单入口，不可替换";
+            return false;
+        }
+        if (!PcTouchLayout.Choices.Contains(keyCode)) return false;
+        if (keyCode == SelectedKey.Key) return true;
+
+        var keys = _layout.Keys.ToArray();
+        var other = Array.FindIndex(keys, k => k.Key == keyCode);
+        if (other >= 0) keys[other] = Bind(keys[other], SelectedKey.Key);
+        keys[_selectedIndex] = Bind(SelectedKey, keyCode);
+        ApplyLayoutState(_layout with { Keys = keys });
+        EditStateChanged?.Invoke();
+        if (other >= 0) status = "已交换两个按键的位置";
+        return true;
+
+        static PcTouchKey Bind(PcTouchKey current, string value) => current with
+        {
+            Key = value,
+            Size = value == PcTouchKey.Stick ? .39 : value == PcTouchKey.SvlMenu ? .10 : current.IsStick ? .14 : current.Size
+        };
     }
 
     public bool RemoveSelectedKey(out string? status)
@@ -204,7 +272,7 @@ internal sealed class PcTouchOverlay : View
         }
         if (SelectedKey.IsSvlMenu)
         {
-            status = "建议保留 SVL 键以便随时打开菜单";
+            status = "SVL 图标为悬浮菜单入口，不可移除";
             return false;
         }
         var remaining = _layout.Keys.Where((_, i) => i != _selectedIndex).ToArray();
@@ -241,6 +309,8 @@ internal sealed class PcTouchOverlay : View
 
             if (key.IsSvlMenu)
             {
+                var isSvlDragging = !_editing && _svlDragging && i == _svlKeyIndex;
+                if (isSvlDragging) _paint.Alpha = 255;
                 var cx = x + side / 2;
                 var cy = y + side / 2;
                 _paint.Color = isSelected ? Color.Rgb(27, 157, 139) : isHeld ? Color.Rgb(27, 157, 139) : Color.Argb(220, 20, 34, 46);
@@ -265,8 +335,8 @@ internal sealed class PcTouchOverlay : View
                     _paint.TextSize = side * 0.30f;
                     canvas.DrawText("SVL", cx, y + (side - _paint.Ascent() - _paint.Descent()) / 2, _paint);
                 }
-                _paint.Color = isSelected ? Color.Gold : Color.Rgb(27, 157, 139);
-                _paint.StrokeWidth = Math.Max(2.5f, side / 32f);
+                _paint.Color = isSelected || isSvlDragging ? Color.Gold : Color.Rgb(27, 157, 139);
+                _paint.StrokeWidth = Math.Max(2.5f, side / (isSvlDragging ? 24f : 32f));
                 _paint.SetStyle(Paint.Style.Stroke);
                 canvas.DrawCircle(cx, cy, side / 2 - _paint.StrokeWidth / 2, _paint);
                 continue;
@@ -322,11 +392,27 @@ internal sealed class PcTouchOverlay : View
     {
         _buttons.Clear();
         _pressed.Clear();
+        bool vLeft = false, vRight = false, vMiddle = false;
+        bool wheelUp = false, wheelDown = false;
         for (var i = 0; i < _keys.Length; i++)
         {
-            if (_keys[i] == Keys.None || !_input.Held(i)) continue;
+            if (!_input.Held(i)) continue;
+            var key = _layout.Keys[i];
+            if (key.IsMouse)
+            {
+                switch (key.Key)
+                {
+                    case PcTouchKey.MouseLeft: vLeft = true; break;
+                    case PcTouchKey.MouseRight: vRight = true; break;
+                    case PcTouchKey.MouseMiddle: vMiddle = true; break;
+                    case PcTouchKey.MouseWheelUp: wheelUp = true; break;
+                    case PcTouchKey.MouseWheelDown: wheelDown = true; break;
+                }
+                continue;
+            }
+            if (_keys[i] == Keys.None) continue;
             _pressed.Add(_keys[i]);
-            if (!_layout.Keys[i].IsDirection) _buttons.Add(_keys[i]);
+            if (!key.IsDirection) _buttons.Add(_keys[i]);
         }
         var movement = _input.Stick.Movement;
         if ((movement & PcMovement.Up) != 0) _pressed.Add(Keys.W);
@@ -334,6 +420,11 @@ internal sealed class PcTouchOverlay : View
         if ((movement & PcMovement.Down) != 0) _pressed.Add(Keys.S);
         if ((movement & PcMovement.Right) != 0) _pressed.Add(Keys.D);
         SvlPcAndroidKeyboardBridge.SetKeys(_pressed, _buttons);
+        SvlPcAndroidMouseBridge.SetVirtualButtons(vLeft, vRight, vMiddle);
+        if (wheelUp && !_prevWheelUp) SvlPcAndroidMouseBridge.AddScrollWheel(120);
+        if (wheelDown && !_prevWheelDown) SvlPcAndroidMouseBridge.AddScrollWheel(-120);
+        _prevWheelUp = wheelUp;
+        _prevWheelDown = wheelDown;
         // Coalesce high-frequency touch move events into the next display frame.
         PostInvalidateOnAnimation();
     }
@@ -344,7 +435,12 @@ internal sealed class PcTouchOverlay : View
         if (_editing) return HandleEditTouch(e);
 
         var action = e.ActionMasked;
-        if (action == MotionEventActions.Cancel) { ResetInput(); return true; }
+        if (action == MotionEventActions.Cancel)
+        {
+            if (_svlDragging) PersistCurrentLayout();
+            ResetInput();
+            return true;
+        }
 
         // A captured pair owns the stream through the last Up, including a third
         // finger on the floating menu. Never reinterpret the remaining finger.
@@ -358,15 +454,22 @@ internal sealed class PcTouchOverlay : View
             return true;
         }
 
-        // 先检测 SVL 悬浮键，确保在任何模式下（包括隐藏普通按键）都能唤出菜单
+        // 先检测 SVL 悬浮键，确保在任何模式下（包括隐藏普通按键）都能唤出菜单或默认自由拖动
         var activeIndex = e.ActionIndex;
         var activeId = e.GetPointerId(activeIndex);
-        if (!_hiddenByIme && action is MotionEventActions.Down or MotionEventActions.PointerDown)
+        if (!_hiddenByIme && _svlPointerId < 0 && action is MotionEventActions.Down or MotionEventActions.PointerDown)
         {
             var hit = _layout.HitTest(e.GetX(activeIndex), e.GetY(activeIndex), Width, Height);
             if (hit >= 0 && _layout.Keys[hit].IsSvlMenu)
             {
+                var box = _layout.Keys[hit].Resolve(Width, Height);
                 _svlPointerId = activeId;
+                _svlKeyIndex = hit;
+                _svlDownX = e.GetX(activeIndex);
+                _svlDownY = e.GetY(activeIndex);
+                _svlDragOffsetX = _svlDownX - (float)(box.Left + box.Size / 2);
+                _svlDragOffsetY = _svlDownY - (float)(box.Top + box.Size / 2);
+                _svlDragging = false;
                 PostInvalidateOnAnimation();
                 return true;
             }
@@ -375,13 +478,20 @@ internal sealed class PcTouchOverlay : View
         {
             if (action is MotionEventActions.Up or MotionEventActions.PointerUp)
             {
+                var wasDragging = _svlDragging;
                 var hit = _layout.HitTest(e.GetX(activeIndex), e.GetY(activeIndex), Width, Height);
                 _svlPointerId = -1;
+                _svlKeyIndex = -1;
+                _svlDragging = false;
                 PostInvalidateOnAnimation();
-                if (hit >= 0 && _layout.Keys[hit].IsSvlMenu)
+                if (wasDragging)
+                    PersistCurrentLayout();
+                else if (hit >= 0 && _layout.Keys[hit].IsSvlMenu)
                     SvlMenuRequested?.Invoke();
+                return true;
             }
-            return true;
+            if (action != MotionEventActions.Move)
+                return true;
         }
 
         if (Zoom.Pending)
@@ -404,14 +514,20 @@ internal sealed class PcTouchOverlay : View
         if (action == MotionEventActions.Move)
         {
             bool changed = false;
+            bool svlMoved = false;
             for (var i = 0; i < e.PointerCount; i++)
             {
                 var pointer = e.GetPointerId(i);
-                if (pointer == _svlPointerId) continue;
+                if (pointer == _svlPointerId)
+                {
+                    svlMoved |= HandleSvlDragMove(e.GetX(i), e.GetY(i));
+                    continue;
+                }
                 if (pointer == _input.MouseId) SendMouse(e.GetX(i), e.GetY(i), action);
                 else changed |= _input.Move(pointer, e.GetX(i), e.GetY(i), Width, Height);
             }
             if (changed) PushKeys();
+            else if (svlMoved) PostInvalidateOnAnimation();
             return true;
         }
         var x = e.GetX(activeIndex);
@@ -480,6 +596,44 @@ internal sealed class PcTouchOverlay : View
             default:
                 return true;
         }
+    }
+
+    private bool HandleSvlDragMove(float px, float py)
+    {
+        if (_svlKeyIndex < 0 || _svlKeyIndex >= _layout.Keys.Length) return false;
+        if (!_svlDragging)
+        {
+            var slop = Math.Max(12f, (Resources?.DisplayMetrics?.Density ?? 2f) * 8f);
+            var dx = px - _svlDownX;
+            var dy = py - _svlDownY;
+            if (dx * dx + dy * dy < slop * slop) return false;
+            _svlDragging = true;
+        }
+
+        var keys = _layout.Keys.ToArray();
+        keys[_svlKeyIndex] = keys[_svlKeyIndex].WithClampedCenter(
+            px - _svlDragOffsetX, py - _svlDragOffsetY, Width, Height);
+        _layout = _layout with { Keys = keys };
+        _input.UpdateLayout(_layout);
+        return true;
+    }
+
+    private void PersistCurrentLayout()
+    {
+        try
+        {
+            _layout.Validate();
+            var nextProfiles = _profiles.Profiles.ToArray();
+            nextProfiles[_profiles.Active] = _layout;
+            var updated = _profiles with { Profiles = nextProfiles };
+            updated.Save(_profilePath);
+            _profiles = updated;
+        }
+        catch
+        {
+            // Keep moved position in memory even if disk write fails temporarily.
+        }
+        EditStateChanged?.Invoke();
     }
 
     private bool ShowGameKeys() => !_hiddenByIme && !_hiddenByUser;
@@ -569,6 +723,9 @@ internal sealed class PcTouchOverlay : View
         Zoom.End(cancel: true);
         RemoveCallbacks(_flushHold);
         _svlPointerId = -1;
+        _svlKeyIndex = -1;
+        _svlDragging = false;
+        _prevWheelUp = _prevWheelDown = false;
         _menuScroll.Reset();
         _input.Reset();
         SvlPcAndroidKeyboardBridge.Reset();

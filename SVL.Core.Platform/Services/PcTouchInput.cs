@@ -25,6 +25,7 @@ public readonly record struct PcStickPosition(double X, double Y, PcMovement Mov
 /// <summary>Touch ownership is stable across Android pointer-index changes. A key never becomes a mouse click.</summary>
 public sealed class PcTouchInput(PcTouchLayout layout)
 {
+    private PcTouchLayout _layout = layout;
     private readonly Dictionary<int, int> _owners = [];
     private int _stickId = -1;
     public int MouseId { get; private set; } = -1;
@@ -32,20 +33,22 @@ public sealed class PcTouchInput(PcTouchLayout layout)
     public bool Held(int index) => _owners.ContainsValue(index);
     public bool OwnsKey(int id) => _owners.ContainsKey(id);
 
+    public void UpdateLayout(PcTouchLayout next) => _layout = next;
+
     public void Begin(int id, double x, double y, double width, double height, bool keysEnabled = true)
     {
         if (id == MouseId || OwnsKey(id)) return;
-        var hit = keysEnabled ? layout.HitTest(x, y, width, height) : -1;
+        var hit = keysEnabled ? _layout.HitTest(x, y, width, height) : -1;
         if (hit < 0)
         {
             if (MouseId < 0) MouseId = id;
             return;
         }
-        if (layout.Keys[hit].IsStick)
+        if (_layout.Keys[hit].IsStick)
         {
             if (_stickId >= 0) return;
             _stickId = id;
-            Stick = PcStickPosition.FromTouch(layout.Keys[hit].Resolve(width, height), x, y);
+            Stick = PcStickPosition.FromTouch(_layout.Keys[hit].Resolve(width, height), x, y);
         }
         _owners[id] = hit;
     }
@@ -55,14 +58,14 @@ public sealed class PcTouchInput(PcTouchLayout layout)
         if (!_owners.TryGetValue(id, out var previous)) return false;
         if (_stickId == id)
         {
-            var next = PcStickPosition.FromTouch(layout.Keys[previous].Resolve(width, height), x, y);
+            var next = PcStickPosition.FromTouch(_layout.Keys[previous].Resolve(width, height), x, y);
             if (next == Stick) return false;
             Stick = next;
             return true;
         }
-        if (previous >= 0 && !layout.Keys[previous].IsDirection) return false;
-        var hit = layout.HitTest(x, y, width, height);
-        if (hit >= 0 && !layout.Keys[hit].IsDirection) hit = -1;
+        if (previous >= 0 && !_layout.Keys[previous].IsDirection) return false;
+        var hit = _layout.HitTest(x, y, width, height);
+        if (hit >= 0 && !_layout.Keys[hit].IsDirection) hit = -1;
         if (hit == previous) return false;
         _owners[id] = hit;
         return true;

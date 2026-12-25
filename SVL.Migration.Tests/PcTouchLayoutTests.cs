@@ -258,6 +258,152 @@ public sealed class PcTouchLayoutTests
         finally { dir.Delete(true); }
     }
 
+    [TestMethod]
+    public async Task MouseKeysAndExtendedKeyboardChoices_ValidateAndRoundTrip()
+    {
+        var keys = new PcTouchKey[]
+        {
+            new(PcTouchKey.MouseLeft, .1, .2, .12),
+            new(PcTouchKey.MouseRight, .25, .2, .12),
+            new(PcTouchKey.MouseMiddle, .4, .2, .12),
+            new(PcTouchKey.MouseWheelUp, .55, .2, .12),
+            new(PcTouchKey.MouseWheelDown, .7, .2, .12),
+            new("Up", .1, .5, .12),
+            new("LeftAlt", .25, .5, .12),
+            new("CapsLock", .4, .5, .12),
+            new("OemTilde", .55, .5, .12),
+            new("PageDown", .7, .5, .12)
+        };
+
+        var layout = new PcTouchLayout(1, "鼠标与扩展键", .7, keys);
+        layout.Validate();
+        Assert.IsTrue(keys.Take(5).All(k => k.IsMouse));
+        Assert.IsFalse(keys.Skip(5).Any(k => k.IsMouse));
+        Assert.AreEqual("左键", keys[0].Label);
+        Assert.AreEqual("右键", keys[1].Label);
+        Assert.AreEqual("中键", keys[2].Label);
+        Assert.AreEqual("滚轮↑", keys[3].Label);
+        Assert.AreEqual("滚轮↓", keys[4].Label);
+        Assert.AreEqual("↑", keys[5].Label);
+        Assert.AreEqual("Alt", keys[6].Label);
+        Assert.AreEqual("Caps", keys[7].Label);
+        Assert.AreEqual("`", keys[8].Label);
+        Assert.AreEqual("PgDn", keys[9].Label);
+
+        var copy = await PcTouchLayout.ImportAsync(new MemoryStream(layout.Export()));
+        CollectionAssert.AreEqual(keys, copy.Keys);
+    }
+
+    [TestMethod]
+    public void VirtualKeyPicker_ShouldAddSpecificKeyRebindAndSelectExistingWithoutDuplicates()
+    {
+        var dir = Directory.CreateTempSubdirectory("svl-vk-picker-");
+        try
+        {
+            var path = Path.Combine(dir.FullName, "pc-touch.json");
+            var vm = new KeymapPageViewModel(path, new TestDialogs());
+            vm.EnterFullScreenEditCommand.Execute(null);
+            var initialCount = vm.Layout.Keys.Length;
+
+            // Add mode: pick Right mouse button
+            vm.OpenAddKeyPickerCommand.Execute(null);
+            Assert.IsTrue(vm.IsKeyPickerOpen);
+            Assert.IsTrue(vm.IsKeyPickerAddMode);
+            vm.PickVirtualKeyCommand.Execute(PcTouchKey.MouseRight);
+            Assert.IsFalse(vm.IsKeyPickerOpen);
+            Assert.AreEqual(initialCount + 1, vm.Layout.Keys.Length);
+            Assert.AreEqual(PcTouchKey.MouseRight, vm.SelectedKey.Key);
+            Assert.IsTrue(vm.IsKeyUsed(PcTouchKey.MouseRight));
+
+            // Add mode: picking an existing key selects it without duplicating
+            vm.OpenAddKeyPickerCommand.Execute(null);
+            vm.PickVirtualKeyCommand.Execute("E");
+            Assert.AreEqual(initialCount + 1, vm.Layout.Keys.Length);
+            Assert.AreEqual("E", vm.SelectedKey.Key);
+
+            // Rebind mode: rebind selected E to MouseWheelUp
+            vm.OpenRebindPickerCommand.Execute(null);
+            Assert.IsTrue(vm.IsKeyPickerOpen);
+            Assert.IsFalse(vm.IsKeyPickerAddMode);
+            vm.PickVirtualKeyCommand.Execute(PcTouchKey.MouseWheelUp);
+            Assert.IsFalse(vm.IsKeyPickerOpen);
+            Assert.AreEqual(PcTouchKey.MouseWheelUp, vm.SelectedKey.Key);
+            Assert.IsFalse(vm.IsKeyUsed("E"));
+
+            // Exiting fullscreen edit closes picker
+            vm.OpenAddKeyPickerCommand.Execute(null);
+            Assert.IsTrue(vm.IsKeyPickerOpen);
+            vm.ExitFullScreenEditCommand.Execute(null);
+            Assert.IsFalse(vm.IsKeyPickerOpen);
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [TestMethod]
+    public void SvlMenuKey_CannotBeRemovedOrReplaced_ButCanBeDraggedAndClamped()
+    {
+        var dir = Directory.CreateTempSubdirectory("svl-menu-protect-");
+        try
+        {
+            var path = Path.Combine(dir.FullName, "pc-touch.json");
+            var vm = new KeymapPageViewModel(path, new TestDialogs());
+            var svlIndex = Array.FindIndex(vm.Layout.Keys, k => k.IsSvlMenu);
+            Assert.IsTrue(svlIndex >= 0);
+
+            vm.Selected = svlIndex;
+            Assert.IsFalse(vm.CanRemoveSelectedKey);
+            Assert.IsFalse(vm.CanRebindSelectedKey);
+
+            var countBefore = vm.Layout.Keys.Length;
+            vm.RemoveKeyCommand.Execute(null);
+            Assert.AreEqual(countBefore, vm.Layout.Keys.Length);
+            Assert.IsTrue(vm.SelectedKey.IsSvlMenu);
+
+            vm.Rebind("F");
+            Assert.IsTrue(vm.SelectedKey.IsSvlMenu);
+            Assert.IsFalse(vm.IsKeyUsed("F"));
+
+            vm.OpenRebindPickerCommand.Execute(null);
+            Assert.IsFalse(vm.IsKeyPickerOpen);
+
+            vm.Move(.6, .4);
+            Assert.AreEqual(.6, vm.SelectedKey.X, .0001);
+            Assert.AreEqual(.4, vm.SelectedKey.Y, .0001);
+            var reloaded = PcTouchProfiles.Load(path).Current.Keys.First(k => k.IsSvlMenu);
+            Assert.AreEqual(.6, reloaded.X, .0001);
+            Assert.AreEqual(.4, reloaded.Y, .0001);
+
+            var clamped = reloaded.WithClampedCenter(-50, 9999, 2000, 1000);
+            var box = clamped.Resolve(2000, 1000);
+            Assert.AreEqual(0, box.Left, .001);
+            Assert.AreEqual(1000, box.Top + box.Size, .001);
+        }
+        finally { dir.Delete(true); }
+    }
+
+    [TestMethod]
+    public void PcTouchInput_UpdateLayout_PreservesHeldStickAndButtons()
+    {
+        var layout = PcTouchLayout.WithJoystick();
+        var input = new PcTouchInput(layout);
+        // Hold joystick (0) and X button (1)
+        input.Begin(5, 310, 735, 2000, 1000);
+        input.Begin(7, 1680, 810, 2000, 1000);
+        Assert.IsTrue(input.Move(5, 440, 620, 2000, 1000));
+        var moveBefore = input.Stick.Movement;
+        Assert.AreEqual(PcMovement.Up | PcMovement.Right, moveBefore);
+        Assert.IsTrue(input.Held(1));
+
+        // Move SVL menu icon via UpdateLayout while fingers are held
+        var movedKeys = layout.Keys.Select(k => k.IsSvlMenu ? k with { X = .5, Y = .25 } : k).ToArray();
+        input.UpdateLayout(layout with { Keys = movedKeys });
+
+        Assert.AreEqual(moveBefore, input.Stick.Movement);
+        Assert.IsTrue(input.Held(1));
+        Assert.IsTrue(input.OwnsKey(5));
+        Assert.IsTrue(input.OwnsKey(7));
+    }
+
     private sealed class TestDialogs : IPlatformDialogBridge
     {
         public bool Confirm;

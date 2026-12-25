@@ -28,6 +28,8 @@ public sealed partial class KeymapPageViewModel : ObservableObject
     [ObservableProperty] private bool _isFullScreenEditing;
     [ObservableProperty] private bool _isEditorToolbarExpanded = true;
     [ObservableProperty] private bool _showHudGuides = true;
+    [ObservableProperty] private bool _isKeyPickerOpen;
+    [ObservableProperty] private bool _isKeyPickerAddMode;
 
     public PcTouchLayout Layout => _data.Current;
     public int ActiveIndex => _data.Active;
@@ -36,11 +38,15 @@ public sealed partial class KeymapPageViewModel : ObservableObject
     public string ActiveKindLabel => Layout.Keys.Any(k => k.IsStick) ? "摇杆" : "方向键";
     public string ActiveOpacityText => $"{Layout.Opacity:P0}";
     public string SelectedKeyLabel => SelectedKey.Label;
+    public string KeyPickerTitle => IsKeyPickerAddMode ? "添加按键（点击键位直接添加）" : $"更换键位 · 当前：{SelectedKey.Label}";
     public string FullScreenStatus => $"{Layout.Name} · {SelectedKey.Label} · 不透明度 {Layout.Opacity:P0}";
     public bool CanDeleteProfile => _data.Profiles.Length > 1 && !_loadFailed;
+    public bool CanRemoveSelectedKey => Layout.Keys.Length > 1 && !SelectedKey.IsSvlMenu;
+    public bool CanRebindSelectedKey => !SelectedKey.IsSvlMenu;
     public PcTouchKey SelectedKey => Layout.Keys[Math.Clamp(Selected, 0, Layout.Keys.Length - 1)];
     public IReadOnlyList<string> Choices { get; } = PcTouchLayout.Choices
         .Select(k => k == PcTouchKey.Stick ? "摇杆" : k == PcTouchKey.SvlMenu ? "SVL菜单" : k).ToArray();
+    public bool IsKeyUsed(string keyCode) => Layout.Keys.Any(k => k.Key == keyCode);
 
     public string Name
     {
@@ -90,6 +96,9 @@ public sealed partial class KeymapPageViewModel : ObservableObject
             OnPropertyChanged(nameof(Layout));
             OnPropertyChanged(nameof(SelectedKey));
             OnPropertyChanged(nameof(SelectedKeyLabel));
+            OnPropertyChanged(nameof(KeyPickerTitle));
+            OnPropertyChanged(nameof(CanRemoveSelectedKey));
+            OnPropertyChanged(nameof(CanRebindSelectedKey));
             OnPropertyChanged(nameof(ActiveOpacityText));
             OnPropertyChanged(nameof(FullScreenStatus));
             _refreshing = false;
@@ -100,8 +109,13 @@ public sealed partial class KeymapPageViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(SelectedKey));
         OnPropertyChanged(nameof(SelectedKeyLabel));
+        OnPropertyChanged(nameof(KeyPickerTitle));
+        OnPropertyChanged(nameof(CanRemoveSelectedKey));
+        OnPropertyChanged(nameof(CanRebindSelectedKey));
         OnPropertyChanged(nameof(FullScreenStatus));
     }
+
+    partial void OnIsKeyPickerAddModeChanged(bool value) => OnPropertyChanged(nameof(KeyPickerTitle));
 
     partial void OnIsFullScreenEditingChanged(bool value)
     {
@@ -112,6 +126,7 @@ public sealed partial class KeymapPageViewModel : ObservableObject
         }
         else
         {
+            IsKeyPickerOpen = false;
             Status = $"已保存 · {Layout.Name}（{Layout.Keys.Length} 个按键）";
         }
     }
@@ -137,6 +152,9 @@ public sealed partial class KeymapPageViewModel : ObservableObject
         OnPropertyChanged(nameof(ActiveOpacityText));
         OnPropertyChanged(nameof(CanDeleteProfile));
         OnPropertyChanged(nameof(SelectedKeyLabel));
+        OnPropertyChanged(nameof(KeyPickerTitle));
+        OnPropertyChanged(nameof(CanRemoveSelectedKey));
+        OnPropertyChanged(nameof(CanRebindSelectedKey));
         OnPropertyChanged(nameof(FullScreenStatus));
     }
 
@@ -159,6 +177,9 @@ public sealed partial class KeymapPageViewModel : ObservableObject
             OnPropertyChanged(nameof(Layout));
             OnPropertyChanged(nameof(SelectedKey));
             OnPropertyChanged(nameof(SelectedKeyLabel));
+            OnPropertyChanged(nameof(KeyPickerTitle));
+            OnPropertyChanged(nameof(CanRemoveSelectedKey));
+            OnPropertyChanged(nameof(CanRebindSelectedKey));
             OnPropertyChanged(nameof(ActiveOpacityText));
             OnPropertyChanged(nameof(FullScreenStatus));
             _refreshing = false;
@@ -186,6 +207,11 @@ public sealed partial class KeymapPageViewModel : ObservableObject
 
     public void Rebind(string key)
     {
+        if (SelectedKey.IsSvlMenu)
+        {
+            Status = "SVL 图标为悬浮菜单入口，不可替换";
+            return;
+        }
         if (key == "摇杆") key = PcTouchKey.Stick;
         else if (key == "SVL菜单") key = PcTouchKey.SvlMenu;
         if (_refreshing || key == SelectedKey.Key || !PcTouchLayout.Choices.Contains(key)) return;
@@ -223,6 +249,74 @@ public sealed partial class KeymapPageViewModel : ObservableObject
     private void ToggleHudGuides() => ShowHudGuides = !ShowHudGuides;
 
     [RelayCommand]
+    private void OpenAddKeyPicker()
+    {
+        if (Layout.Keys.Length >= PcTouchLayout.MaxKeys)
+        {
+            Status = "每个方案最多 24 个按键";
+            return;
+        }
+        IsKeyPickerAddMode = true;
+        IsKeyPickerOpen = true;
+    }
+
+    [RelayCommand]
+    private void OpenRebindPicker()
+    {
+        if (SelectedKey.IsSvlMenu)
+        {
+            Status = "SVL 图标为悬浮菜单入口，不可替换，可直接拖动调整位置";
+            return;
+        }
+        IsKeyPickerAddMode = false;
+        IsKeyPickerOpen = true;
+    }
+
+    [RelayCommand]
+    private void CloseKeyPicker() => IsKeyPickerOpen = false;
+
+    [RelayCommand]
+    private void PickVirtualKey(string? keyCode)
+    {
+        if (string.IsNullOrWhiteSpace(keyCode)) return;
+        if (IsKeyPickerAddMode) AddSpecificKey(keyCode);
+        else Rebind(keyCode);
+        IsKeyPickerOpen = false;
+    }
+
+    public void AddSpecificKey(string keyCode)
+    {
+        if (keyCode == "摇杆") keyCode = PcTouchKey.Stick;
+        else if (keyCode == "SVL菜单") keyCode = PcTouchKey.SvlMenu;
+        if (_refreshing || !PcTouchLayout.Choices.Contains(keyCode)) return;
+        var existing = Array.FindIndex(Layout.Keys, k => k.Key == keyCode);
+        if (existing >= 0)
+        {
+            Selected = existing;
+            Status = $"「{SelectedKey.Label}」已在布局中，已选中";
+            return;
+        }
+        if (Layout.Keys.Length >= PcTouchLayout.MaxKeys)
+        {
+            Status = "每个方案最多 24 个按键";
+            return;
+        }
+        var point = FindOpenSlot(keyCode);
+        Edit(Layout with { Keys = [.. Layout.Keys, point] }, Layout.Keys.Length);
+        Status = $"已添加「{point.Label}」";
+    }
+
+    private PcTouchKey FindOpenSlot(string key)
+    {
+        var size = key == PcTouchKey.Stick ? .39 : key == PcTouchKey.SvlMenu ? .10 : .14;
+        return (from y in new[] { .5, .68, .32, .86, .14 }
+                from x in new[] { .5, .4, .6, .3, .7, .2, .8, .1, .9 }
+                where Layout.HitTest(x * 2, y, 2, 1) < 0
+                select new PcTouchKey(key, x, y, size)).FirstOrDefault()
+            ?? new PcTouchKey(key, .5, .5, size);
+    }
+
+    [RelayCommand]
     private void Resize(string direction) =>
         Replace(SelectedKey.WithSize(SelectedKey.Size + (direction == "+" ? .01 : -.01)));
 
@@ -235,17 +329,14 @@ public sealed partial class KeymapPageViewModel : ObservableObject
     {
         if (Layout.Keys.Length >= PcTouchLayout.MaxKeys) { Status = "每个方案最多 24 个按键"; return; }
         var key = PcTouchLayout.Choices.First(k => k != PcTouchKey.Stick && Layout.Keys.All(existing => existing.Key != k));
-        var point = (from y in new[] { .5, .68, .32, .86, .14 }
-                     from x in new[] { .5, .4, .6, .3, .7, .2, .8, .1, .9 }
-                     where Layout.HitTest(x * 2, y, 2, 1) < 0
-                     select new PcTouchKey(key, x, y, key == PcTouchKey.SvlMenu ? .10 : .14)).FirstOrDefault()
-            ?? new PcTouchKey(key, .5, .5, key == PcTouchKey.SvlMenu ? .10 : .14);
+        var point = FindOpenSlot(key);
         Edit(Layout with { Keys = [.. Layout.Keys, point] }, Layout.Keys.Length);
     }
 
     [RelayCommand]
     private void RemoveKey()
     {
+        if (SelectedKey.IsSvlMenu) { Status = "SVL 图标为悬浮菜单入口，不可移除"; return; }
         if (Layout.Keys.Length == 1) { Status = "请至少保留一个按键"; return; }
         Edit(Layout with { Keys = Layout.Keys.Where((_, i) => i != Selected).ToArray() }, 0);
     }

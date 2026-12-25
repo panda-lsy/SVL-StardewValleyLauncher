@@ -8,19 +8,50 @@ public sealed record PcTouchKey(string Key, double X, double Y, double Size)
 {
     public const string Stick = "Joystick";
     public const string SvlMenu = "SVL";
+    public const string MouseLeft = "MouseLeft";
+    public const string MouseRight = "MouseRight";
+    public const string MouseMiddle = "MouseMiddle";
+    public const string MouseWheelUp = "MouseWheelUp";
+    public const string MouseWheelDown = "MouseWheelDown";
     [JsonIgnore] public bool IsStick => Key == Stick;
     [JsonIgnore] public bool IsSvlMenu => Key == SvlMenu;
+    [JsonIgnore] public bool IsMouse => Key is MouseLeft or MouseRight or MouseMiddle or MouseWheelUp or MouseWheelDown;
     [JsonIgnore] public bool IsDirection => Key is "W" or "A" or "S" or "D";
     public PcTouchKey WithSize(double value) => this with
         { Size = IsStick ? Math.Clamp(value, .20, .55) : Math.Clamp(value, .08, .25) };
+
+    public PcTouchKey WithClampedCenter(double cx, double cy, double width, double height)
+    {
+        if (width <= 0 || height <= 0) return this;
+        var half = Size * Math.Min(width, height) / 2;
+        var clampedX = Math.Clamp(cx, half, Math.Max(half, width - half));
+        var clampedY = Math.Clamp(cy, half, Math.Max(half, height - half));
+        return this with
+        {
+            X = Math.Clamp(clampedX / width, 0, 1),
+            Y = Math.Clamp(clampedY / height, 0, 1)
+        };
+    }
 
     [JsonIgnore]
     public string Label => Key switch
     {
         Stick => "摇杆",
         SvlMenu => "SVL",
-        "Escape" => "Esc", "LeftShift" => "Shift", "LeftControl" => "Ctrl",
+        MouseLeft => "左键",
+        MouseRight => "右键",
+        MouseMiddle => "中键",
+        MouseWheelUp => "滚轮↑",
+        MouseWheelDown => "滚轮↓",
+        "Escape" => "Esc", "LeftShift" => "Shift", "LeftControl" => "Ctrl", "LeftAlt" => "Alt",
+        "CapsLock" => "Caps", "Delete" => "Del", "Insert" => "Ins",
+        "PageUp" => "PgUp", "PageDown" => "PgDn",
+        "Up" => "↑", "Down" => "↓", "Left" => "←", "Right" => "→",
         "Back" => "⌫", "Space" => "空格", "Enter" => "↵",
+        "OemTilde" => "`", "OemMinus" => "-", "OemPlus" => "=",
+        "OemOpenBrackets" => "[", "OemCloseBrackets" => "]", "OemPipe" => "\\",
+        "OemSemicolon" => ";", "OemQuotes" => "'",
+        "OemComma" => ",", "OemPeriod" => ".", "OemQuestion" => "/",
         ['D', >= '0' and <= '9'] => Key[1..], _ => Key
     };
 
@@ -55,7 +86,13 @@ public sealed record PcTouchLayout(int Schema, string Name, double Opacity, PcTo
         "LeftControl", "Space", "Enter", "Back",
         "D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D0",
         "B", "G", "H", "I", "J", "K", "L", "N", "O", "P", "Q", "R", "T", "U", "V", "Y", "Z",
-        "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12"
+        "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11", "F12",
+        PcTouchKey.MouseLeft, PcTouchKey.MouseRight, PcTouchKey.MouseMiddle,
+        PcTouchKey.MouseWheelUp, PcTouchKey.MouseWheelDown,
+        "Up", "Down", "Left", "Right",
+        "LeftAlt", "CapsLock", "Delete", "Home", "End", "PageUp", "PageDown", "Insert",
+        "OemTilde", "OemMinus", "OemPlus", "OemOpenBrackets", "OemCloseBrackets", "OemPipe",
+        "OemSemicolon", "OemQuotes", "OemComma", "OemPeriod", "OemQuestion"
     ];
 
     public static PcTouchLayout Standard(string name = "双手布局") => new(1, name, .65,

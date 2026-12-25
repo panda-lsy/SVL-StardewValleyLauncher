@@ -26,13 +26,20 @@
       <Setter Property="Background" Value="#24D47748"/>
     </Style>
     <Style Selector="Button.fsTool">
-      <Setter Property="Padding" Value="9,4"/>
+      <Setter Property="Padding" Value="7,4"/>
       <Setter Property="MinHeight" Value="32"/>
       <Setter Property="FontSize" Value="12"/>
       <Setter Property="CornerRadius" Value="8"/>
       <Setter Property="Background" Value="#30FFFFFF"/>
       <Setter Property="Foreground" Value="White"/>
       <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+    <Style Selector="Button.fsTool:disabled">
+      <Setter Property="Opacity" Value="1"/>
+    </Style>
+    <Style Selector="Button.fsTool:disabled /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="#1CFFFFFF"/>
+      <Setter Property="Foreground" Value="#7AFFFFFF"/>
     </Style>
     <Style Selector="Button.fsDone">
       <Setter Property="Padding" Value="14,4"/>
@@ -42,6 +49,22 @@
       <Setter Property="Background" Value="#FF1B9D8B"/>
       <Setter Property="Foreground" Value="White"/>
       <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+    <Style Selector="Button.vkKey">
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="VerticalAlignment" Value="Stretch"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Margin" Value="1.5"/>
+      <Setter Property="Padding" Value="2,0"/>
+      <Setter Property="MinWidth" Value="0"/>
+      <Setter Property="MinHeight" Value="31"/>
+      <Setter Property="CornerRadius" Value="5"/>
+      <Setter Property="FontSize" Value="11"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Background" Value="#FF23323C"/>
+      <Setter Property="BorderBrush" Value="#44FFFFFF"/>
+      <Setter Property="Foreground" Value="#EEFFFFFF"/>
     </Style>
   </UserControl.Styles>
 
@@ -182,24 +205,25 @@
               VerticalAlignment="Top"
               Margin="0,58,0,0"
               CornerRadius="16"
-              Padding="8,6"
+              Padding="7,5"
               Background="#D4101A20"
               BorderBrush="#40FFFFFF"
               BorderThickness="1"
               IsVisible="{Binding IsEditorToolbarExpanded}">
-        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-          <ComboBox x:Name="KeyChoice"
-                    Width="84"
-                    MinHeight="32"
-                    FontSize="12"
-                    ItemsSource="{Binding Choices}"
-                    SelectionChanged="ChooseKey"/>
+        <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+          <Button Classes="fsTool"
+                  Content="{Binding SelectedKeyLabel, StringFormat=键位: {0} ▾}"
+                  IsEnabled="{Binding CanRebindSelectedKey}"
+                  Command="{Binding OpenRebindPickerCommand}"/>
           <Button Classes="fsTool" Content="缩小" Command="{Binding ResizeCommand}" CommandParameter="-"/>
           <Button Classes="fsTool" Content="放大" Command="{Binding ResizeCommand}" CommandParameter="+"/>
           <Button Classes="fsTool" Content="更淡" Command="{Binding FadeCommand}" CommandParameter="-"/>
           <Button Classes="fsTool" Content="更实" Command="{Binding FadeCommand}" CommandParameter="+"/>
-          <Button Classes="fsTool" Content="＋ 按键" Command="{Binding AddKeyCommand}"/>
-          <Button Classes="fsTool" Content="移除" Command="{Binding RemoveKeyCommand}"/>
+          <Button Classes="fsTool" Content="＋ 按键" Command="{Binding OpenAddKeyPickerCommand}"/>
+          <Button Classes="fsTool"
+                  Content="移除"
+                  IsEnabled="{Binding CanRemoveSelectedKey}"
+                  Command="{Binding RemoveKeyCommand}"/>
           <Button Classes="fsTool" Content="参考线" Command="{Binding ToggleHudGuidesCommand}"/>
           <Button Classes="fsTool" Content="收起" Command="{Binding ToggleEditorToolbarCommand}"/>
           <Button Classes="fsDone" Content="完成" Command="{Binding ExitFullScreenEditCommand}"/>
@@ -222,6 +246,56 @@
           <Button Classes="fsDone" Content="完成" Command="{Binding ExitFullScreenEditCommand}"/>
         </StackPanel>
       </Border>
+
+      <!-- FCL 风格虚拟键盘与鼠标键选择器（适配 800×360dp 横屏） -->
+      <Grid Background="#B0080E12"
+            IsVisible="{Binding IsKeyPickerOpen}"
+            PointerPressed="CloseKeyPickerBackdrop">
+        <Border HorizontalAlignment="Stretch"
+                VerticalAlignment="Center"
+                MaxWidth="756"
+                Margin="10,6"
+                Padding="10,8"
+                CornerRadius="12"
+                Background="#F4131E25"
+                BorderBrush="#48FFFFFF"
+                BorderThickness="1"
+                PointerPressed="KeyPickerCard_PointerPressed">
+          <Grid RowDefinitions="Auto,Auto">
+            <!-- 标题栏与图例 -->
+            <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,0,0,6">
+              <TextBlock Text="{Binding KeyPickerTitle}"
+                         FontSize="13"
+                         FontWeight="SemiBold"
+                         Foreground="White"
+                         TextTrimming="CharacterEllipsis"
+                         VerticalAlignment="Center"/>
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" Margin="10,0" VerticalAlignment="Center">
+                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                  <Border Width="10" Height="10" CornerRadius="2" Background="#FF1B9D8B" BorderBrush="Gold" BorderThickness="1.2"/>
+                  <TextBlock Text="当前选中" FontSize="10" Foreground="#CCFFFFFF" VerticalAlignment="Center"/>
+                </StackPanel>
+                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                  <Border Width="10" Height="10" CornerRadius="2" Background="#551B9D8B" BorderBrush="#FF1B9D8B" BorderThickness="1"/>
+                  <TextBlock Text="已在布局" FontSize="10" Foreground="#CCFFFFFF" VerticalAlignment="Center"/>
+                </StackPanel>
+              </StackPanel>
+              <Button Grid.Column="2"
+                      Classes="fsTool"
+                      Content="关闭"
+                      Padding="10,3"
+                      MinHeight="26"
+                      Command="{Binding CloseKeyPickerCommand}"/>
+            </Grid>
+
+            <!-- 主体：左侧 6 行比例键盘 + 右侧鼠标与特殊键区 -->
+            <Grid Grid.Row="1" ColumnDefinitions="*,Auto">
+              <StackPanel x:Name="VirtualKeyboardRows" Spacing="1" VerticalAlignment="Top"/>
+              <StackPanel x:Name="VirtualExtraKeysPanel" Grid.Column="1" Width="148" Margin="10,0,0,0" Spacing="3" VerticalAlignment="Top"/>
+            </Grid>
+          </Grid>
+        </Border>
+      </Grid>
     </Grid>
   </Grid>
 </UserControl>
