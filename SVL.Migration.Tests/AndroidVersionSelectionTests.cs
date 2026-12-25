@@ -541,12 +541,115 @@ public sealed class AndroidVersionSelectionTests
         }
     }
 
+    [TestMethod]
+    public void VersionSettingsPageViewModel_MobilePcLaunchPresets_ShouldSaveIsolatePerVersionAndReset()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-mobile-presets-");
+        var previous = PlatformInstalledGames.Current;
+        try
+        {
+            var pc = root.CreateSubdirectory("game-steam-99").FullName;
+            Directory.CreateDirectory(Path.Combine(pc, "Content"));
+            File.WriteAllText(Path.Combine(pc, "Stardew Valley.dll"), "fixture");
+
+            var v1 = Path.Combine(pc, "versions", "PackA");
+            var v2 = Path.Combine(pc, "versions", "PackB");
+            foreach (var v in new[] { v1, v2 })
+            {
+                Directory.CreateDirectory(Path.Combine(v, "Mods"));
+                Directory.CreateDirectory(Path.Combine(v, "smapi-internal"));
+                File.WriteAllText(Path.Combine(v, ".svl-steam-base"), "4.5.2");
+                File.WriteAllText(Path.Combine(v, PcSmapiInstance.Entry), "fixture");
+            }
+
+            var globalDisplayPath = Path.Combine(root.FullName, "pc-display.json");
+            var touchPath = Path.Combine(root.FullName, "pc-touch.json");
+            new PcDisplayOptions(RenderScalePercent: 75, MaxFps: 60, VSyncEnabled: true, AdaptiveShader: true, ShowFpsHud: false)
+                .Save(globalDisplayPath);
+            new PcTouchProfiles(0, [PcTouchLayout.WithJoystick("摇杆布局"), PcTouchLayout.Standard("双手布局")]).Save(touchPath);
+
+            var platform = new FakePlatform
+            {
+                Steam = pc,
+                DisplayFallbackPath = globalDisplayPath,
+                TouchProfilePath = touchPath
+            };
+            PlatformInstalledGames.Current = platform;
+
+            var config = root.CreateSubdirectory("config").FullName;
+            var store = new AppUserSettingsStore(config);
+            store.Save(new AppUserSettings { PreferredInstancePath = v1, PreferredLaunchMode = "SMAPI" });
+            var locale = new LocalizationService(store);
+            var images = new ImageResourceService(locale);
+            var vm = new VersionSettingsPageViewModel(store, new FakeLocator(), locale, images,
+                new DialogService(), new RemoteCatalogService(store), new SVL.Avalonia.Services.SmapiInstallService(),
+                new SmapiDownloadService(new HttpDownloadService(store), new NxmLinkParser()), new CommunityLocalizationService(store));
+
+            vm.ReloadFromSettings();
+            Assert.IsTrue(vm.IsMobilePc);
+            Assert.IsTrue(vm.ShowMobilePcLaunchPresets);
+            Assert.IsFalse(vm.ShowDesktopLaunchSettings);
+            Assert.IsFalse(vm.HasMobilePcPresetOverride);
+            Assert.AreEqual(3, vm.SelectedMobileRenderScaleIndex); // 75%
+            Assert.AreEqual(3, vm.MobileTouchProfileOptions.Count);
+
+            // Modify v1 presets (auto-saves to v1/svl-pc-display.json)
+            vm.SelectedMobileRenderScaleIndex = 5; // 50%
+            vm.SelectedMobileMaxFpsIndex = 4; // 120 FPS
+            vm.MobileVSyncEnabled = false;
+            vm.MobileAdaptiveShader = false;
+            vm.MobileShowFpsHud = true;
+            vm.SelectedMobileFpsHudPositionIndex = 2; // TopRight
+            vm.SelectedMobileTouchProfileIndex = 2; // 双手布局
+
+            Assert.IsTrue(vm.HasMobilePcPresetOverride);
+            var savedV1 = PcDisplayOptions.Load(PcDisplayOptions.GetVersionOptionsPath(v1));
+            Assert.AreEqual(50, savedV1.RenderScalePercent);
+            Assert.AreEqual(120, savedV1.MaxFps);
+            Assert.IsFalse(savedV1.VSyncEnabled);
+            Assert.IsFalse(savedV1.AdaptiveShader);
+            Assert.IsTrue(savedV1.ShowFpsHud);
+            Assert.AreEqual(PcFpsHudPosition.TopRight, savedV1.FpsHudPosition);
+            Assert.AreEqual("双手布局", savedV1.PreferredTouchProfileName);
+
+            // Switching to v2 must not inherit v1's override
+            var s = store.Load();
+            s.PreferredInstancePath = v2;
+            store.Save(s);
+            vm.ReloadFromSettings();
+            Assert.IsFalse(vm.HasMobilePcPresetOverride);
+            Assert.AreEqual(3, vm.SelectedMobileRenderScaleIndex); // back to global 75%
+            Assert.AreEqual(2, vm.SelectedMobileMaxFpsIndex); // 60 FPS
+            Assert.IsTrue(vm.MobileVSyncEnabled);
+            Assert.AreEqual(0, vm.SelectedMobileTouchProfileIndex); // follow global
+
+            // Switch back to v1 and reset override
+            s.PreferredInstancePath = v1;
+            store.Save(s);
+            vm.ReloadFromSettings();
+            Assert.IsTrue(vm.HasMobilePcPresetOverride);
+            vm.ResetMobilePcLaunchPresetsCommand.Execute(null);
+            Assert.IsFalse(vm.HasMobilePcPresetOverride);
+            Assert.IsFalse(File.Exists(PcDisplayOptions.GetVersionOptionsPath(v1)));
+            Assert.AreEqual(3, vm.SelectedMobileRenderScaleIndex);
+        }
+        finally
+        {
+            PlatformInstalledGames.Current = previous;
+            root.Delete(true);
+        }
+    }
+
     private sealed class FakePlatform : IPlatformInstalledGames
     {
         public string? Steam { get; set; }
+        public string? DisplayFallbackPath { get; set; }
+        public string? TouchProfilePath { get; set; }
         public (string Path, bool Smapi, bool Debug) Started { get; private set; }
         public Exception? LaunchError { get; set; }
         public bool SupportsPcGame(string path) => Steam != null && PcSmapiInstance.BaseOf(path) == Steam;
+        public string? GetPcDisplayOptionsFallbackPath() => DisplayFallbackPath;
+        public string? GetPcTouchProfilePath() => TouchProfilePath;
         public void LaunchPcGame(string path, bool smapi, bool debug)
         {
             if (LaunchError is not null) throw LaunchError;

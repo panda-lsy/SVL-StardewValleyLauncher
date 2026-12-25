@@ -704,6 +704,23 @@ public sealed class PcPerformanceTests
     }
 
     [TestMethod]
+    public void GlesRingBufferMath_ExactFillSignalsNextDrawEvenAtWrap()
+    {
+        var cursor = 0;
+        // The fence belongs to the next draw, after all of this segment's draws were issued.
+        for (var i = 0; i < 10; i++)
+        {
+            var seg = i % 4;
+            var first = PcGlesRingBufferMath.AllocatePersistentSlice(ref cursor, 100, 4, i % 2 == 0 ? 100 : 40);
+            Assert.AreEqual(new PersistentSlice(seg * 100, i == 0 ? -1 : (i - 1) % 4, i == 0 ? -1 : seg), first);
+            if (i % 2 != 0)
+                Assert.AreEqual(new PersistentSlice(seg * 100 + 40, -1, -1),
+                    PcGlesRingBufferMath.AllocatePersistentSlice(ref cursor, 100, 4, 60));
+            Assert.AreEqual((seg + 1) * 100, cursor);
+        }
+    }
+
+    [TestMethod]
     public void GlesRingBufferMath_PersistentRingSegmentsNeverCrossAndSignalFencesCorrectly()
     {
         var cursor = 0;
@@ -746,5 +763,369 @@ public sealed class PcPerformanceTests
             PcGlesRingBufferMath.AllocatePersistentSlice(ref cursor, 100, 1, 4));
         Assert.ThrowsException<ArgumentOutOfRangeException>(() =>
             PcGlesRingBufferMath.AllocatePersistentSlice(ref cursor, 100, 4, 101));
+    }
+
+    [TestMethod]
+    public void HarmonyIlPatchMath_FindsAndIdempotentlyFixesSpaceCoreInt32TimesSingleMulSites()
+    {
+        var ops = new List<IlOpDescriptor>
+        {
+            // 命中 #1
+            new(System.Reflection.Emit.OpCodes.Ldc_I4_4, false),
+            new(System.Reflection.Emit.OpCodes.Mul, false),
+            new(System.Reflection.Emit.OpCodes.Ldloc, true),
+            new(System.Reflection.Emit.OpCodes.Mul, false),
+            // 非法/非目标：ldc.r4 不匹配
+            new(System.Reflection.Emit.OpCodes.Ldc_R4, false),
+            new(System.Reflection.Emit.OpCodes.Mul, false),
+            new(System.Reflection.Emit.OpCodes.Ldloc, true),
+            new(System.Reflection.Emit.OpCodes.Mul, false),
+            // 命中 #2（ldloc.s）
+            new(System.Reflection.Emit.OpCodes.Ldc_I4_4, false),
+            new(System.Reflection.Emit.OpCodes.Mul, false),
+            new(System.Reflection.Emit.OpCodes.Ldloc_S, true),
+            new(System.Reflection.Emit.OpCodes.Mul, false),
+            // 非目标：int 局部变量不匹配
+            new(System.Reflection.Emit.OpCodes.Ldc_I4_4, false),
+            new(System.Reflection.Emit.OpCodes.Mul, false),
+            new(System.Reflection.Emit.OpCodes.Ldloc, false),
+            new(System.Reflection.Emit.OpCodes.Mul, false),
+            // 命中 #3
+            new(System.Reflection.Emit.OpCodes.Ldc_I4_4, false),
+            new(System.Reflection.Emit.OpCodes.Mul, false),
+            new(System.Reflection.Emit.OpCodes.Ldloc, true),
+            new(System.Reflection.Emit.OpCodes.Mul, false),
+        };
+
+        var sites = PcHarmonyIlPatchMath.FindInt32TimesSingleMulSites(ops);
+        CollectionAssert.AreEqual(new[] { 2, 10, 18 }, sites);
+
+        // 按逆序插入 conv.r4 / conv.i4 后再次扫描必须返回空（幂等）
+        for (var i = sites.Count - 1; i >= 0; i--)
+        {
+            var idx = sites[i];
+            ops.Insert(idx + 2, new IlOpDescriptor(System.Reflection.Emit.OpCodes.Conv_I4, false));
+            ops.Insert(idx, new IlOpDescriptor(System.Reflection.Emit.OpCodes.Conv_R4, false));
+        }
+        Assert.AreEqual(0, PcHarmonyIlPatchMath.FindInt32TimesSingleMulSites(ops).Count);
+
+        // 用真实 DynamicMethod 校验插入 conv.r4 / conv.i4 后 JIT 编译与运算结果均正确
+        var dm = new System.Reflection.Emit.DynamicMethod(
+            "ScaledIntMul", typeof(int), [typeof(int), typeof(float)]);
+        var il = dm.GetILGenerator();
+        var scaleLocal = il.DeclareLocal(typeof(float));
+        il.Emit(System.Reflection.Emit.OpCodes.Ldarg_1);
+        il.Emit(System.Reflection.Emit.OpCodes.Stloc, scaleLocal);
+        il.Emit(System.Reflection.Emit.OpCodes.Ldarg_0);
+        il.Emit(System.Reflection.Emit.OpCodes.Ldc_I4_4);
+        il.Emit(System.Reflection.Emit.OpCodes.Mul);
+        il.Emit(System.Reflection.Emit.OpCodes.Conv_R4);
+        il.Emit(System.Reflection.Emit.OpCodes.Ldloc, scaleLocal);
+        il.Emit(System.Reflection.Emit.OpCodes.Mul);
+        il.Emit(System.Reflection.Emit.OpCodes.Conv_I4);
+        il.Emit(System.Reflection.Emit.OpCodes.Ret);
+
+        var fn = (Func<int, float, int>)dm.CreateDelegate(typeof(Func<int, float, int>));
+        Assert.AreEqual(96, fn(16, 1.5f));
+    }
+
+    [TestMethod]
+    public void AndroidEnvironment_ConfiguresConcurrentMajorAndPowerOfTwoNursery()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "SVL.Android", "SVL.Android.csproj")))
+            dir = dir.Parent;
+        Assert.IsNotNull(dir, "Could not locate repository root containing SVL.Android/SVL.Android.csproj.");
+
+        var envPath = Path.Combine(dir.FullName, "SVL.Android", "AndroidEnvironment.txt");
+        Assert.IsTrue(File.Exists(envPath), "SVL.Android/AndroidEnvironment.txt must exist.");
+
+        var rawBytes = File.ReadAllBytes(envPath);
+        var hasUtf8Bom = rawBytes.Length >= 3 && rawBytes[0] == 0xEF && rawBytes[1] == 0xBB && rawBytes[2] == 0xBF;
+        Assert.IsFalse(hasUtf8Bom, "AndroidEnvironment.txt must not start with a UTF-8 BOM.");
+
+        var gcLines = File.ReadAllLines(envPath)
+            .Select(line => line.Trim())
+            .Where(line => !string.IsNullOrEmpty(line) && !line.StartsWith('#'))
+            .Where(line => line.StartsWith("MONO_GC_PARAMS=", StringComparison.Ordinal))
+            .ToArray();
+        Assert.AreEqual(1, gcLines.Length, "Expected exactly one MONO_GC_PARAMS entry.");
+
+        var value = gcLines[0]["MONO_GC_PARAMS=".Length..];
+        var parts = value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        CollectionAssert.Contains(parts, "major=marksweep-conc");
+        CollectionAssert.DoesNotContain(parts, "major=marksweep-conc-par");
+
+        var nurseryParts = parts.Where(p => p.StartsWith("nursery-size=", StringComparison.Ordinal)).ToArray();
+        Assert.AreEqual(1, nurseryParts.Length, "Expected exactly one nursery-size setting.");
+        var sizeToken = nurseryParts[0]["nursery-size=".Length..];
+        Assert.IsTrue(sizeToken.EndsWith('m'), $"Expected nursery-size in MiB, got '{sizeToken}'.");
+        Assert.IsTrue(int.TryParse(sizeToken[..^1], out var mib) && mib >= 16 && (mib & (mib - 1)) == 0,
+            $"nursery-size must be a power of two >= 16m, got '{sizeToken}'.");
+        Assert.AreEqual("16m", sizeToken);
+
+        var csprojText = File.ReadAllText(Path.Combine(dir.FullName, "SVL.Android", "SVL.Android.csproj"));
+        StringAssert.Contains(csprojText, "<AndroidEnvironment Include=\"AndroidEnvironment.txt\" Condition=\"'$(SvlGcNonConcurrent)' != 'true'\" />");
+        StringAssert.Contains(csprojText, "<AndroidEnvironment Include=\"AndroidEnvironment.NoConc.txt\" Condition=\"'$(SvlGcNonConcurrent)' == 'true'\" />");
+    }
+
+    [TestMethod]
+    public void AndroidEnvironmentNoConc_ConfiguresNonConcurrentFallbackWithSameNursery()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "SVL.Android", "SVL.Android.csproj")))
+            dir = dir.Parent;
+        Assert.IsNotNull(dir);
+
+        var envPath = Path.Combine(dir.FullName, "SVL.Android", "AndroidEnvironment.NoConc.txt");
+        Assert.IsTrue(File.Exists(envPath), "SVL.Android/AndroidEnvironment.NoConc.txt must exist.");
+
+        var rawBytes = File.ReadAllBytes(envPath);
+        var hasUtf8Bom = rawBytes.Length >= 3 && rawBytes[0] == 0xEF && rawBytes[1] == 0xBB && rawBytes[2] == 0xBF;
+        Assert.IsFalse(hasUtf8Bom, "AndroidEnvironment.NoConc.txt must not start with a UTF-8 BOM.");
+
+        var gcLines = File.ReadAllLines(envPath)
+            .Select(line => line.Trim())
+            .Where(line => !string.IsNullOrEmpty(line) && !line.StartsWith('#'))
+            .Where(line => line.StartsWith("MONO_GC_PARAMS=", StringComparison.Ordinal))
+            .ToArray();
+        Assert.AreEqual(1, gcLines.Length);
+        CollectionAssert.AreEquivalent(
+            new[] { "major=marksweep", "nursery-size=16m" },
+            gcLines[0]["MONO_GC_PARAMS=".Length..].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+    }
+
+    [TestMethod]
+    public void DrawFrameStamp_DeduplicatesWithinFrameAndExpiresNextDrawFrame()
+    {
+        var stamp = new PcDrawFrameStamp();
+        Assert.AreEqual(-1L, stamp.ReadForFrame(10));
+
+        // 同一渲染帧内写入后读回 tick，继续防止同帧双绘
+        stamp.Record(100, 10);
+        Assert.AreEqual(100L, stamp.ReadForFrame(10));
+
+        // 跨入下一渲染帧（120 FPS 解耦下 Game1.ticks 仍为 100）必须返回 -1，避免隔帧跳过频闪
+        Assert.AreEqual(-1L, stamp.ReadForFrame(11));
+
+        // 在帧 11 再次写入后，仅在帧 11 内有效，帧 12 自动失效
+        stamp.Record(100, 11);
+        Assert.AreEqual(100L, stamp.ReadForFrame(11));
+        Assert.AreEqual(-1L, stamp.ReadForFrame(12));
+    }
+
+    [TestMethod]
+    public void PcLaunchFailure_FirstFrameTimeout_AllowsLargeSmapiModpacks()
+    {
+        Assert.AreEqual(90, PcLaunchFailure.GetFirstFrameTimeoutSeconds(isSmapi: false));
+        Assert.AreEqual(300, PcLaunchFailure.GetFirstFrameTimeoutSeconds(isSmapi: true));
+
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "SVL.Android", "PcGameHostProbeActivity.cs")))
+            dir = dir.Parent;
+        Assert.IsNotNull(dir, "Could not locate repository root containing SVL.Android/PcGameHostProbeActivity.cs.");
+
+        var activityText = File.ReadAllText(Path.Combine(dir.FullName, "SVL.Android", "PcGameHostProbeActivity.cs"));
+        StringAssert.Contains(activityText, "RenderOnUIThread = false;");
+        var gfxCompatText = File.ReadAllText(Path.Combine(dir.FullName, "SVL.Android", "SvlPcGraphicsApiCompat.cs"));
+        StringAssert.Contains(gfxCompatText, "ForceSetFullScreen");
+        StringAssert.Contains(gfxCompatText, "PrefixForceSetFullScreen");
+    }
+
+    [TestMethod]
+    public void PcGameHost_BackgroundRenderThread_PreservesStartupOrderAndForegroundInvariants()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "SVL.Android", "PcGameHostProbeActivity.cs")))
+            dir = dir.Parent;
+        Assert.IsNotNull(dir, "Could not locate repository root containing SVL.Android/PcGameHostProbeActivity.cs.");
+
+        var activityText = File.ReadAllText(Path.Combine(dir.FullName, "SVL.Android", "PcGameHostProbeActivity.cs"));
+        StringAssert.Contains(activityText, "RenderOnUIThread = false;");
+        var resumeIdx = activityText.IndexOf("SvlResumeGame();", StringComparison.Ordinal);
+        var runIdx = activityText.IndexOf("_game.Run();", StringComparison.Ordinal);
+        Assert.IsTrue(resumeIdx >= 0 && runIdx >= 0, "StartGame must call both SvlResumeGame() and _game.Run().");
+        Assert.IsTrue(resumeIdx < runIdx, "SvlResumeGame() must precede _game.Run() under RenderOnUIThread = false.");
+        StringAssert.Contains(activityText, "rendering?.IsCompleted == true");
+
+        var pacingText = File.ReadAllText(Path.Combine(dir.FullName, "SVL.Android", "SvlPcFramePacingCompat.cs"));
+        StringAssert.Contains(pacingText, "IsBackground = false");
+        StringAssert.Contains(pacingText, "TrySyncStardewMainThreadId");
+        StringAssert.Contains(pacingText, "EndFrameLoop");
+
+        var hooksText = File.ReadAllText(Path.Combine(dir.FullName, "SVL.Android", "SvlPcMonoGameCompatHooks.cs"));
+        StringAssert.Contains(hooksText, "EnqueueTextInput");
+        StringAssert.Contains(hooksText, "FlushPendingTextInput");
+
+        var fastPathText = File.ReadAllText(Path.Combine(dir.FullName, "SVL.Android", "SvlPcGlesFastPath.cs"));
+        StringAssert.Contains(fastPathText, "GlAlreadySignaled");
+        StringAssert.Contains(fastPathText, "GlConditionSatisfied");
+        StringAssert.Contains(fastPathText, "_glClientWaitSync(waitFence, 0u, 0UL)");
+        StringAssert.Contains(fastPathText, "if (mask == 1)");
+        StringAssert.Contains(fastPathText, "_windowSamplerSkips++");
+    }
+
+    [TestMethod]
+    public void PcGlesRingBufferMath_PersistentMultiWrapAndInvalidArgs_BehaveDeterministically()
+    {
+        const int segVerts = 16;
+        const int segCount = 4;
+        var cursor = 0;
+
+        // 连续 8 轮完整切段（2 圈以上），验证 BaseVertex / CompletedSegment / WaitSegment 严格按模递增
+        var first = PcGlesRingBufferMath.AllocatePersistentSlice(ref cursor, segVerts, segCount, segVerts);
+        Assert.AreEqual(new PersistentSlice(0, -1, -1), first);
+        Assert.AreEqual(segVerts, cursor);
+
+        for (var step = 1; step <= segCount * 2; step++)
+        {
+            var expectedPrev = (step - 1) % segCount;
+            var expectedNext = step % segCount;
+            var slice = PcGlesRingBufferMath.AllocatePersistentSlice(ref cursor, segVerts, segCount, segVerts);
+            Assert.AreEqual(new PersistentSlice(expectedNext * segVerts, expectedPrev, expectedNext), slice);
+            Assert.AreEqual((expectedNext + 1) * segVerts, cursor);
+        }
+
+        // 异常游标（负数/越界）必须安全重置到 0 段起始处
+        cursor = -5;
+        Assert.AreEqual(new PersistentSlice(0, -1, 0),
+            PcGlesRingBufferMath.AllocatePersistentSlice(ref cursor, segVerts, segCount, 4));
+        Assert.AreEqual(4, cursor);
+
+        cursor = segVerts * segCount + 1;
+        Assert.AreEqual(new PersistentSlice(0, -1, 0),
+            PcGlesRingBufferMath.AllocatePersistentSlice(ref cursor, segVerts, segCount, 6));
+        Assert.AreEqual(6, cursor);
+
+        // 非法参数必须抛出 ArgumentOutOfRangeException
+        Assert.ThrowsException<ArgumentOutOfRangeException>(() =>
+        {
+            var c = 0;
+            PcGlesRingBufferMath.AllocatePersistentSlice(ref c, 0, segCount, 1);
+        });
+        Assert.ThrowsException<ArgumentOutOfRangeException>(() =>
+        {
+            var c = 0;
+            PcGlesRingBufferMath.AllocatePersistentSlice(ref c, segVerts, 1, 1);
+        });
+        Assert.ThrowsException<ArgumentOutOfRangeException>(() =>
+        {
+            var c = 0;
+            PcGlesRingBufferMath.AllocatePersistentSlice(ref c, segVerts, segCount, 0);
+        });
+        Assert.ThrowsException<ArgumentOutOfRangeException>(() =>
+        {
+            var c = 0;
+            PcGlesRingBufferMath.AllocatePersistentSlice(ref c, segVerts, segCount, segVerts + 1);
+        });
+    }
+
+    [TestMethod]
+    public void EngineAndShaderStats_ResetAndInvalidInputs_AreSafeAndOmitEmptyBuckets()
+    {
+        var engine = new PcEngineProfileStats();
+        Assert.IsFalse(engine.HasAnySamples);
+        Assert.AreEqual(string.Empty, engine.FormatSummary(1000));
+
+        engine.RecordTime((PcEngineBucket)99, 100);
+        engine.RecordTimeRange(PcEngineBucket.World, 500, 400); // negative delta ignored
+        engine.RecordTimeRange(PcEngineBucket.Hud, 100, 100);   // zero delta ignored
+        engine.RecordBatch(elapsedTicks: 0, allocatedBytes: -10);
+        engine.EndFrame();
+        Assert.IsTrue(engine.HasAnySamples);
+        Assert.AreEqual(string.Empty, engine.FormatSummary(0));
+        engine.Reset();
+        Assert.AreEqual(0, engine.Frames);
+        Assert.IsFalse(engine.HasAnySamples);
+
+        var stage = new PcShaderStageStats();
+        Assert.IsFalse(stage.HasAnySamples);
+        stage.Record((PcShaderStage)99, 50);
+        stage.Record(PcShaderStage.Shadow, 0);
+        stage.Record(PcShaderStage.Shadow, -5);
+        Assert.IsFalse(stage.HasAnySamples);
+        stage.Record(PcShaderStage.Present, 2500);
+        Assert.AreEqual(1, stage.GetCalls(PcShaderStage.Present));
+        Assert.AreEqual(0, stage.GetCalls(PcShaderStage.Shadow));
+        Assert.AreEqual("present=2.5", stage.FormatMaxMs(1_000_000));
+        stage.Reset();
+        Assert.IsFalse(stage.HasAnySamples);
+        Assert.AreEqual(0, stage.GetMaxTicks(PcShaderStage.Present));
+    }
+
+    [TestMethod]
+    public void AndroidGlProfiler_DrawBatchAndFlush_AvoidPerCallGcAllocQueries()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "SVL.Android", "SvlPcAndroidGlCompat.cs")))
+            dir = dir.Parent;
+        Assert.IsNotNull(dir);
+
+        var text = File.ReadAllText(Path.Combine(dir.FullName, "SVL.Android", "SvlPcAndroidGlCompat.cs"));
+        StringAssert.Contains(text, "RecordEngineBatchTime(__state);");
+        StringAssert.Contains(text, "RecordEngineFlushTime(__state,");
+        StringAssert.Contains(text, "private static void PrefixEngineFlush(out long __state)");
+        StringAssert.Contains(text, "private static void PostfixEngineBatch(long __state)");
+    }
+
+    [TestMethod]
+    public void PcDisplayOptions_PerVersionIsolation_LoadsOverrideFallsBackToGlobalAndResets()
+    {
+        var dir = Directory.CreateTempSubdirectory("svl-pc-display-iso-");
+        try
+        {
+            var globalPath = Path.Combine(dir.FullName, "pc-display.json");
+            var v1 = dir.CreateSubdirectory("version-a").FullName;
+            var v2 = dir.CreateSubdirectory("version-b").FullName;
+
+            new PcDisplayOptions(
+                RenderScalePercent: 75,
+                ShowFpsHud: true,
+                DetailedFpsHud: false,
+                FpsHudPosition: PcFpsHudPosition.TopRight,
+                MaxFps: 90,
+                VSyncEnabled: false,
+                AdaptiveShader: true,
+                PreferredTouchProfileName: "摇杆布局").Save(globalPath);
+
+            // Both versions fall back to global when no override exists
+            Assert.IsFalse(PcDisplayOptions.HasVersionOverride(v1));
+            Assert.AreEqual(75, PcDisplayOptions.LoadEffective(v1, globalPath).RenderScalePercent);
+            Assert.AreEqual("摇杆布局", PcDisplayOptions.LoadEffective(v2, globalPath).PreferredTouchProfileName);
+
+            // Saving override for v1 isolates it from v2
+            new PcDisplayOptions(
+                RenderScalePercent: 50,
+                ShowFpsHud: false,
+                DetailedFpsHud: true,
+                FpsHudPosition: PcFpsHudPosition.BottomRight,
+                MaxFps: 120,
+                VSyncEnabled: true,
+                AdaptiveShader: false,
+                PreferredTouchProfileName: "双手布局").Save(PcDisplayOptions.GetVersionOptionsPath(v1));
+
+            Assert.IsTrue(PcDisplayOptions.HasVersionOverride(v1));
+            Assert.IsFalse(PcDisplayOptions.HasVersionOverride(v2));
+
+            var eff1 = PcDisplayOptions.LoadEffective(v1, globalPath);
+            Assert.AreEqual(50, eff1.RenderScalePercent);
+            Assert.AreEqual(120, eff1.MaxFps);
+            Assert.IsFalse(eff1.AdaptiveShader);
+            Assert.AreEqual("双手布局", eff1.PreferredTouchProfileName);
+
+            var eff2 = PcDisplayOptions.LoadEffective(v2, globalPath);
+            Assert.AreEqual(75, eff2.RenderScalePercent);
+            Assert.AreEqual(90, eff2.MaxFps);
+            Assert.AreEqual("摇杆布局", eff2.PreferredTouchProfileName);
+
+            // Resetting v1 reverts to global
+            PcDisplayOptions.DeleteVersionOverride(v1);
+            Assert.IsFalse(PcDisplayOptions.HasVersionOverride(v1));
+            Assert.AreEqual(75, PcDisplayOptions.LoadEffective(v1, globalPath).RenderScalePercent);
+        }
+        finally
+        {
+            dir.Delete(true);
+        }
     }
 }

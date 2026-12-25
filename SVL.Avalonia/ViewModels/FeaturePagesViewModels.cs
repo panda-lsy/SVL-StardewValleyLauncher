@@ -1389,6 +1389,9 @@ public sealed partial class ModDetailsPageViewModel : FeaturePageViewModelBase
     private int _currentCollectionRevision = -1;
     // 详情请求没有必要阻塞导航；用户快速切换资源时，旧请求返回后不得覆盖新资源。
     private int _detailsLoadGeneration;
+    private int _installCheckGeneration;
+    private bool _suppressCollectionRebuilds;
+    private string? _resolvedInstalledVersion;
     private readonly List<VersionGroupItem> _allVersionGroups = [];
     private const string LocalizationContributionUrl = "https://svl.qzz.io/contribute";
 
@@ -1605,7 +1608,10 @@ public sealed partial class ModDetailsPageViewModel : FeaturePageViewModelBase
             OnPropertyChanged(nameof(HasVersionOptions));
             OnPropertyChanged(nameof(HasNoVersionOptions));
             OnPropertyChanged(nameof(VersionSectionTitle));
-            RebuildVersionGroups();
+            if (!_suppressCollectionRebuilds)
+            {
+                RebuildVersionGroups();
+            }
         };
         VersionGroups.CollectionChanged += (_, _) =>
         {
@@ -1663,8 +1669,11 @@ public sealed partial class ModDetailsPageViewModel : FeaturePageViewModelBase
             OnPropertyChanged(nameof(CanSaveSelectedDownloadOptionAs));
             OnPropertyChanged(nameof(DownloadSectionTitle));
             OnPropertyChanged(nameof(CanOpenSelectedDownloadOptionInBrowser));
-            RebuildGameVersionFilters();
-            RebuildVersionDownloadGroups();
+            if (!_suppressCollectionRebuilds)
+            {
+                RebuildGameVersionFilters();
+                RebuildVersionDownloadGroups();
+            }
         };
     }
 
@@ -1698,21 +1707,31 @@ public sealed partial class ModDetailsPageViewModel : FeaturePageViewModelBase
         UseLocalizedSummary = true;
         DetailsStatus = "待加载详情";
 
-        VersionOptions.Clear();
-        VersionGroups.Clear();
-        GameVersionFilters.Clear();
-        VersionDownloadGroups.Clear();
-        _allVersionGroups.Clear();
-        SelectedGameVersion = "全部";
-        DependencyItems.Clear();
-        RequiredDependencyItems.Clear();
-        RelatedDependencyItems.Clear();
-        LocalizedDependencyItems.Clear();
-        HardConflictDependencyItems.Clear();
-        FunctionalOverlapDependencyItems.Clear();
-        DownloadOptions.Clear();
-        SelectedDownloadOption = string.Empty;
-        IsRequiredDependenciesExpanded = true;
+        Interlocked.Increment(ref _installCheckGeneration);
+        _resolvedInstalledVersion = null;
+        _suppressCollectionRebuilds = true;
+        try
+        {
+            VersionOptions.Clear();
+            VersionGroups.Clear();
+            GameVersionFilters.Clear();
+            VersionDownloadGroups.Clear();
+            _allVersionGroups.Clear();
+            SelectedGameVersion = "全部";
+            DependencyItems.Clear();
+            RequiredDependencyItems.Clear();
+            RelatedDependencyItems.Clear();
+            LocalizedDependencyItems.Clear();
+            HardConflictDependencyItems.Clear();
+            FunctionalOverlapDependencyItems.Clear();
+            DownloadOptions.Clear();
+            SelectedDownloadOption = string.Empty;
+            IsRequiredDependenciesExpanded = true;
+        }
+        finally
+        {
+            _suppressCollectionRebuilds = false;
+        }
 
         global::SVL.Core.Platform.Diagnostics.RuntimeDebugLog.WriteLine($"[ModDetails] SetResource source={ResourceSource}, id={ResourceIdText}, name={DisplayResourceName}");
 
@@ -1753,7 +1772,7 @@ public sealed partial class ModDetailsPageViewModel : FeaturePageViewModelBase
 
         try
         {
-        var details = await _catalogService.GetResourceDetailsAsync(identity);
+        var details = await _catalogService.GetResourceDetailsAsync(identity, includeCommunityLocalization: false);
         if (loadGeneration != _detailsLoadGeneration)
         {
             return;
@@ -1829,26 +1848,46 @@ public sealed partial class ModDetailsPageViewModel : FeaturePageViewModelBase
             ? details.LocalizedSummary
             : (context?.Summary ?? string.Empty);
 
-        VersionOptions.Clear();
-        foreach (var item in details.VersionOptions.Take(12))
+        // 在后台线程执行一次剪枝扫描，避免打开详情页时阻塞 UI 线程触发 Android ANR。
+        var modsPath = CurrentModsPathResolver?.Invoke();
+        var displayNameForInstallCheck = DisplayResourceName;
+        var resolvedInstalledVersion = await Task.Run(() => CheckModInstalledCore(modsPath, displayNameForInstallCheck));
+        if (loadGeneration != _detailsLoadGeneration)
         {
-            VersionOptions.Add(item);
+            return;
         }
+
+        Interlocked.Increment(ref _installCheckGeneration);
+        _resolvedInstalledVersion = resolvedInstalledVersion;
+
+        _suppressCollectionRebuilds = true;
+        try
+        {
+            VersionOptions.Clear();
+            foreach (var item in details.VersionOptions.Take(12))
+            {
+                VersionOptions.Add(item);
+            }
+
+            DependencyItems.Clear();
+            foreach (var item in details.Dependencies.Take(12))
+            {
+                DependencyItems.Add(item);
+            }
+            ClassifyDependencyGroups();
+
+            DownloadOptions.Clear();
+            foreach (var item in details.DownloadOptions.Take(20))
+            {
+                DownloadOptions.Add(item);
+            }
+        }
+        finally
+        {
+            _suppressCollectionRebuilds = false;
+        }
+
         RebuildVersionGroups();
-
-        DependencyItems.Clear();
-        foreach (var item in details.Dependencies.Take(12))
-        {
-            DependencyItems.Add(item);
-        }
-        ClassifyDependencyGroups();
-
-        DownloadOptions.Clear();
-        foreach (var item in details.DownloadOptions.Take(20))
-        {
-            DownloadOptions.Add(item);
-        }
-
         RebuildVersionDownloadGroups();
 
         SelectedDownloadOption = DownloadOptions.FirstOrDefault() ?? string.Empty;
@@ -1902,6 +1941,7 @@ public sealed partial class ModDetailsPageViewModel : FeaturePageViewModelBase
         global::SVL.Core.Platform.Diagnostics.RuntimeDebugLog.WriteLine($"[ModDetails] LoadDetails done source={ResourceSource}, versions={VersionOptions.Count}, downloads={DownloadOptions.Count}, deps={DependencyItems.Count}");
 
         RaiseResourceHeaderState();
+        _ = EnrichDetailsLocalizationInBackgroundAsync(identity, details, loadGeneration);
         }
         catch (Exception ex)
         {
@@ -1920,6 +1960,70 @@ public sealed partial class ModDetailsPageViewModel : FeaturePageViewModelBase
             {
                 IsLoadingDetails = false;
             }
+        }
+    }
+
+    private async Task EnrichDetailsLocalizationInBackgroundAsync(
+        Models.CatalogResourceIdentity identity,
+        Services.CatalogResourceDetails baseDetails,
+        int loadGeneration)
+    {
+        try
+        {
+            var enriched = await _catalogService.ApplyCommunityLocalizationToDetailsAsync(identity, baseDetails);
+            if (loadGeneration != Volatile.Read(ref _detailsLoadGeneration))
+            {
+                return;
+            }
+
+            var hasNewName = !string.IsNullOrWhiteSpace(enriched.LocalizedName) &&
+                             !string.Equals(enriched.LocalizedName, baseDetails.LocalizedName, StringComparison.Ordinal);
+            var hasNewSummary = !string.IsNullOrWhiteSpace(enriched.LocalizedSummary) &&
+                                !string.Equals(enriched.LocalizedSummary, baseDetails.LocalizedSummary, StringComparison.Ordinal);
+            var hasNewContributor = !string.IsNullOrWhiteSpace(enriched.LocalizedContributor) &&
+                                    !string.Equals(enriched.LocalizedContributor, baseDetails.LocalizedContributor, StringComparison.Ordinal);
+            if (!hasNewName && !hasNewSummary && !hasNewContributor)
+            {
+                return;
+            }
+
+            void Apply()
+            {
+                if (loadGeneration != Volatile.Read(ref _detailsLoadGeneration))
+                {
+                    return;
+                }
+
+                if (hasNewName)
+                {
+                    LocalizedResourceName = enriched.LocalizedName;
+                }
+
+                if (hasNewSummary)
+                {
+                    LocalizedResourceSummary = enriched.LocalizedSummary;
+                }
+
+                if (hasNewContributor)
+                {
+                    LocalizationContributor = enriched.LocalizedContributor;
+                }
+
+                RaiseResourceHeaderState();
+            }
+
+            if (global::Avalonia.Application.Current != null)
+            {
+                Dispatcher.UIThread.Post(Apply);
+            }
+            else
+            {
+                Apply();
+            }
+        }
+        catch
+        {
+            // 社区汉化回填失败不影响已加载的核心详情展示。
         }
     }
 
@@ -2141,7 +2245,10 @@ public sealed partial class ModDetailsPageViewModel : FeaturePageViewModelBase
             return;
         }
 
-        var installedVersion = CheckModInstalled();
+        var modsPath = CurrentModsPathResolver?.Invoke();
+        var modName = DisplayResourceName;
+        var installedVersion = await Task.Run(() => CheckModInstalledCore(modsPath, modName));
+        _resolvedInstalledVersion = installedVersion;
         if (!string.IsNullOrWhiteSpace(installedVersion))
         {
             var selectedVersion = ParseDownloadOptionItem(
@@ -2573,8 +2680,8 @@ public sealed partial class ModDetailsPageViewModel : FeaturePageViewModelBase
             VersionDownloadGroups.Add(new VersionDownloadGroupItem(group.Key, files, true));
         }
 
-        // 检测 Mod 是否已安装，更新安装按钮文本（安装/升级/回退/重新安装）
-        UpdateInstallActionTexts(parsedItems);
+        // 使用后台预计算的安装版本更新安装按钮文本，避免在 UI 线程同步遍历 Mods 目录。
+        ApplyInstallActionTexts(parsedItems, _resolvedInstalledVersion);
 
         global::SVL.Core.Platform.Diagnostics.RuntimeDebugLog.WriteLine($"[ModDetails] RebuildVersionDownloadGroups selected={SelectedGameVersion}, groups={VersionDownloadGroups.Count}");
     }
@@ -2644,13 +2751,16 @@ public sealed partial class ModDetailsPageViewModel : FeaturePageViewModelBase
     /// </summary>
     private string? CheckModInstalled()
     {
-        var modsPath = CurrentModsPathResolver?.Invoke();
+        return CheckModInstalledCore(CurrentModsPathResolver?.Invoke(), DisplayResourceName);
+    }
+
+    private static string? CheckModInstalledCore(string? modsPath, string? modName)
+    {
         if (string.IsNullOrWhiteSpace(modsPath) || !Directory.Exists(modsPath))
         {
             return null;
         }
 
-        var modName = DisplayResourceName;
         if (string.IsNullOrWhiteSpace(modName))
         {
             return null;
@@ -2658,8 +2768,10 @@ public sealed partial class ModDetailsPageViewModel : FeaturePageViewModelBase
 
         try
         {
+            var candidateDirs = EnumerateCandidateModDirectories(modsPath).ToList();
+
             // 1. 文件夹名匹配（ZIP 通常解压到同名文件夹）
-            foreach (var dir in EnumerateCandidateModDirectories(modsPath))
+            foreach (var dir in candidateDirs)
             {
                 var dirName = Path.GetFileName(dir);
                 if (dirName.Contains(modName, StringComparison.OrdinalIgnoreCase) ||
@@ -2674,7 +2786,7 @@ public sealed partial class ModDetailsPageViewModel : FeaturePageViewModelBase
             }
 
             // 2. 遍历所有 manifest.json 的 Name 字段匹配
-            foreach (var modDir in EnumerateCandidateModDirectories(modsPath))
+            foreach (var modDir in candidateDirs)
             {
                 var manifestPath = FindManifestPath(modDir);
                 if (string.IsNullOrWhiteSpace(manifestPath)) continue;
@@ -2764,30 +2876,60 @@ public sealed partial class ModDetailsPageViewModel : FeaturePageViewModelBase
 
         foreach (var directory in topLevelDirectories)
         {
-            List<string> manifestDirectories;
+            // 带剪枝的栈式遍历：一旦当前目录直接包含合法的 Mod manifest.json，
+            // 立即收录并停止下钻其 assets/i18n/Content 等子目录，显著降低大整合包
+            // （数百 Mod、数万子文件）在 Android /sdcard FUSE 上的扫描开销。
+            var pending = new Stack<string>();
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             try
             {
-                manifestDirectories = EnumerateManifestFilesSafe(directory)
-                    .Where(path => string.Equals(Path.GetFileName(path), "manifest.json", StringComparison.OrdinalIgnoreCase))
-                    // 整合包/发行包有时会在外层放一个可解析但不是 SMAPI
-                    // Mod 的 manifest.json。先筛掉这类清单，再处理父子目录，
-                    // 否则外层清单会遮住真正的内层 Mod 清单。
-                    .Where(IsLikelyModManifest)
-                    .Select(path => Path.GetDirectoryName(path))
-                    .Where(path => !string.IsNullOrWhiteSpace(path))
-                    .Select(path => Path.GetFullPath(path!))
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToList();
+                pending.Push(Path.GetFullPath(directory));
             }
             catch
             {
-                // 某个 Mod 目录损坏、被占用或权限不足时，继续扫描其它 Mod。
                 continue;
             }
 
-            foreach (var manifestDirectory in KeepOutermostManifestDirectories(manifestDirectories))
+            while (pending.Count > 0)
             {
-                results.Add(manifestDirectory);
+                var current = pending.Pop();
+                if (!visited.Add(current))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                    {
+                        continue;
+                    }
+                }
+                catch
+                {
+                    continue;
+                }
+
+                if (FindManifestPath(current) != null)
+                {
+                    results.Add(current);
+                    continue;
+                }
+
+                string[] subDirectories;
+                try
+                {
+                    subDirectories = Directory.GetDirectories(current, "*", SearchOption.TopDirectoryOnly);
+                }
+                catch
+                {
+                    continue;
+                }
+
+                foreach (var subDirectory in subDirectories)
+                {
+                    pending.Push(subDirectory);
+                }
             }
         }
 
@@ -3145,7 +3287,11 @@ public sealed partial class ModDetailsPageViewModel : FeaturePageViewModelBase
     /// </summary>
     private void UpdateInstallActionTexts(List<VersionDownloadItem> items)
     {
-        var installedVersion = CheckModInstalled();
+        ApplyInstallActionTexts(items, CheckModInstalled());
+    }
+
+    private static void ApplyInstallActionTexts(List<VersionDownloadItem> items, string? installedVersion)
+    {
         if (string.IsNullOrWhiteSpace(installedVersion))
         {
             // 未安装，重置为默认 "安装"
@@ -3174,8 +3320,34 @@ public sealed partial class ModDetailsPageViewModel : FeaturePageViewModelBase
             return;
         }
 
+        var generation = Interlocked.Increment(ref _installCheckGeneration);
+        var modsPath = CurrentModsPathResolver?.Invoke();
+        var modName = DisplayResourceName;
         var allItems = VersionDownloadGroups.SelectMany(g => g.Files).ToList();
-        UpdateInstallActionTexts(allItems);
+
+        _ = Task.Run(() =>
+        {
+            var installedVersion = CheckModInstalledCore(modsPath, modName);
+            void Apply()
+            {
+                if (generation != Volatile.Read(ref _installCheckGeneration))
+                {
+                    return;
+                }
+
+                _resolvedInstalledVersion = installedVersion;
+                ApplyInstallActionTexts(allItems, installedVersion);
+            }
+
+            if (global::Avalonia.Application.Current != null)
+            {
+                Dispatcher.UIThread.Post(Apply);
+            }
+            else
+            {
+                Apply();
+            }
+        });
     }
 
     private static string ResolveInstallActionText(string itemVersion, string installedVersion)
@@ -4771,11 +4943,207 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
     public bool CanShowPcVersionSections => !IsAndroidModStaging;
 
+    public bool ShowDesktopLaunchSettings => CanShowPcVersionSections && !IsMobilePc;
+
+    public bool ShowMobilePcLaunchPresets => IsMobilePc;
+
+    private bool _loadingMobilePcPresets;
+    private static readonly int[] MobileRenderScaleValues = [0, 100, 85, 75, 65, 50];
+    private static readonly int[] MobileMaxFpsValues = [30, 45, 60, 90, 120, 0];
+    private static readonly SVL.Core.Platform.Services.PcFpsHudPosition[] MobileFpsHudPositionValues =
+    [
+        SVL.Core.Platform.Services.PcFpsHudPosition.TopLeft,
+        SVL.Core.Platform.Services.PcFpsHudPosition.BottomCenter,
+        SVL.Core.Platform.Services.PcFpsHudPosition.TopRight,
+        SVL.Core.Platform.Services.PcFpsHudPosition.BottomRight
+    ];
+
+    public IReadOnlyList<string> MobileRenderScaleOptions { get; } =
+    [
+        "自动（高分屏 75% / 常规 100%）",
+        "100% 原生",
+        "85% 超清",
+        "75% 高清",
+        "65% 流畅",
+        "50% 极速"
+    ];
+
+    public IReadOnlyList<string> MobileMaxFpsOptions { get; } =
+    [
+        "30 FPS 省电",
+        "45 FPS 均衡",
+        "60 FPS 标准",
+        "90 FPS 高刷",
+        "120 FPS 极致",
+        "无上限"
+    ];
+
+    public IReadOnlyList<string> MobileFpsHudPositionOptions { get; } = ["左上", "底中", "右上", "右下"];
+
+    public ObservableCollection<string> MobileTouchProfileOptions { get; } = ["跟随全局（默认）"];
+
+    [ObservableProperty] private int _selectedMobileRenderScaleIndex;
+    [ObservableProperty] private int _selectedMobileMaxFpsIndex = 2;
+    [ObservableProperty] private int _selectedMobileFpsHudPositionIndex;
+    [ObservableProperty] private int _selectedMobileTouchProfileIndex;
+    [ObservableProperty] private bool _mobileVSyncEnabled = true;
+    [ObservableProperty] private bool _mobileAdaptiveShader = true;
+    [ObservableProperty] private bool _mobileShowFpsHud;
+    [ObservableProperty] private bool _mobileDetailedFpsHud = true;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(MobilePresetScopeBadge))]
+    private bool _hasMobilePcPresetOverride;
+
+    public string MobilePresetScopeBadge => HasMobilePcPresetOverride ? "当前版本独立" : "继承全局默认";
+
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(ShowDesktopInstaller))]
+    [NotifyPropertyChangedFor(nameof(ShowDesktopLaunchSettings))]
+    [NotifyPropertyChangedFor(nameof(ShowMobilePcLaunchPresets))]
     [NotifyPropertyChangedFor(nameof(CanChangeSmapiVersion))]
     [NotifyPropertyChangedFor(nameof(NoSmapiHintText))]
     private bool _isMobilePc;
+
+    partial void OnSelectedMobileRenderScaleIndexChanged(int value) => AutoSaveMobilePcPresets();
+    partial void OnSelectedMobileMaxFpsIndexChanged(int value) => AutoSaveMobilePcPresets();
+    partial void OnSelectedMobileFpsHudPositionIndexChanged(int value) => AutoSaveMobilePcPresets();
+    partial void OnSelectedMobileTouchProfileIndexChanged(int value) => AutoSaveMobilePcPresets();
+    partial void OnMobileVSyncEnabledChanged(bool value) => AutoSaveMobilePcPresets();
+    partial void OnMobileAdaptiveShaderChanged(bool value) => AutoSaveMobilePcPresets();
+    partial void OnMobileShowFpsHudChanged(bool value) => AutoSaveMobilePcPresets();
+    partial void OnMobileDetailedFpsHudChanged(bool value) => AutoSaveMobilePcPresets();
+
+    private void AutoSaveMobilePcPresets()
+    {
+        if (_loadingMobilePcPresets || !IsMobilePc) return;
+        SaveMobilePcLaunchPresets();
+    }
+
+    private void LoadMobilePcLaunchPresets()
+    {
+        if (!IsMobilePc) return;
+        var prev = _loadingMobilePcPresets;
+        _loadingMobilePcPresets = true;
+        try
+        {
+            var instancePath = string.IsNullOrWhiteSpace(_loadedInstanceSettingsPath)
+                ? ResolveCurrentInstancePath()
+                : _loadedInstanceSettingsPath;
+            var fallbackPath = Services.PlatformInstalledGames.Current?.GetPcDisplayOptionsFallbackPath();
+            var options = SVL.Core.Platform.Services.PcDisplayOptions.LoadEffective(instancePath, fallbackPath);
+            HasMobilePcPresetOverride = SVL.Core.Platform.Services.PcDisplayOptions.HasVersionOverride(instancePath);
+
+            var scaleIdx = Array.IndexOf(MobileRenderScaleValues, options.RenderScalePercent);
+            SelectedMobileRenderScaleIndex = scaleIdx >= 0 ? scaleIdx : 0;
+
+            var fpsIdx = Array.IndexOf(MobileMaxFpsValues, SVL.Core.Platform.Services.PcDisplayOptions.NormalizeMaxFps(options.MaxFps));
+            SelectedMobileMaxFpsIndex = fpsIdx >= 0 ? fpsIdx : 2;
+
+            var posIdx = Array.IndexOf(MobileFpsHudPositionValues, options.FpsHudPosition);
+            SelectedMobileFpsHudPositionIndex = posIdx >= 0 ? posIdx : 0;
+
+            MobileVSyncEnabled = options.VSyncEnabled;
+            MobileAdaptiveShader = options.AdaptiveShader;
+            MobileShowFpsHud = options.ShowFpsHud;
+            MobileDetailedFpsHud = options.DetailedFpsHud;
+
+            MobileTouchProfileOptions.Clear();
+            MobileTouchProfileOptions.Add("跟随全局（默认）");
+            var touchPath = Services.PlatformInstalledGames.Current?.GetPcTouchProfilePath();
+            if (!string.IsNullOrWhiteSpace(touchPath) && File.Exists(touchPath))
+            {
+                try
+                {
+                    var profiles = SVL.Core.Platform.Services.PcTouchProfiles.Load(touchPath);
+                    foreach (var p in profiles.Profiles)
+                    {
+                        if (!string.IsNullOrWhiteSpace(p.Name))
+                            MobileTouchProfileOptions.Add(p.Name);
+                    }
+                }
+                catch { }
+            }
+
+            var profileIdx = 0;
+            if (!string.IsNullOrWhiteSpace(options.PreferredTouchProfileName))
+            {
+                for (var i = 1; i < MobileTouchProfileOptions.Count; i++)
+                {
+                    if (string.Equals(MobileTouchProfileOptions[i], options.PreferredTouchProfileName, StringComparison.Ordinal))
+                    {
+                        profileIdx = i;
+                        break;
+                    }
+                }
+            }
+            SelectedMobileTouchProfileIndex = profileIdx;
+        }
+        finally
+        {
+            _loadingMobilePcPresets = prev;
+        }
+    }
+
+    [RelayCommand]
+    private void SaveMobilePcLaunchPresets()
+    {
+        if (!IsMobilePc) return;
+        var instancePath = string.IsNullOrWhiteSpace(_loadedInstanceSettingsPath)
+            ? ResolveCurrentInstancePath()
+            : _loadedInstanceSettingsPath;
+        if (string.IsNullOrWhiteSpace(instancePath) || !Directory.Exists(instancePath))
+        {
+            Status = "当前版本目录不可用，无法保存独立启动预设";
+            return;
+        }
+
+        try
+        {
+            var scale = MobileRenderScaleValues[Math.Clamp(SelectedMobileRenderScaleIndex, 0, MobileRenderScaleValues.Length - 1)];
+            var maxFps = MobileMaxFpsValues[Math.Clamp(SelectedMobileMaxFpsIndex, 0, MobileMaxFpsValues.Length - 1)];
+            var pos = MobileFpsHudPositionValues[Math.Clamp(SelectedMobileFpsHudPositionIndex, 0, MobileFpsHudPositionValues.Length - 1)];
+            var touchProfile = SelectedMobileTouchProfileIndex > 0 && SelectedMobileTouchProfileIndex < MobileTouchProfileOptions.Count
+                ? MobileTouchProfileOptions[SelectedMobileTouchProfileIndex]
+                : string.Empty;
+
+            var options = new SVL.Core.Platform.Services.PcDisplayOptions(
+                RenderScalePercent: scale,
+                ShowFpsHud: MobileShowFpsHud,
+                DetailedFpsHud: MobileDetailedFpsHud,
+                FpsHudPosition: pos,
+                MaxFps: maxFps,
+                VSyncEnabled: MobileVSyncEnabled,
+                AdaptiveShader: MobileAdaptiveShader,
+                PreferredTouchProfileName: touchProfile);
+            options.Save(SVL.Core.Platform.Services.PcDisplayOptions.GetVersionOptionsPath(instancePath));
+            HasMobilePcPresetOverride = true;
+            Status = $"已保存「{InstanceDisplayName}」的独立启动预设";
+        }
+        catch (Exception ex)
+        {
+            Status = $"保存独立启动预设失败：{ex.Message}";
+        }
+    }
+
+    [RelayCommand]
+    private void ResetMobilePcLaunchPresets()
+    {
+        if (!IsMobilePc) return;
+        var instancePath = string.IsNullOrWhiteSpace(_loadedInstanceSettingsPath)
+            ? ResolveCurrentInstancePath()
+            : _loadedInstanceSettingsPath;
+        try
+        {
+            SVL.Core.Platform.Services.PcDisplayOptions.DeleteVersionOverride(instancePath);
+            LoadMobilePcLaunchPresets();
+            Status = $"已清除「{InstanceDisplayName}」的独立预设，恢复为默认/全局配置";
+        }
+        catch (Exception ex)
+        {
+            Status = $"重置独立启动预设失败：{ex.Message}";
+        }
+    }
 
     public bool ShowDesktopInstaller => !IsAndroidModStaging && !IsMobilePc;
     public bool CanChangeSmapiVersion => ShowDesktopInstaller && !ShowSwitchToSmapiHint && !IsInstallingSmapi;
@@ -5160,6 +5528,8 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
             OnPropertyChanged(nameof(DefaultSteamLaunchOptions));
             OnPropertyChanged(nameof(SteamLaunchOptionsPreview));
+            if (IsMobilePc)
+                LoadMobilePcLaunchPresets();
             if (reloadModsWhenActive && IsModManageSection)
                 _ = ReloadModsAsync();
         }
@@ -5323,6 +5693,10 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         {
             ReloadExportModItems();
         }
+        else if (string.Equals(value, "Settings", StringComparison.Ordinal) && IsMobilePc)
+        {
+            LoadMobilePcLaunchPresets();
+        }
 
         IsModManageSection = false;
     }
@@ -5409,6 +5783,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         OnPropertyChanged(nameof(ShowDesktopInstaller));
         OnPropertyChanged(nameof(CanManageMods));
         OnPropertyChanged(nameof(CanShowPcVersionSections));
+        OnPropertyChanged(nameof(ShowDesktopLaunchSettings));
         OnPropertyChanged(nameof(ShowBaseModeModWarning));
         OnPropertyChanged(nameof(HasUpdatableMods));
         OnPropertyChanged(nameof(CanChangeSmapiVersion));
@@ -11641,34 +12016,69 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
     private static List<string> FindManifestDirectories(string rootDirectory)
     {
-        var manifestDirectories = new List<string>();
+        var manifestDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (string.IsNullOrWhiteSpace(rootDirectory) || !Directory.Exists(rootDirectory))
         {
-            return manifestDirectories;
+            return [];
         }
 
+        // 带剪枝栈式遍历：一旦某个目录本身命中合法 Mod manifest.json，立即收录并停止
+        // 下钻其 assets/i18n/Textures/Content 等资源子树，显著减少大整合包在 Android
+        // /sdcard FUSE 上的扫描耗时；外层包装目录或非 Mod manifest 则继续下钻。
+        var pending = new Stack<string>();
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            // 已确认是最外层 Mod 的目录无需再遍历 assets 等资源树。
-            if (FindManifestPath(rootDirectory) is not null)
-                return [Path.GetFullPath(rootDirectory)];
-            manifestDirectories = EnumerateManifestFilesSafe(rootDirectory)
-                .Where(path => string.Equals(
-                    Path.GetFileName(path), "manifest.json", StringComparison.OrdinalIgnoreCase))
-                .Where(IsLikelyModManifest)
-                .Select(path => Path.GetDirectoryName(path))
-                .Where(path => !string.IsNullOrWhiteSpace(path))
-                .Select(path => Path.GetFullPath(path!))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList()!;
+            pending.Push(Path.GetFullPath(rootDirectory));
         }
         catch
         {
             return [];
         }
 
-        // 若外层目录自身已经是 Mod 根目录，则忽略其内部内容包的 manifest，
-        // 以 SMAPI 的“一个顶层 Mod 一个 manifest 根”为准。
+        while (pending.Count > 0)
+        {
+            var current = pending.Pop();
+            if (!visited.Add(current))
+            {
+                continue;
+            }
+
+            try
+            {
+                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+                {
+                    continue;
+                }
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (FindManifestPath(current) is not null)
+            {
+                manifestDirectories.Add(current);
+                continue;
+            }
+
+            string[] subDirectories;
+            try
+            {
+                subDirectories = Directory.GetDirectories(current, "*", SearchOption.TopDirectoryOnly);
+            }
+            catch
+            {
+                continue;
+            }
+
+            foreach (var subDirectory in subDirectories)
+            {
+                pending.Push(subDirectory);
+            }
+        }
+
+        // 兜底保留最外层语义（即使未来目录结构变更也不会同时收录父子目录）。
         var outermost = new List<string>();
         foreach (var directory in manifestDirectories.OrderBy(path => path.Length))
         {

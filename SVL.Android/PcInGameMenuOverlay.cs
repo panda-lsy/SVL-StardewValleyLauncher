@@ -40,7 +40,9 @@ internal sealed class PcInGameMenuOverlay : FrameLayout
     private readonly PcUiTick _perfTick;
 
     private readonly LinearLayout _editBar;
-    private readonly TextView _editStatus;
+    private readonly TextView _editKeyBtn;
+    private readonly TextView _editRemoveBtn;
+    private readonly PcInGameKeyPickerView _keyPicker;
     private PcDisplayOptions _displayOptions;
     private bool _drawerOpen;
     private bool _perfTickScheduled;
@@ -257,36 +259,59 @@ internal sealed class PcInGameMenuOverlay : FrameLayout
 
         AddView(_drawer, new LayoutParams(Dp(272), -1, GravityFlags.Start));
 
-        // 顶部居中游戏内实时调键位工具栏
+        // 顶部居中游戏内实时调键位工具栏（与启动器端 KeymapPageView 样式一致）
         _editBar = new LinearLayout(activity) { Orientation = Orientation.Horizontal };
         _editBar.SetGravity(GravityFlags.CenterVertical);
         var barBg = new GradientDrawable();
-        barBg.SetColor(Color.Argb(228, 16, 26, 34));
-        barBg.SetCornerRadius(Dp(14));
-        barBg.SetStroke(Dp(1), Color.Argb(110, 255, 255, 255));
+        barBg.SetColor(Color.Argb(212, 16, 26, 32));
+        barBg.SetCornerRadius(Dp(16));
+        barBg.SetStroke(Dp(1), Color.Argb(64, 255, 255, 255));
         _editBar.Background = barBg;
-        _editBar.SetPadding(Dp(10), Dp(6), Dp(10), Dp(6));
+        _editBar.SetPadding(Dp(7), Dp(5), Dp(7), Dp(5));
         _editBar.Visibility = ViewStates.Gone;
 
-        _editStatus = new TextView(activity) { TextSize = 11.5f };
-        _editStatus.SetTextColor(Color.White);
-        _editStatus.SetPadding(Dp(2), 0, Dp(8), 0);
-        _editBar.AddView(_editStatus);
-
-        _editBar.AddView(MakeToolChip("缩小", Color.Argb(64, 255, 255, 255), () => _controls.ResizeSelected(-0.01)), ChipLp());
-        _editBar.AddView(MakeToolChip("放大", Color.Argb(64, 255, 255, 255), () => _controls.ResizeSelected(0.01)), ChipLp());
-        _editBar.AddView(MakeToolChip("更淡", Color.Argb(64, 255, 255, 255), () => _controls.AdjustOpacity(-0.05)), ChipLp());
-        _editBar.AddView(MakeToolChip("更实", Color.Argb(64, 255, 255, 255), () => _controls.AdjustOpacity(0.05)), ChipLp());
-        _editBar.AddView(MakeToolChip("＋按键", Color.Argb(64, 255, 255, 255), () =>
+        _keyPicker = new PcInGameKeyPickerView(activity);
+        _keyPicker.KeyPicked += (keyCode, addMode) =>
         {
-            if (!_controls.AddNextKey(out var msg) && msg is not null)
+            string? msg;
+            if (addMode)
+                _controls.AddSpecificKey(keyCode, out msg);
+            else
+                _controls.RebindSelectedKey(keyCode, out msg);
+            if (!string.IsNullOrEmpty(msg))
                 Toast.MakeText(activity, msg, ToastLength.Short)?.Show();
+        };
+
+        _editKeyBtn = MakeToolChip("键位: -- ▾", Color.Argb(48, 255, 255, 255), () =>
+        {
+            if (!_controls.CanRebindSelectedKey)
+            {
+                Toast.MakeText(activity, "SVL 图标为悬浮菜单入口，不可替换，可直接拖动调整位置", ToastLength.Short)?.Show();
+                return;
+            }
+            _keyPicker.Open(addMode: false, _controls);
+        });
+        _editBar.AddView(_editKeyBtn, new LinearLayout.LayoutParams(-2, -2));
+
+        _editBar.AddView(MakeToolChip("缩小", Color.Argb(48, 255, 255, 255), () => _controls.ResizeSelected(-0.01)), ChipLp());
+        _editBar.AddView(MakeToolChip("放大", Color.Argb(48, 255, 255, 255), () => _controls.ResizeSelected(0.01)), ChipLp());
+        _editBar.AddView(MakeToolChip("更淡", Color.Argb(48, 255, 255, 255), () => _controls.AdjustOpacity(-0.05)), ChipLp());
+        _editBar.AddView(MakeToolChip("更实", Color.Argb(48, 255, 255, 255), () => _controls.AdjustOpacity(0.05)), ChipLp());
+        _editBar.AddView(MakeToolChip("＋ 按键", Color.Argb(48, 255, 255, 255), () =>
+        {
+            if (_controls.CurrentLayout.Keys.Length >= PcTouchLayout.MaxKeys)
+            {
+                Toast.MakeText(activity, "每个方案最多 24 个按键", ToastLength.Short)?.Show();
+                return;
+            }
+            _keyPicker.Open(addMode: true, _controls);
         }), ChipLp());
-        _editBar.AddView(MakeToolChip("移除", Color.Argb(64, 255, 255, 255), () =>
+        _editRemoveBtn = MakeToolChip("移除", Color.Argb(48, 255, 255, 255), () =>
         {
             if (!_controls.RemoveSelectedKey(out var msg) && msg is not null)
                 Toast.MakeText(activity, msg, ToastLength.Short)?.Show();
-        }), ChipLp());
+        });
+        _editBar.AddView(_editRemoveBtn, ChipLp());
         _editBar.AddView(MakeToolChip("取消", Color.Argb(90, 140, 150, 160), () =>
         {
             _controls.EndEditMode(save: false, out _);
@@ -307,9 +332,10 @@ internal sealed class PcInGameMenuOverlay : FrameLayout
 
         var editLp = new LayoutParams(-2, -2, GravityFlags.Top | GravityFlags.CenterHorizontal)
         {
-            TopMargin = Dp(62)
+            TopMargin = Dp(58)
         };
         AddView(_editBar, editLp);
+        AddView(_keyPicker, new LayoutParams(-1, -1));
 
         _controls.SvlMenuRequested += ToggleDrawer;
         _controls.EditStateChanged += RefreshEditStatus;
@@ -345,13 +371,24 @@ internal sealed class PcInGameMenuOverlay : FrameLayout
             Gravity = GravityFlags.Center
         };
         view.SetTextColor(Color.White);
-        view.SetPadding(Dp(9), Dp(6), Dp(9), Dp(6));
+        view.SetPadding(Dp(7), Dp(5), Dp(7), Dp(5));
         var bg = new GradientDrawable();
         bg.SetColor(bgColor);
         bg.SetCornerRadius(Dp(8));
         view.Background = bg;
         view.Click += (_, _) => onClick();
         return view;
+    }
+
+    private void ApplyToolChipState(TextView view, bool enabled)
+    {
+        view.Enabled = enabled;
+        view.Clickable = enabled;
+        var bg = new GradientDrawable();
+        bg.SetColor(enabled ? Color.Argb(48, 255, 255, 255) : Color.Argb(28, 255, 255, 255));
+        bg.SetCornerRadius(Dp(8));
+        view.Background = bg;
+        view.SetTextColor(enabled ? Color.White : Color.Argb(122, 255, 255, 255));
     }
 
     private bool SaveDisplayOptions(PcDisplayOptions updated)
@@ -456,7 +493,11 @@ internal sealed class PcInGameMenuOverlay : FrameLayout
     private void RefreshEditStatus()
     {
         var key = _controls.SelectedKey;
-        _editStatus.Text = $"{key.Label} · {_controls.CurrentLayout.Opacity:P0}";
+        _editKeyBtn.Text = $"键位: {key.Label} ▾";
+        ApplyToolChipState(_editKeyBtn, _controls.CanRebindSelectedKey);
+        ApplyToolChipState(_editRemoveBtn, _controls.CanRemoveSelectedKey);
+        if (_keyPicker.Visibility == ViewStates.Visible)
+            _keyPicker.RefreshHighlights(_controls);
     }
 
     private void ToggleDrawer()
@@ -511,6 +552,7 @@ internal sealed class PcInGameMenuOverlay : FrameLayout
 
     private void HideEditBar()
     {
+        _keyPicker.Close();
         _editBar.Visibility = ViewStates.Gone;
         if (!_drawerOpen) Visibility = ViewStates.Gone;
     }
@@ -526,6 +568,8 @@ internal sealed class PcInGameMenuOverlay : FrameLayout
         builder.SetPositiveButton("切换", (_, _) =>
         {
             _controls.SwitchProfile(selected);
+            if (!string.IsNullOrWhiteSpace(_displayOptions.PreferredTouchProfileName))
+                SaveDisplayOptions(_displayOptions with { PreferredTouchProfileName = _controls.CurrentLayout.Name });
             RefreshDrawerLabels();
         });
         builder.SetNegativeButton("取消", (_, _) => { });

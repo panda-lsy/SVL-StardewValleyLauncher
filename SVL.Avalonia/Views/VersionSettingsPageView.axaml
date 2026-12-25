@@ -1061,7 +1061,84 @@
             <Border Classes="hintCard" Padding="14,12" IsVisible="{Binding IsAndroidModStaging}">
               <TextBlock Text="Android 原版通过系统启动，桌面的窗口标题、启动参数与 Steam 设置不适用。" TextWrapping="Wrap" />
             </Border>
-            <Border Classes="hintCard" Padding="14,12" IsVisible="{Binding CanShowPcVersionSections}">
+
+            <!-- 移动端 PC 宿主：按版本隔离的启动预设 -->
+            <Border Classes="hintCard" Padding="16,12" IsVisible="{Binding ShowMobilePcLaunchPresets}">
+              <StackPanel Spacing="10">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="启动预设（当前版本独立）" Classes="sectionTitle" VerticalAlignment="Center" />
+                  <Border Grid.Column="1" CornerRadius="10" Padding="8,2" Background="#22D47748" VerticalAlignment="Center">
+                    <TextBlock Text="{Binding MobilePresetScopeBadge}" FontSize="11" Foreground="{DynamicResource AccentBrush}" />
+                  </Border>
+                </Grid>
+                <TextBlock Text="以下参数按版本独立保存在当前实例目录（svl-pc-display.json），未修改时继承全局默认。修改后自动保存，下次启动该版本时生效。"
+                           FontSize="12"
+                           Opacity="0.78"
+                           TextWrapping="Wrap" />
+
+                <Grid ColumnDefinitions="*,*">
+                  <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,6,0">
+                    <TextBlock Text="渲染分辨率" FontWeight="SemiBold" />
+                    <ComboBox ItemsSource="{Binding MobileRenderScaleOptions}"
+                              SelectedIndex="{Binding SelectedMobileRenderScaleIndex}"
+                              HorizontalAlignment="Stretch" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="1" Spacing="4" Margin="6,0,0,0">
+                    <TextBlock Text="帧率上限" FontWeight="SemiBold" />
+                    <ComboBox ItemsSource="{Binding MobileMaxFpsOptions}"
+                              SelectedIndex="{Binding SelectedMobileMaxFpsIndex}"
+                              HorizontalAlignment="Stretch" />
+                  </StackPanel>
+                </Grid>
+
+                <Grid ColumnDefinitions="*,*">
+                  <StackPanel Grid.Column="0" Spacing="4" Margin="0,0,6,0">
+                    <TextBlock Text="帧率浮窗位置" FontWeight="SemiBold" />
+                    <ComboBox ItemsSource="{Binding MobileFpsHudPositionOptions}"
+                              SelectedIndex="{Binding SelectedMobileFpsHudPositionIndex}"
+                              HorizontalAlignment="Stretch" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="1" Spacing="4" Margin="6,0,0,0">
+                    <TextBlock Text="默认键位方案" FontWeight="SemiBold" />
+                    <ComboBox ItemsSource="{Binding MobileTouchProfileOptions}"
+                              SelectedIndex="{Binding SelectedMobileTouchProfileIndex}"
+                              HorizontalAlignment="Stretch" />
+                  </StackPanel>
+                </Grid>
+
+                <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto">
+                  <CheckBox Grid.Row="0" Grid.Column="0"
+                            Content="开启垂直同步（VSync）"
+                            IsChecked="{Binding MobileVSyncEnabled}"
+                            Margin="0,0,6,4" />
+                  <CheckBox Grid.Row="0" Grid.Column="1"
+                            Content="光影稳帧（掉帧自动降级）"
+                            IsChecked="{Binding MobileAdaptiveShader}"
+                            Margin="6,0,0,4" />
+                  <CheckBox Grid.Row="1" Grid.Column="0"
+                            Content="显示帧率浮窗（Sodium 风格）"
+                            IsChecked="{Binding MobileShowFpsHud}"
+                            Margin="0,0,6,0" />
+                  <CheckBox Grid.Row="1" Grid.Column="1"
+                            Content="帧率浮窗显示详情"
+                            IsChecked="{Binding MobileDetailedFpsHud}"
+                            IsEnabled="{Binding MobileShowFpsHud}"
+                            Margin="6,0,0,0" />
+                </Grid>
+
+                <WrapPanel>
+                  <Button Content="恢复默认（清除本版本独立配置）"
+                          Command="{Binding ResetMobilePcLaunchPresetsCommand}"
+                          IsEnabled="{Binding HasMobilePcPresetOverride}"
+                          Margin="0,0,8,4" />
+                  <Button Content="立即保存"
+                          Command="{Binding SaveMobilePcLaunchPresetsCommand}"
+                          Margin="0,0,8,4" />
+                </WrapPanel>
+              </StackPanel>
+            </Border>
+
+            <Border Classes="hintCard" Padding="14,12" IsVisible="{Binding ShowDesktopLaunchSettings}">
               <StackPanel Orientation="Horizontal" Spacing="10">
                 <controls:ThemeIcon IconName="info-circle" Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center" />
                 <TextBlock Text="启动设置只对当前版本生效并自动保存；写入 Steam 需要单独操作。"
@@ -1072,7 +1149,7 @@
               </StackPanel>
             </Border>
 
-            <Border Classes="hintCard" Padding="16,12" IsVisible="{Binding CanShowPcVersionSections}">
+            <Border Classes="hintCard" Padding="16,12" IsVisible="{Binding ShowDesktopLaunchSettings}">
               <StackPanel Spacing="10">
                 <TextBlock Text="启动选项" Classes="sectionTitle" />
 
@@ -1114,7 +1191,7 @@
               </StackPanel>
             </Border>
 
-            <Border Classes="hintCard" Padding="16,12" IsVisible="{Binding CanShowPcVersionSections}">
+            <Border Classes="hintCard" Padding="16,12" IsVisible="{Binding ShowDesktopLaunchSettings}">
               <StackPanel Spacing="10">
                 <TextBlock Text="Steam 启动参数覆写" Classes="sectionTitle" />
                 <TextBlock Text="默认参数会自动指向当前实例的 SMAPI 可执行文件，你也可以手动编辑后写入 Steam。"

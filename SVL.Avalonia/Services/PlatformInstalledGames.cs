@@ -16,6 +16,10 @@ public interface IPlatformInstalledGames
         throw new NotSupportedException("当前平台没有电脑版运行宿主。");
     /// <summary>已安装游戏对应的启动器私有暂存目录；不可用时不得回退到其他实例。</summary>
     string? GetModStagingRoot(string packageName) => null;
+    /// <summary>Android PC 宿主的全局默认显示预设路径（版本未单独覆盖时回退）。</summary>
+    string? GetPcDisplayOptionsFallbackPath() => null;
+    /// <summary>Android PC 宿主的触控键位方案文件路径。</summary>
+    string? GetPcTouchProfilePath() => null;
 }
 
 /// <summary>Android 宿主在创建视图模型前注入；桌面不使用此入口。</summary>

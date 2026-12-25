@@ -20,8 +20,10 @@ public sealed record PcDisplayOptions(
     PcFpsHudPosition FpsHudPosition = PcFpsHudPosition.TopLeft,
     int MaxFps = 60,
     bool VSyncEnabled = true,
-    bool AdaptiveShader = true)
+    bool AdaptiveShader = true,
+    string PreferredTouchProfileName = "")
 {
+    public const string VersionPresetFileName = "svl-pc-display.json";
     public static readonly int[] AllowedRenderScales = [50, 65, 75, 85, 100];
     public static readonly int[] AllowedMaxFps = [30, 45, 60, 90, 120, 0];
     public const long HighDpiAutoScalePixelThreshold = 2_200_000;
@@ -193,6 +195,30 @@ public sealed record PcDisplayOptions(
             (top + height) * uiHeight / worldHeight - y);
     }
 
+    public static string GetVersionOptionsPath(string instancePath) =>
+        Path.Combine(instancePath, VersionPresetFileName);
+
+    public static bool HasVersionOverride(string? instancePath) =>
+        !string.IsNullOrWhiteSpace(instancePath) && File.Exists(GetVersionOptionsPath(instancePath));
+
+    public static PcDisplayOptions LoadEffective(string? instancePath, string? globalFallbackPath)
+    {
+        if (HasVersionOverride(instancePath))
+            return Load(GetVersionOptionsPath(instancePath!));
+        if (!string.IsNullOrWhiteSpace(globalFallbackPath) && File.Exists(globalFallbackPath))
+            return Load(globalFallbackPath);
+        return new PcDisplayOptions();
+    }
+
+    public static void DeleteVersionOverride(string? instancePath)
+    {
+        if (string.IsNullOrWhiteSpace(instancePath))
+            return;
+        var path = GetVersionOptionsPath(instancePath);
+        if (File.Exists(path))
+            File.Delete(path);
+    }
+
     public static PcDisplayOptions Load(string path)
     {
         try
@@ -213,7 +239,14 @@ public sealed record PcDisplayOptions(
                 ? parsed.FpsHudPosition
                 : PcFpsHudPosition.TopLeft;
             var maxFps = NormalizeMaxFps(parsed.MaxFps);
-            return parsed with { RenderScalePercent = scale, FpsHudPosition = pos, MaxFps = maxFps };
+            var touchProfile = (parsed.PreferredTouchProfileName ?? string.Empty).Trim();
+            return parsed with
+            {
+                RenderScalePercent = scale,
+                FpsHudPosition = pos,
+                MaxFps = maxFps,
+                PreferredTouchProfileName = touchProfile
+            };
         }
         catch
         {

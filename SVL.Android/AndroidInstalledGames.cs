@@ -48,6 +48,10 @@ internal sealed class AndroidInstalledGames : IPlatformInstalledGames
             smapi ? Path.GetFileName(path) : null);
     }
 
+    public string? GetPcDisplayOptionsFallbackPath() => AndroidPcSession.DisplayOptionsPath(StorageRoot);
+
+    public string? GetPcTouchProfilePath() => AndroidPcSession.ProfilePath(StorageRoot);
+
     public string? GetModStagingRoot(string packageName)
     {
         var game = GetInstalledGames().FirstOrDefault(item =>

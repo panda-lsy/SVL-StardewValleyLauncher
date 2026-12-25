@@ -62,6 +62,9 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
     protected override void OnCreate(Bundle? savedInstanceState)
     {
         base.OnCreate(savedInstanceState);
+        // 将 MonoGame + SMAPI + 游戏主循环移至专用后台线程，彻底避免大整合包加载（>5s）
+        // 或重负载帧阻塞 Android MainLooper 触发 5s 输入 ANR，同时保持浮窗/日志/加载页全程可交互。
+        RenderOnUIThread = false;
         var directory = Intent?.GetStringExtra(ExtraGameDirectory);
         var smapi = _smapiSession = Intent?.GetBooleanExtra(ExtraSmapi, false) == true;
         var version = Intent?.GetStringExtra(ExtraVersion);
@@ -71,6 +74,10 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         {
             PcSmapiLogBuffer.Session = new(AndroidSvlStorage.LogsPath, true);
             PcSmapiLogBuffer.Session.Write("SVL", smapi ? $"PC SMAPI 实例：{version}" : "Steam PC 原版");
+            PcSmapiLogBuffer.Session.Write(
+                "SVL.GC",
+                $"MONO_GC_PARAMS={System.Environment.GetEnvironmentVariable("MONO_GC_PARAMS") ?? "(default)"}; heapKiB={GC.GetTotalMemory(false) / 1024}");
+            PcSmapiLogBuffer.Session.Write("SVL.Host", $"RenderOnUIThread={RenderOnUIThread}");
         }
         var root = new global::Android.Widget.FrameLayout(this);
         var overlay = _launchOverlay = new PcLaunchOverlay(this, smapi, Intent?.GetBooleanExtra(ExtraDebug, false) == true);
@@ -82,7 +89,8 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         MainActivity.EnableImmersiveLandscape(Window);
         overlay.Report("正在检查游戏版本");
         var storageRoot = AndroidSvlStorage.RootPath;
-        _displayOptionsPath = AndroidPcSession.DisplayOptionsPath(storageRoot);
+        var globalDisplayPath = AndroidPcSession.DisplayOptionsPath(storageRoot);
+        _displayOptionsPath = globalDisplayPath;
         root.Post(async () =>
         {
             SvlPcManagedEntryLoader? loader = null;
@@ -91,14 +99,17 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                 SvlPcGameContentSource? content = null;
                 PcTouchProfiles? profiles = null;
                 var profilePath = AndroidPcSession.ProfilePath(storageRoot);
-                var displayPath = _displayOptionsPath;
+                var displayPath = globalDisplayPath;
                 PcDisplayOptions loadedDisplay = new();
                 await Task.Run(() =>
                 {
-                    loadedDisplay = PcDisplayOptions.Load(displayPath);
                     if (!AndroidSvlStorage.HasAllFilesAccess())
                         throw new UnauthorizedAccessException("请先授予 SVL「所有文件访问权限」，才能从 /storage/emulated/0/SVL 启动游戏。");
-                    if (!execute && string.IsNullOrEmpty(directory)) return;
+                    if (!execute && string.IsNullOrEmpty(directory))
+                    {
+                        loadedDisplay = PcDisplayOptions.Load(globalDisplayPath);
+                        return;
+                    }
                     if (string.IsNullOrWhiteSpace(directory) || directory != Path.GetFileName(directory) ||
                         !directory.StartsWith("game-", StringComparison.Ordinal) ||
                         directory.IndexOfAny(['/', '\\', ':', '\0']) >= 0)
@@ -108,6 +119,9 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                     if (execute && !AndroidPcSession.IsSteamGame(storageRoot, candidate))
                         throw new IOException("Steam Base 缺失或已移动，请重新选择版本。");
                     var instance = smapi ? PcSmapiInstance.Resolve(candidate, version) : null;
+                    var versionDir = instance ?? candidate;
+                    displayPath = PcDisplayOptions.GetVersionOptionsPath(versionDir);
+                    loadedDisplay = PcDisplayOptions.LoadEffective(versionDir, globalDisplayPath);
                     if (instance is not null && PcSmapiInstance.TryRemoveEmptyStaging(instance))
                         overlay.Report("已清理历史空 Mod 暂存目录");
                     overlay.Report("正在挂载 Base 游戏资源");
@@ -122,7 +136,15 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                     if (IsFinishing || IsDestroyed) return;
                     overlay.Report("正在读取触控配置");
                     profiles = PcTouchProfiles.Load(profilePath);
+                    if (!string.IsNullOrWhiteSpace(loadedDisplay.PreferredTouchProfileName))
+                    {
+                        var matched = Array.FindIndex(profiles.Profiles, p =>
+                            string.Equals(p.Name, loadedDisplay.PreferredTouchProfileName, StringComparison.Ordinal));
+                        if (matched >= 0)
+                            profiles = profiles with { Active = matched };
+                    }
                 });
+                _displayOptionsPath = displayPath;
                 _displayOptions = loadedDisplay;
                 if (IsFinishing || IsDestroyed) { loader?.Dispose(); return; }
                 _entryLoader = loader;
@@ -337,8 +359,11 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                 () => ApplyDisplayFrameRatePreference(_displayOptions.MaxFps),
                 Intent?.GetBooleanExtra(ExtraDebug, false) == true);
             _game.Components.Add(frame);
-            _game.Run();
+            // Under RenderOnUIThread = false, WorkerThreadFrameDispatcher runs immediately on the
+            // background thread. Transition _internalState from Exited_GameThread to Resuming_UIThread
+            // before _game.Run() spawns it, otherwise RunIteration() cancels cts and exits silently.
             SvlResumeGame();
+            _game.Run();
             ObserveStart(frame, overlay, SvlRenderTask);
         }
         catch (Exception ex)
@@ -350,7 +375,9 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
 
     private async void ObserveStart(FirstFrame frame, PcLaunchOverlay overlay, Task? rendering)
     {
-        for (var i = 0; i < 180; i++)
+        var timeoutSeconds = PcLaunchFailure.GetFirstFrameTimeoutSeconds(_smapiSession);
+        var maxTicks = timeoutSeconds * 2;
+        for (var i = 0; i < maxTicks; i++)
         {
             await Task.Delay(500);
             if (IsFinishing || IsDestroyed || frame.HasDrawn) return;
@@ -360,9 +387,14 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                 ShowFailure(overlay, new InvalidOperationException("游戏渲染任务在首帧前取消。"));
                 return;
             }
+            if (rendering?.IsCompleted == true && _resumed)
+            {
+                ShowFailure(overlay, new InvalidOperationException("游戏渲染循环在首帧前提前退出。"));
+                return;
+            }
             if (!_resumed) i--;
         }
-        ShowFailure(overlay, new TimeoutException("90 秒内未收到游戏首帧，请检查版本和 Mod。"));
+        ShowFailure(overlay, new TimeoutException($"{timeoutSeconds} 秒内未收到游戏首帧，请检查版本和 Mod。"));
     }
 
     private void ShowFailure(PcLaunchOverlay overlay, Exception ex)
@@ -404,6 +436,11 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
             if (writeLog) global::Android.Util.Log.Info("SVL.PcHost", summary);
             if (writeLog) PcSmapiLogBuffer.Session?.Write("SVL", summary);
         }
+        public override void Update(GameTime gameTime)
+        {
+            SvlPcMonoGameCompatHooks.FlushPendingTextInput(Game.Window);
+        }
+
         public override void Draw(GameTime gameTime)
         {
             SvlPcFramePacingCompat.ApplyVSyncOnRenderThreadIfNeeded(Game);
@@ -473,7 +510,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         // 角色创建页的软键盘由 PcCharacterInput 在原生编辑器完成组合输入。
         var codePoint = e?.UnicodeChar ?? 0;
         if (codePoint >= 32 && codePoint <= char.MaxValue && _game is not null)
-            SvlPcMonoGameCompatHooks.DispatchTextInput(_game.Window, (char)codePoint);
+            SvlPcMonoGameCompatHooks.EnqueueTextInput(_game.Window, (char)codePoint);
         return base.OnKeyDown(keyCode, e);
     }
 

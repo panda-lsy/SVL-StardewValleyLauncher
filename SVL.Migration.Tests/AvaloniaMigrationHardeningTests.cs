@@ -4413,6 +4413,259 @@ public sealed class AvaloniaMigrationHardeningTests
     }
 
     [TestMethod]
+    public void ModDetails_EnumerateCandidateModDirectories_ShouldPruneSubdirectoriesAfterValidManifest()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "svl-details-prune-" + Guid.NewGuid().ToString("N"));
+        var realModDir = Path.Combine(root, "PelipperTown.Mod");
+        var nestedInsideRealMod = Path.Combine(realModDir, "assets", "submod");
+        var nonModWrapper = Path.Combine(root, "ExportWrapper");
+        var wrappedRealMod = Path.Combine(nonModWrapper, "WrappedMod");
+        try
+        {
+            Directory.CreateDirectory(nestedInsideRealMod);
+            Directory.CreateDirectory(wrappedRealMod);
+            File.WriteAllText(
+                Path.Combine(realModDir, "manifest.json"),
+                "{\"Name\":\"Pelipper Town\",\"UniqueID\":\"PelipperTown.Mod\",\"Version\":\"1.2.7\"}");
+            File.WriteAllText(
+                Path.Combine(nestedInsideRealMod, "manifest.json"),
+                "{\"Name\":\"Nested Asset\",\"UniqueID\":\"PelipperTown.Nested\",\"Version\":\"1.0.0\"}");
+            File.WriteAllText(
+                Path.Combine(nonModWrapper, "manifest.json"),
+                "{\"name\":\"Wrapper Pack\",\"version\":\"1.0.0\",\"formatVersion\":1}");
+            File.WriteAllText(
+                Path.Combine(wrappedRealMod, "manifest.json"),
+                "{\"Name\":\"Wrapped Mod\",\"UniqueID\":\"Example.Wrapped\",\"Version\":\"2.0.0\"}");
+
+            var enumerateDetails = typeof(ModDetailsPageViewModel).GetMethod(
+                "EnumerateCandidateModDirectories",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            Assert.IsNotNull(enumerateDetails);
+
+            var candidates = ((IEnumerable<string>)enumerateDetails!.Invoke(null, [root])!).ToList();
+            CollectionAssert.Contains(candidates, Path.GetFullPath(realModDir));
+            CollectionAssert.DoesNotContain(candidates, Path.GetFullPath(nestedInsideRealMod));
+            CollectionAssert.DoesNotContain(candidates, Path.GetFullPath(nonModWrapper));
+            CollectionAssert.Contains(candidates, Path.GetFullPath(wrappedRealMod));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, true);
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task ModDetails_LoadDetailsAsync_ShouldResolveInstalledVersionWithoutRedundantRebuilds()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "svl-details-async-install-" + Guid.NewGuid().ToString("N"));
+        var modsPath = Path.Combine(root, "Mods");
+        var installedModDir = Path.Combine(modsPath, "Pelipper Town");
+        try
+        {
+            Directory.CreateDirectory(installedModDir);
+            File.WriteAllText(
+                Path.Combine(installedModDir, "manifest.json"),
+                "{\"Name\":\"Pelipper Town\",\"UniqueID\":\"PelipperTown.Mod\",\"Version\":\"1.2.7\"}");
+
+            var store = new AppUserSettingsStore(root);
+            store.Save(new AppUserSettings { NexusApiKey = "fixture-api-key" });
+            var handler = new FixtureHttpMessageHandler(request =>
+            {
+                var uri = request.RequestUri?.ToString() ?? string.Empty;
+                if (uri.Contains("/mods/50344/files.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    return JsonResponse("{\"files\":[{\"file_id\":190001,\"name\":\"Pelipper Town 1.3.0\",\"version\":\"1.3.0\",\"file_name\":\"PelipperTown-1.3.0.zip\",\"category_name\":\"MAIN\",\"uploaded_timestamp\":1762000000},{\"file_id\":180001,\"name\":\"Pelipper Town 1.2.7\",\"version\":\"1.2.7\",\"file_name\":\"PelipperTown-1.2.7.zip\",\"category_name\":\"OLD_VERSION\",\"uploaded_timestamp\":1761000000}]}");
+                }
+
+                if (uri.Contains("/mods/50344.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    return JsonResponse("{\"mod_id\":50344,\"name\":\"Pelipper Town\",\"summary\":\"Pokemon town mod\"}");
+                }
+
+                return JsonResponse("{}");
+            });
+
+            using var client = new HttpClient(handler);
+            var catalog = new RemoteCatalogService(store, client);
+            var resolverCalls = 0;
+            var details = new ModDetailsPageViewModel(catalog, new DialogService())
+            {
+                CurrentModsPathResolver = () =>
+                {
+                    resolverCalls++;
+                    return modsPath;
+                }
+            };
+
+            var resetCount = 0;
+            details.VersionDownloadGroups.CollectionChanged += (_, e) =>
+            {
+                if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Reset)
+                {
+                    resetCount++;
+                }
+            };
+
+            await details.LoadDetailsAsync(new CatalogResourceIdentity(
+                50344,
+                "Pelipper Town",
+                CatalogSource.NexusMods,
+                false,
+                string.Empty));
+
+            Assert.IsFalse(details.IsLoadingDetails);
+            Assert.IsTrue(details.HasVersionDownloadGroups);
+            var allFiles = details.VersionDownloadGroups.SelectMany(g => g.Files).ToList();
+            Assert.IsTrue(allFiles.Count >= 2);
+            Assert.AreEqual("升级", allFiles.First(f => f.VersionText == "1.3.0").InstallActionText);
+            Assert.AreEqual("重新安装", allFiles.First(f => f.VersionText == "1.2.7").InstallActionText);
+            Assert.AreEqual(1, resolverCalls, $"Expected single background Mods directory scan, actual={resolverCalls}");
+            Assert.IsTrue(resetCount <= 2, $"Expected minimal VersionDownloadGroups resets, actual={resetCount}");
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, true);
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task ModDetails_LoadDetailsAsync_ShouldNotBlockOnSlowCommunityLocalizationAndEnrichAsync()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "svl-details-fast-loc-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var releaseLocTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var store = new AppUserSettingsStore(root);
+            store.Save(new AppUserSettings
+            {
+                NexusApiKey = "fixture-api-key",
+                LocalizationPreferredSource = "Gitee"
+            });
+
+            var handler = new FixtureHttpMessageHandler(request =>
+            {
+                var uri = request.RequestUri?.ToString() ?? string.Empty;
+                if (uri.Contains("/mods/53049/files.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    return JsonResponse("{\"files\":[{\"file_id\":184510,\"name\":\"Pelipper Town ZH\",\"version\":\"1.0.0\",\"file_name\":\"PelipperTown-zh.zip\",\"category_name\":\"MAIN\",\"uploaded_timestamp\":1762000000}]}");
+                }
+
+                if (uri.Contains("/mods/53049.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    return JsonResponse("{\"mod_id\":53049,\"name\":\"Pelipper Town Chinese Translation ai\",\"summary\":\"Latest translation\"}");
+                }
+
+                return JsonResponse("{}");
+            });
+            using var nexusClient = new HttpClient(handler);
+
+            var locPayload = JsonSerializer.Serialize(new CommunityLocalizationEntry
+            {
+                EntityType = "mod",
+                Platform = "NexusMods",
+                Id = "53049",
+                Name = new CommunityLocalizedText { ZhCn = "大嘴鸥镇 AI 中文汉化" },
+                Description = new CommunityLocalizedText { ZhCn = "异步回填简介" },
+                Meta = new CommunityLocalizationMeta { Contributor = "Tester" }
+            });
+            var locHandler = new AsyncFixtureHttpMessageHandler(async (_, ct) =>
+            {
+                await releaseLocTcs.Task.WaitAsync(ct);
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent(locPayload, System.Text.Encoding.UTF8, "application/json")
+                };
+            });
+            using var locClient = new HttpClient(locHandler);
+            var locService = new CommunityLocalizationService(store, locClient);
+            CommunityLocalizationService.ClearCache();
+
+            var catalog = new RemoteCatalogService(store, nexusClient);
+            catalog.SetLocalizationService(locService);
+            var details = new ModDetailsPageViewModel(catalog, new DialogService());
+
+            var loadTask = details.LoadDetailsAsync(new CatalogResourceIdentity(
+                53049,
+                "Pelipper Town Chinese Translation ai",
+                CatalogSource.NexusMods,
+                false,
+                string.Empty));
+
+            // Core details must complete immediately without waiting for slow localization.
+            var completedQuickly = await Task.WhenAny(loadTask, Task.Delay(TimeSpan.FromSeconds(2))) == loadTask;
+            Assert.IsTrue(completedQuickly, "LoadDetailsAsync must not block on slow community localization.");
+            Assert.IsFalse(details.IsLoadingDetails);
+            Assert.IsTrue(details.HasVersionDownloadGroups);
+
+            releaseLocTcs.TrySetResult(true);
+            var deadline = DateTime.UtcNow.AddSeconds(3);
+            while (DateTime.UtcNow < deadline && details.LocalizedResourceName != "大嘴鸥镇 AI 中文汉化")
+            {
+                await Task.Delay(20);
+            }
+
+            Assert.AreEqual("大嘴鸥镇 AI 中文汉化", details.LocalizedResourceName);
+            Assert.AreEqual("异步回填简介", details.LocalizedResourceSummary);
+            Assert.AreEqual("Tester", details.LocalizationContributor);
+        }
+        finally
+        {
+            releaseLocTcs.TrySetResult(true);
+            CommunityLocalizationService.ClearCache();
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, true);
+            }
+        }
+    }
+
+    [TestMethod]
+    public void VersionSettings_EnumerateCandidateModDirectories_ShouldPruneSubdirectoriesUnderNestedMods()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "svl-vs-prune-" + Guid.NewGuid().ToString("N"));
+        var wrapperDir = Path.Combine(root, "BundleWrapper");
+        var nestedModDir = Path.Combine(wrapperDir, "NestedRealMod");
+        var deepAssetManifestDir = Path.Combine(nestedModDir, "assets", "subpack");
+        try
+        {
+            Directory.CreateDirectory(deepAssetManifestDir);
+            File.WriteAllText(
+                Path.Combine(wrapperDir, "manifest.json"),
+                "{\"name\":\"Wrapper Pack\",\"version\":\"1.0.0\",\"formatVersion\":1}");
+            File.WriteAllText(
+                Path.Combine(nestedModDir, "manifest.json"),
+                "{\"Name\":\"Nested Real Mod\",\"UniqueID\":\"Example.NestedReal\",\"Version\":\"1.0.0\"}");
+            File.WriteAllText(
+                Path.Combine(deepAssetManifestDir, "manifest.json"),
+                "{\"Name\":\"Deep Asset Subpack\",\"UniqueID\":\"Example.DeepAsset\",\"Version\":\"1.0.0\"}");
+
+            var enumerateVersionSettings = typeof(VersionSettingsPageViewModel).GetMethod(
+                "EnumerateCandidateModDirectories",
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            Assert.IsNotNull(enumerateVersionSettings);
+
+            var candidates = ((IEnumerable<string>)enumerateVersionSettings!.Invoke(null, [root])!).ToList();
+            CollectionAssert.DoesNotContain(candidates, Path.GetFullPath(wrapperDir));
+            CollectionAssert.Contains(candidates, Path.GetFullPath(nestedModDir));
+            CollectionAssert.DoesNotContain(candidates, Path.GetFullPath(deepAssetManifestDir));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, true);
+            }
+        }
+    }
+
+    [TestMethod]
     public void ModManifestDiscovery_ShouldRejectPackageShapedOuterManifestWithVersion()
     {
         var root = Path.Combine(Path.GetTempPath(), "svl-package-shaped-manifest-discovery-" + Guid.NewGuid().ToString("N"));
@@ -6067,7 +6320,7 @@ public sealed class AvaloniaMigrationHardeningTests
                     .GetProperty("filter");
 
                 // 模拟 Nexus 不支持/不返回关键词过滤结果，强制走客户端回退筛选。
-                if (filter.TryGetProperty("name", out _))
+                if (filter.TryGetProperty("name", out _) || filter.TryGetProperty("nameStemmed", out _))
                 {
                     return JsonResponse("{\"data\":{\"mods\":{\"nodes\":[]}}}");
                 }
@@ -6393,6 +6646,14 @@ public sealed class AvaloniaMigrationHardeningTests
         return File.ReadAllTextAsync(path);
     }
 
+    private sealed class AsyncFixtureHttpMessageHandler(
+        Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) => responder(request, cancellationToken);
+    }
+
     private sealed class FixtureHttpMessageHandler(
         Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
@@ -6477,6 +6738,296 @@ public sealed class AvaloniaMigrationHardeningTests
             File.WriteAllText(Path.Combine(versionRoot, "StardewModdingAPI.dll"), "smapi");
             return Task.FromResult(
                 SVL.Core.Platform.Abstractions.SmapiInstallResult.Success(versionRoot, versionRoot));
+        }
+    }
+
+    [TestMethod]
+    public async Task RemoteCatalogService_ShouldSendNexusWildcardWithoutLiteralStarsAndSupportSplitTokens()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "svl-nexus-wildcard-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var seenFilters = new List<string>();
+            var handler = new FixtureHttpMessageHandler(request =>
+            {
+                var body = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                seenFilters.Add(body);
+                using var doc = JsonDocument.Parse(body);
+                var filter = doc.RootElement.GetProperty("variables").GetProperty("filter");
+                if (filter.TryGetProperty("name", out var nameArr) && nameArr.GetArrayLength() == 2)
+                {
+                    return JsonResponse(
+                        "{\"data\":{\"mods\":{\"nodes\":[{" +
+                        "\"modId\":51122,\"name\":\"Pelipper Town Chinese Translation\",\"summary\":\"大嘴鸥镇汉化\"," +
+                        "\"description\":\"\",\"pictureUrl\":\"\",\"downloads\":23508,\"category\":\"Gameplay Mechanics\",\"updatedAt\":\"2026-12-20T00:00:00Z\"" +
+                        "}]}}}");
+                }
+
+                return JsonResponse("{\"data\":{\"mods\":{\"nodes\":[]}}}");
+            });
+
+            using var client = new HttpClient(handler);
+            var store = new AppUserSettingsStore(root);
+            store.Save(new AppUserSettings { NexusApiKey = "fixture-api-key" });
+            var service = new RemoteCatalogService(store, client);
+
+            var result = await service.SearchModsAdvancedPagedAsync(
+                "Pelipper Town",
+                "NexusMods",
+                useCommunityLocalization: false,
+                page: 1,
+                pageSize: 10);
+
+            Assert.AreEqual(1, result.Items.Count);
+            Assert.AreEqual(51122, result.Items[0].Identity.ResourceId);
+            Assert.IsFalse(seenFilters[0].Contains("*Pelipper", StringComparison.Ordinal),
+                "Nexus GraphQL WILDCARD 不应附加字面量星号");
+            StringAssert.Contains(seenFilters[0], "\"value\":\"Pelipper Town\"");
+            StringAssert.Contains(seenFilters[1], "\"value\":\"Pelipper\"");
+            StringAssert.Contains(seenFilters[1], "\"value\":\"Town\"");
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task RemoteCatalogService_ShouldSearchNexusByModIdAndUrlWithRestFallback()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "svl-nexus-modid-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var seenUris = new List<string>();
+            var useRestFallback = false;
+            var handler = new FixtureHttpMessageHandler(request =>
+            {
+                seenUris.Add(request.RequestUri!.ToString());
+                if (request.RequestUri!.AbsolutePath.EndsWith("/graphql", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (useRestFallback)
+                    {
+                        return JsonResponse("{\"data\":{\"mods\":{\"nodes\":[]}}}");
+                    }
+
+                    var body = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                    StringAssert.Contains(body, "\"value\":\"1303\"");
+                    StringAssert.Contains(body, "\"value\":\"51122\"");
+                    return JsonResponse(
+                        "{\"data\":{\"mods\":{\"nodes\":[{" +
+                        "\"modId\":51122,\"name\":\"Pelipper Town Chinese Translation\",\"summary\":\"大嘴鸥镇汉化\"," +
+                        "\"description\":\"\",\"pictureUrl\":\"\",\"downloads\":23508,\"category\":\"Gameplay Mechanics\",\"updatedAt\":\"2026-12-20T00:00:00Z\"" +
+                        "}]}}}");
+                }
+
+                if (request.RequestUri!.AbsolutePath.EndsWith("/v1/games/stardewvalley/mods/51122.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    return JsonResponse(
+                        "{\"mod_id\":51122,\"name\":\"Pelipper Town Chinese Translation REST\",\"summary\":\"大嘴鸥镇汉化\"," +
+                        "\"picture_url\":\"https://cdn.example/pt.png\",\"mod_downloads\":23508,\"category_id\":1,\"updated_time\":\"2026-12-20T00:00:00Z\"}");
+                }
+
+                return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+            });
+
+            using var client = new HttpClient(handler);
+            var store = new AppUserSettingsStore(root);
+            store.Save(new AppUserSettings { NexusApiKey = "fixture-api-key" });
+            var service = new RemoteCatalogService(store, client);
+
+            foreach (var query in new[] { "51122", "#51122", "nexus:51122", "https://www.nexusmods.com/stardewvalley/mods/51122?tab=files" })
+            {
+                var found = await service.SearchModsAdvancedPagedAsync(query, "NexusMods", useCommunityLocalization: false, page: 1, pageSize: 10);
+                Assert.AreEqual(1, found.Items.Count, $"query='{query}' 应命中 modId=51122");
+                Assert.AreEqual(51122, found.Items[0].Identity.ResourceId);
+            }
+
+            var page2 = await service.SearchModsAdvancedPagedAsync("51122", "NexusMods", useCommunityLocalization: false, page: 2, pageSize: 10);
+            Assert.AreEqual(0, page2.Items.Count, "按 modId 精确查询的第 2 页应为空");
+
+            useRestFallback = true;
+            var restResult = await service.SearchModsAdvancedPagedAsync("51122", "NexusMods", useCommunityLocalization: false, page: 1, pageSize: 10);
+            Assert.AreEqual(1, restResult.Items.Count);
+            Assert.AreEqual("Pelipper Town Chinese Translation REST", restResult.Items[0].Name);
+            Assert.IsTrue(seenUris.Any(u => u.EndsWith("/v1/games/stardewvalley/mods/51122.json", StringComparison.OrdinalIgnoreCase)));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task RemoteCatalogService_Curseforge403Html_ShouldEnterCooldownAndResetWhenProxyChanges()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "svl-cf-cooldown-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var cfCalls = 0;
+            var blockCf = true;
+            var handler = new FixtureHttpMessageHandler(request =>
+            {
+                if (request.RequestUri!.Host.Equals("api.curse.tools", StringComparison.OrdinalIgnoreCase))
+                {
+                    Interlocked.Increment(ref cfCalls);
+                    if (blockCf)
+                    {
+                        return new HttpResponseMessage(System.Net.HttpStatusCode.Forbidden)
+                        {
+                            Content = new StringContent("<!DOCTYPE html><html><title>Just a moment... Cloudflare</title></html>")
+                        };
+                    }
+
+                    return JsonResponse("{\"data\":[{\"id\":1001,\"name\":\"Recovered CF Mod\",\"summary\":\"ok\",\"downloadCount\":100,\"logo\":{\"thumbnailUrl\":\"https://cdn.example/icon.png\"},\"links\":{\"websiteUrl\":\"https://www.curseforge.com/stardewvalley/mods/recovered\"}}]}");
+                }
+
+                return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+            });
+
+            using var client = new HttpClient(handler);
+            var store = new AppUserSettingsStore(root);
+            store.Save(new AppUserSettings { EnableDownloadProxy = false, DownloadProxyUrl = "" });
+            var service = new RemoteCatalogService(store, client);
+
+            var first = await service.SearchModsAdvancedPagedAsync("test", "Curseforge", useCommunityLocalization: false, page: 1, pageSize: 10);
+            Assert.AreEqual(0, first.Items.Count);
+            Assert.AreEqual(1, cfCalls);
+            Assert.IsTrue(service.IsCurseforgeTemporarilyBlocked);
+
+            var second = await service.SearchModsAdvancedPagedAsync("test", "Curseforge", useCommunityLocalization: false, page: 1, pageSize: 10);
+            Assert.AreEqual(0, second.Items.Count);
+            Assert.AreEqual(1, cfCalls, "Cooldown should skip repeated CurseForge 403 requests.");
+
+            // Changing proxy settings should immediately invalidate cooldown.
+            blockCf = false;
+            store.Save(new AppUserSettings { EnableDownloadProxy = true, DownloadProxyUrl = "http://127.0.0.1:7890" });
+            Assert.IsFalse(service.IsCurseforgeTemporarilyBlocked);
+
+            var recovered = await service.SearchModsAdvancedPagedAsync("test", "Curseforge", useCommunityLocalization: false, page: 1, pageSize: 10);
+            Assert.AreEqual(1, recovered.Items.Count);
+            Assert.AreEqual(2, cfCalls);
+            Assert.IsFalse(service.IsCurseforgeTemporarilyBlocked);
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task RemoteCatalogService_Curseforge403_ShouldNotBlockNexusResultsWhenSourceIsAll()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "svl-cf-all-source-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var cfCalls = 0;
+            var nexusCalls = 0;
+            var handler = new FixtureHttpMessageHandler(request =>
+            {
+                if (request.RequestUri!.Host.Equals("api.curse.tools", StringComparison.OrdinalIgnoreCase))
+                {
+                    Interlocked.Increment(ref cfCalls);
+                    return new HttpResponseMessage(System.Net.HttpStatusCode.Forbidden)
+                    {
+                        Content = new StringContent("<!DOCTYPE html><html>cloudflare</html>")
+                    };
+                }
+
+                if (request.RequestUri!.Host.Equals("api.nexusmods.com", StringComparison.OrdinalIgnoreCase))
+                {
+                    Interlocked.Increment(ref nexusCalls);
+                    return JsonResponse(
+                        "{\"data\":{\"mods\":{\"nodes\":[{" +
+                        "\"modId\":51122,\"name\":\"Pelipper Town Chinese Translation\",\"summary\":\"大嘴鸥镇汉化\"," +
+                        "\"description\":\"\",\"pictureUrl\":\"\",\"downloads\":23511,\"category\":\"Gameplay Mechanics\",\"updatedAt\":\"2026-11-09T00:00:00Z\"" +
+                        "}]}}}");
+                }
+
+                return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+            });
+
+            using var client = new HttpClient(handler);
+            var store = new AppUserSettingsStore(root);
+            store.Save(new AppUserSettings { NexusApiKey = "fixture-api-key" });
+            var service = new RemoteCatalogService(store, client);
+
+            var first = await service.SearchModsAdvancedPagedAsync("51122", "全部", useCommunityLocalization: false, page: 1, pageSize: 10);
+            Assert.AreEqual(1, first.Items.Count);
+            Assert.AreEqual(1, cfCalls);
+            Assert.AreEqual(1, nexusCalls);
+            Assert.IsTrue(service.IsCurseforgeTemporarilyBlocked);
+
+            var second = await service.SearchModsAdvancedPagedAsync("51122", "全部", useCommunityLocalization: false, page: 1, pageSize: 10);
+            Assert.AreEqual(1, second.Items.Count);
+            Assert.AreEqual(1, cfCalls, "Source='全部' should skip cooled-down CurseForge on subsequent searches.");
+            Assert.AreEqual(2, nexusCalls);
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
+    }
+
+    [TestMethod]
+    public async Task RemoteCatalogService_NexusGraphQl_ShouldRetryOnceOnTransientConnectionAbort()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"svl-nexus-retry-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            var nexusCalls = 0;
+            var handler = new FixtureHttpMessageHandler(request =>
+            {
+                if (request.RequestUri!.Host.Equals("api.nexusmods.com", StringComparison.OrdinalIgnoreCase))
+                {
+                    var call = Interlocked.Increment(ref nexusCalls);
+                    if (call == 1)
+                    {
+                        throw new System.Net.WebException("Software caused connection abort");
+                    }
+
+                    return JsonResponse(
+                        "{\"data\":{\"mods\":{\"nodes\":[{" +
+                        "\"modId\":53049,\"name\":\"Pelipper Town Simplified Chinese\",\"summary\":\"汉化\"," +
+                        "\"description\":\"\",\"pictureUrl\":\"\",\"downloads\":1200,\"category\":\"Miscellaneous\",\"updatedAt\":\"2026-12-24T00:00:00Z\"" +
+                        "}]}}}");
+                }
+
+                return new HttpResponseMessage(System.Net.HttpStatusCode.NotFound);
+            });
+
+            using var client = new HttpClient(handler);
+            var store = new AppUserSettingsStore(root);
+            store.Save(new AppUserSettings { NexusApiKey = "fixture-api-key" });
+            var service = new RemoteCatalogService(store, client);
+
+            var result = await service.SearchModsAdvancedPagedAsync("53049", "NexusMods", useCommunityLocalization: false, page: 1, pageSize: 10);
+            Assert.AreEqual(1, result.Items.Count);
+            Assert.AreEqual(53049, result.Items[0].Identity.ResourceId);
+            Assert.AreEqual(2, nexusCalls, "Expected exactly one retry after transient connection abort.");
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
         }
     }
 }
