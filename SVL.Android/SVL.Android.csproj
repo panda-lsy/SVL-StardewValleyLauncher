@@ -7,9 +7,11 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationId>io.qzz.svl.launcher</ApplicationId>
-    <!-- The Android incremental manifest cache does not include ApplicationId.
-         Never reuse the launcher's merged manifest when switching to the Steam preview. -->
+    <!-- The Android incremental manifest and environment caches do not include ApplicationId
+         or SvlGcNonConcurrent. Isolate IntermediateOutputPath so toggling them never reuses stale outputs. -->
+    <IntermediateOutputPath Condition="'$(ApplicationId)' == 'io.qzz.svl.steaminstallpreview' And '$(SvlGcNonConcurrent)' == 'true' And '$(IntermediateOutputPath)' == ''">$(BaseIntermediateOutputPath)$(Configuration)/steaminstallpreview-noconc/</IntermediateOutputPath>
     <IntermediateOutputPath Condition="'$(ApplicationId)' == 'io.qzz.svl.steaminstallpreview' And '$(IntermediateOutputPath)' == ''">$(BaseIntermediateOutputPath)$(Configuration)/steaminstallpreview/</IntermediateOutputPath>
+    <IntermediateOutputPath Condition="'$(ApplicationId)' != 'io.qzz.svl.steaminstallpreview' And '$(SvlGcNonConcurrent)' == 'true' And '$(IntermediateOutputPath)' == ''">$(BaseIntermediateOutputPath)$(Configuration)/noconc/</IntermediateOutputPath>
     <DefineConstants Condition="'$(ApplicationId)' == 'io.qzz.svl.steaminstallpreview'">$(DefineConstants);SVL_PC_PREVIEW</DefineConstants>
     <ApplicationVersion>1</ApplicationVersion>
     <ApplicationDisplayVersion>0.1.0-preview</ApplicationDisplayVersion>
@@ -48,6 +50,8 @@
   <ItemGroup>
     <AndroidResource Include="..\SVL.Avalonia\Assets\Icons\icon.png" Link="Resources\drawable\icon.png" />
     <AvaloniaResource Include="..\SVL.Avalonia\Assets\Icons\icon.png" Link="Assets\icon.png" />
+    <AndroidEnvironment Include="AndroidEnvironment.txt" Condition="'$(SvlGcNonConcurrent)' != 'true'" />
+    <AndroidEnvironment Include="AndroidEnvironment.NoConc.txt" Condition="'$(SvlGcNonConcurrent)' == 'true'" />
   </ItemGroup>
   <!-- Reference metadata only, never a runtime assembly or Android platform replacement. -->
   <Target Name="SvlEmbedNativeMetadataReference" BeforeTargets="AssignTargetPaths"

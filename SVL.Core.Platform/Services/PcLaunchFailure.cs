@@ -3,6 +3,9 @@ namespace SVL.Core.Platform.Services;
 /// <summary>启动页的用户可读诊断；原始异常由 Android 宿主独立保存。</summary>
 public static class PcLaunchFailure
 {
+    /// <summary>大型 SMAPI 整合包首次扫描/加载数百个 Mod 耗时常超 90 秒，给予更充裕的首帧超时。</summary>
+    public static int GetFirstFrameTimeoutSeconds(bool isSmapi) => isSmapi ? 300 : 90;
+
     public static string Describe(Exception error)
     {
         ArgumentNullException.ThrowIfNull(error);

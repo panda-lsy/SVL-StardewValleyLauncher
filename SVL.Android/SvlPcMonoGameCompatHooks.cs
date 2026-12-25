@@ -19,6 +19,7 @@ public static class SvlPcMonoGameCompatHooks
     private sealed class TextInputSubscriptions
     {
         public HashSet<EventHandler<TextInputEventArgs>> Handlers { get; } = [];
+        public Queue<(char Character, Keys Key)> Pending { get; } = new();
     }
 
     private static readonly ConditionalWeakTable<GameWindow, TextInputSubscriptions>
@@ -97,6 +98,40 @@ public static class SvlPcMonoGameCompatHooks
             culture: null)
             ?? throw new MissingMethodException("Android MonoGame TextInputEventArgs 无法用 char/Keys 构造。");
         foreach (var handler in handlers) handler(window, args);
+    }
+
+    /// <summary>
+    /// 从 Android UI 线程安全入队实体键盘字符，由游戏线程在 Update 中统一分发，
+    /// 避免在 RenderOnUIThread=false 时跨线程直接回调游戏的 TextInput 处理器。
+    /// </summary>
+    public static void EnqueueTextInput(GameWindow? window, char character, Keys key = Keys.None)
+    {
+        if (window is null || char.IsControl(character) ||
+            !TextInputBridges.TryGetValue(window, out var subscriptions))
+            return;
+        lock (subscriptions.Handlers)
+        {
+            if (subscriptions.Pending.Count >= 128) return;
+            subscriptions.Pending.Enqueue((character, key));
+        }
+    }
+
+    /// <summary>必须在游戏线程 Update 中调用；无待处理按键时零堆分配。</summary>
+    public static void FlushPendingTextInput(GameWindow? window)
+    {
+        if (window is null || !TextInputBridges.TryGetValue(window, out var subscriptions))
+            return;
+        (char Character, Keys Key)[]? batch = null;
+        lock (subscriptions.Handlers)
+        {
+            var count = subscriptions.Pending.Count;
+            if (count == 0) return;
+            batch = new (char Character, Keys Key)[count];
+            for (var i = 0; i < count; i++)
+                batch[i] = subscriptions.Pending.Dequeue();
+        }
+        foreach (var (ch, key) in batch)
+            DispatchTextInput(window, ch, key);
     }
 
     /// <summary>

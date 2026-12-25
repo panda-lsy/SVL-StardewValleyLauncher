@@ -208,16 +208,83 @@ internal static class SvlPcFramePacingCompat
     }
 
 #if SVL_A7_PCSMAPI_HARMONY || SVL_PCSMAPI_HARMONY
-    private static void BeginFrameLoop(ref SynchronizationContext __0, out PcFrameDispatchContext? __state)
+    private sealed class FrameLoopState : IDisposable
     {
+        public PcFrameDispatchContext? Dispatcher;
+        public bool RestoreBackground;
+
+        public void Dispose()
+        {
+            Dispatcher?.Dispose();
+            Dispatcher = null;
+            if (RestoreBackground)
+            {
+                try { Thread.CurrentThread.IsBackground = true; }
+                catch { }
+                RestoreBackground = false;
+            }
+        }
+    }
+
+    private static bool TrySyncStardewMainThreadId(int threadId)
+    {
+        try
+        {
+            var stardew = AppDomain.CurrentDomain.GetAssemblies()
+                .FirstOrDefault(a => string.Equals(a.GetName().Name, "Stardew Valley", StringComparison.Ordinal));
+            var field = stardew?.GetType("StardewValley.DebugTools", throwOnError: false)?
+                .GetField("_mainThreadId", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+            if (field is null) return false;
+            field.SetValue(null, threadId);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _log?.Invoke($"DebugTools._mainThreadId sync failed: {ex.GetType().Name}: {ex.Message}");
+            return false;
+        }
+    }
+
+    private static void BeginFrameLoop(ref SynchronizationContext __0, out FrameLoopState? __state)
+    {
+        var state = new FrameLoopState();
+        if (Game.Activity is { RenderOnUIThread: false })
+        {
+            var current = Thread.CurrentThread;
+            if (current.IsBackground)
+            {
+                try
+                {
+                    current.IsBackground = false;
+                    state.RestoreBackground = true;
+                }
+                catch (Exception ex)
+                {
+                    _log?.Invoke($"Failed to promote game loop thread to foreground: {ex.GetType().Name}: {ex.Message}");
+                }
+            }
+            var tid = current.ManagedThreadId;
+            var syncedDebugTools = TrySyncStardewMainThreadId(tid);
+            _log?.Invoke($"Background game loop thread ready (tid={tid}, IsBackground={current.IsBackground}, debugToolsMainTidSynced={syncedDebugTools}).");
+            __state = state;
+            return;
+        }
+
         __state = null;
         if (__0?.GetType().FullName != "Android.App.SyncContext" ||
             global::Android.OS.Looper.MainLooper is not { } main) return;
-        __0 = __state = new PcFrameDispatchContext(main);
+        state.Dispatcher = new PcFrameDispatchContext(main);
+        __0 = state.Dispatcher;
+        __state = state;
         _log?.Invoke("Reusable Android frame dispatcher active.");
     }
 
-    private static void EndFrameLoop(PcFrameDispatchContext? __state) => __state?.Dispose();
+    private static void EndFrameLoop(FrameLoopState? __state)
+    {
+        if (__state?.RestoreBackground == true)
+            _log?.Invoke("Background game loop exited.");
+        __state?.Dispose();
+    }
 
     private static void PostfixCreateGLSurface()
     {

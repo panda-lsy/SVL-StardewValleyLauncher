@@ -213,13 +213,20 @@ internal sealed class PcSmapiHost : IDisposable
 
         var early = module.GetType("StardewModdingAPI.EarlyConstants").Methods.Single(m => m.Name == ".cctor");
         var code = early.Body.Instructions;
-        if (code[3].Operand is not FieldReference { Name: "<GamePath>k__BackingField" } ||
-            code[5].Operand as string != "smapi-internal")
-            throw new InvalidDataException("SMAPI 路径初始化结构不匹配。");
+        if (code.Count <= 13 ||
+            code[3].Operand is not FieldReference { Name: "<GamePath>k__BackingField" } ||
+            code[5].Operand as string != "smapi-internal" ||
+            code[10].Operand is not MethodReference { Name: "DetectPlatform" } ||
+            code[13].Operand is not FieldReference { Name: "<Platform>k__BackingField" })
+            throw new InvalidDataException("SMAPI 路径或平台初始化结构不匹配。");
         Replace(code[0], OpCodes.Ldstr, root);
         Replace(code[1], OpCodes.Nop);
         Replace(code[2], OpCodes.Nop);
         code[5].Operand = libraries;
+        // SVL 运行的是 PC Steam 版 Stardew Valley.dll + .NET 10（StructModel、layoutRecipes、
+        // 4 参 warpFarmer），并非手机版 APK 或旧版 Mono 4.x XmlTypeMapMember。
+        // 将 SMAPI TargetPlatform 固定为 PC POSIX（Linux），避免 SpaceCore 等 Mod 误入手机分支。
+        Replace(code[10], OpCodes.Ldstr, "Linux");
         var core = module.GetType(Core);
         PcSmapiLoadPatch.Apply(core, typeof(PcSmapiStatus).GetMethod(nameof(PcSmapiStatus.BeforeLoadStep))!);
         var mapPath = module.ImportReference(typeof(PcSmapiStatus).GetMethod(nameof(PcSmapiStatus.ModulePath))!);

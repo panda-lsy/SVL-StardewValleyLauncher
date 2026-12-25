@@ -33,6 +33,8 @@ internal static unsafe class SvlPcGlesFastPath
     private const uint GlMapCoherentBitExt = 0x0080;
     private const uint GlSyncGpuCommandsComplete = 0x9117;
     private const uint GlSyncFlushCommandsBit = 0x00000001;
+    private const uint GlAlreadySignaled = 0x911A;
+    private const uint GlConditionSatisfied = 0x911C;
     private const uint GlExtensions = 0x1F03;
     private const uint GlNumExtensions = 0x821D;
     private const uint GlTexture0 = 0x84C0;
@@ -642,7 +644,26 @@ internal static unsafe class SvlPcGlesFastPath
         }
 
         var limit = Math.Min(____actualSamplers.Length, textures.Length);
+        if (mask == 1)
+        {
+            if (limit > 0)
+            {
+                var sampler0 = ____actualSamplers[0];
+                var tex0 = textures[0];
+                if (sampler0 is not null && tex0 is not null && !ReferenceEquals(sampler0, _getTexLastSampler!(tex0)))
+                {
+                    _glActiveTexture!(GlTexture0);
+                    _activateSamplerForTex!(sampler0, __0, tex0);
+                    _setTexLastSampler!(tex0, sampler0);
+                    return false;
+                }
+            }
+            _windowSamplerSkips++;
+            return false;
+        }
+
         var umask = (uint)mask;
+        var activated = false;
         while (umask != 0u)
         {
             var i = BitOperations.TrailingZeroCount(umask);
@@ -655,8 +676,11 @@ internal static unsafe class SvlPcGlesFastPath
                 _glActiveTexture!(GlTexture0 + (uint)i);
                 _activateSamplerForTex!(sampler, __0, tex);
                 _setTexLastSampler!(tex, sampler);
+                activated = true;
             }
         }
+        if (!activated)
+            _windowSamplerSkips++;
         return false;
     }
 
@@ -972,10 +996,14 @@ internal static unsafe class SvlPcGlesFastPath
                 var waitFence = SegmentFences[pSlice.WaitSegment];
                 if (waitFence != IntPtr.Zero && _glClientWaitSync is not null && _glDeleteSync is not null)
                 {
-                    _glClientWaitSync(waitFence, GlSyncFlushCommandsBit, 1_000_000_000UL);
+                    var status = _glClientWaitSync(waitFence, 0u, 0UL);
+                    if (status != GlAlreadySignaled && status != GlConditionSatisfied)
+                    {
+                        _glClientWaitSync(waitFence, GlSyncFlushCommandsBit, 1_000_000_000UL);
+                        _windowOrphans++;
+                    }
                     _glDeleteSync(waitFence);
                     SegmentFences[pSlice.WaitSegment] = IntPtr.Zero;
-                    _windowOrphans++;
                 }
             }
             baseVertex = pSlice.BaseVertex;

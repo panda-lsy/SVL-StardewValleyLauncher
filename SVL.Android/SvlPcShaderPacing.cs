@@ -13,12 +13,13 @@ internal static class SvlPcShaderPacing
     private static int _installed, _level, _reset;
     private static bool _automatic = true, _world, _previousWorld;
     private static long _last, _windowStart, _updateCost, _maxUpdate, _maxDraw, _maxGap;
-    private static int _frames, _stalls, _gen0, _gen2, _lastGen0, _gcStalls;
-    private static long _allocatedStart, _maxOutside;
+    private static int _frames, _stalls, _gen0, _gen2, _lastGen0, _lastGen2, _gcStalls;
+    private static long _allocatedStart, _maxOutside, _maxGcGap, _drawFrameId;
     private static Action<string>? _log;
 
     internal static bool Installed => Volatile.Read(ref _installed) != 0;
     internal static bool Automatic => Volatile.Read(ref _automatic);
+    internal static long DrawFrameId => _drawFrameId;
     internal static void SetFrameLogger(Action<string> log) => _log = log;
     internal static int Level => Volatile.Read(ref _level);
     internal static void InstalledHooks(Action<string>? log)
@@ -63,11 +64,17 @@ internal static class SvlPcShaderPacing
             Stopwatch.GetTimestamp() - startTimestamp,
             GC.GetAllocatedBytesForCurrentThread() - startAlloc);
 
+    internal static void RecordEngineBatchTime(long startTimestamp) =>
+        EngineStats.RecordBatch(Stopwatch.GetTimestamp() - startTimestamp, 0);
+
     internal static void RecordEngineFlush(long startTimestamp, long startAlloc, int quads) =>
         EngineStats.RecordFlush(
             Stopwatch.GetTimestamp() - startTimestamp,
             GC.GetAllocatedBytesForCurrentThread() - startAlloc,
             quads);
+
+    internal static void RecordEngineFlushTime(long startTimestamp, int quads) =>
+        EngineStats.RecordFlush(Stopwatch.GetTimestamp() - startTimestamp, 0, quads);
 
     internal static void RecordEnginePersp(long startTimestamp) =>
         EngineStats.RecordTime(PcEngineBucket.Persp, Stopwatch.GetTimestamp() - startTimestamp);
@@ -92,6 +99,7 @@ internal static class SvlPcShaderPacing
 
     internal static void BeforeDraw()
     {
+        _drawFrameId++;
         _world = false;
         if (Interlocked.Exchange(ref _reset, 0) == 0) return;
         Budget.Reset();
@@ -117,8 +125,12 @@ internal static class SvlPcShaderPacing
 
         var interval = Stopwatch.GetElapsedTime(last, now);
         var gen0 = GC.CollectionCount(0);
-        var collected = gen0 != _lastGen0;
+        var gen2 = GC.CollectionCount(2);
+        var collected = gen0 != _lastGen0 || gen2 != _lastGen2;
         _lastGen0 = gen0;
+        _lastGen2 = gen2;
+        if (collected)
+            _maxGcGap = Math.Max(now - last, _maxGcGap);
         if (Installed && Volatile.Read(ref _automatic) &&
             Budget.Record(worldPair ? interval.Ticks : 0, collected))
         {
@@ -161,7 +173,7 @@ internal static class SvlPcShaderPacing
 #endif
             Report($"PC frames={_frames}, shader={Installed}, level={Level}, >=50ms={_stalls}, withGC={_gcStalls}, maxGap={_maxGap * ms:F1}ms, " +
                 $"maxUpdate={_maxUpdate * ms:F1}ms, maxDraw+present={_maxDraw * ms:F1}ms, " +
-                $"maxOutside={_maxOutside * ms:F1}ms, GC0={gen0 - _gen0}, GC2={GC.CollectionCount(2) - _gen2}, " +
+                $"maxOutside={_maxOutside * ms:F1}ms, GC0={gen0 - _gen0}, GC2={gen2 - _gen2}, maxGcGap={_maxGcGap * ms:F1}ms, heapMiB={GC.GetTotalMemory(false) / (1024 * 1024)}, " +
                 $"threadAllocKiB={allocated / 1024}{stagesSuffix}{engineSuffix}{fastSuffix}");
         }
         ResetWindow(now);
@@ -179,9 +191,9 @@ internal static class SvlPcShaderPacing
     {
         _windowStart = now;
         _frames = _stalls = _gcStalls = 0;
-        _maxOutside = _maxGap = _maxUpdate = _maxDraw = 0;
+        _maxOutside = _maxGap = _maxUpdate = _maxDraw = _maxGcGap = 0;
         _gen0 = _lastGen0 = GC.CollectionCount(0);
-        _gen2 = GC.CollectionCount(2);
+        _gen2 = _lastGen2 = GC.CollectionCount(2);
         _allocatedStart = GC.GetAllocatedBytesForCurrentThread();
         StageStats.Reset();
         EngineStats.Reset();

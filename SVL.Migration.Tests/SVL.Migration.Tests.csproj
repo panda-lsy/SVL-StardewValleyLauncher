@@ -32,6 +32,7 @@
     <Compile Include="..\SVL.Android\SteamMobileDepotInstallPaths.cs" Link="SteamMobileDepotInstallPaths.cs" />
     <Compile Include="..\SVL.Android\NativeSmapiBootstrap.cs" Link="NativeSmapiBootstrap.cs" />
     <Compile Include="..\SVL.Android\PcSessionMetrics.cs" Link="PcSessionMetrics.cs" />
+    <Compile Include="..\SVL.Android\PcGameCacheSymbols.cs" Link="PcGameCacheSymbols.cs" />
     <Compile Include="..\SVL.Android\PcSmapiLoadSlices.cs" Link="PcSmapiLoadSlices.cs" />
     <Compile Include="..\SVL.Android\PcSmapiLoadPatch.cs" Link="PcSmapiLoadPatch.cs" />
     <Compile Include="..\SVL.Android\PcTitleMenuInput.cs" Link="PcTitleMenuInput.cs" />

@@ -1,0 +1,3 @@
+# Keep concurrent major GC and expand SGen nursery from 4 MiB default to 16 MiB (4x)
+# to cut Stop-The-World minor GC frequency by ~4x while avoiding 64m major-heap bloat on mobile.
+MONO_GC_PARAMS=major=marksweep-conc,nursery-size=16m

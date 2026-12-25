@@ -22,7 +22,7 @@ internal sealed record SvlPcCompatPatchResult(string AssemblyPath, int RemappedF
 /// </summary>
 internal static class SvlPcMonoGameRuntimePatcher
 {
-    private const string PatchVersion = "v15";
+    private const string PatchVersion = "v16";
 
     public static SvlPcCompatPatchResult PatchToPrivateCache(string sourceAssembly, string privateCacheDirectory)
     {
@@ -57,6 +57,7 @@ internal static class SvlPcMonoGameRuntimePatcher
             throw new NotSupportedException("该游戏 DLL 使用强名称签名，不能在未重新签名时修改。");
 
         var module = assembly.MainModule;
+        var writer = PcGameCacheSymbols.Prepare(module);
         var field = typeof(SvlPcMonoGameCompatFields).GetField(
             nameof(SvlPcMonoGameCompatFields.SpriteBatchTextureTuckAmount),
             BindingFlags.Public | BindingFlags.Static)
@@ -405,7 +406,7 @@ internal static class SvlPcMonoGameRuntimePatcher
         var temporary = output + ".tmp";
         try
         {
-            assembly.Write(temporary, new WriterParameters { WriteSymbols = false });
+            assembly.Write(temporary, writer);
             File.Move(temporary, output, overwrite: true);
         }
         finally

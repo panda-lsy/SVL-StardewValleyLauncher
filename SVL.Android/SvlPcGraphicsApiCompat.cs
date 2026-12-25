@@ -97,6 +97,17 @@ public static class SvlPcGraphicsApiCompat
 
             var harmony = new HarmonyLib.Harmony("io.qzz.svl.display-mode-scale");
             harmony.Patch(getter, postfix: new HarmonyLib.HarmonyMethod(postfix));
+            var forceFullScreen = typeof(GraphicsDeviceManager).GetMethod(
+                "ForceSetFullScreen",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+            var fullScreenPrefix = typeof(SvlPcGraphicsApiCompat).GetMethod(
+                nameof(PrefixForceSetFullScreen),
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            if (forceFullScreen is not null && fullScreenPrefix is not null)
+            {
+                harmony.Patch(forceFullScreen, prefix: new HarmonyLib.HarmonyMethod(fullScreenPrefix));
+                log("Patched GraphicsDeviceManager.ForceSetFullScreen for background game thread safety.");
+            }
             _displayModePatched = true;
             log("Patched GraphicsAdapter.CurrentDisplayMode for hardware render scaling.");
         }
@@ -177,6 +188,22 @@ public static class SvlPcGraphicsApiCompat
         var w = Volatile.Read(ref _scaledWidth);
         var h = Volatile.Read(ref _scaledHeight);
         __result = PcDisplayOptions.ComputeCompensatedUiScale(__result, scalePercent, w, h);
+    }
+
+    private static bool PrefixForceSetFullScreen()
+    {
+        if (global::Android.OS.Looper.MainLooper is { IsCurrentThread: true })
+            return true;
+        var activity = Game.Activity;
+        if (activity is not null && !activity.IsFinishing && !activity.IsDestroyed)
+        {
+            activity.RunOnUiThread(() =>
+            {
+                if (!activity.IsFinishing && !activity.IsDestroyed)
+                    MainActivity.EnableImmersiveLandscape(activity.Window);
+            });
+        }
+        return false;
     }
 
     private static void PostfixCurrentDisplayMode(ref DisplayMode __result)

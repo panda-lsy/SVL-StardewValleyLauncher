@@ -249,6 +249,24 @@ internal static class SvlPcAndroidGlCompat
             InstallGameEngineProfilerHooks(assembly);
             return;
         }
+        if (name == "SpaceCore")
+        {
+            lock (Sync)
+            {
+                if (!PatchedAssemblies.Add(name)) return;
+            }
+            InstallSpaceCoreCompatHooks(assembly);
+            return;
+        }
+        if (name == "PelipperTown.Mod")
+        {
+            lock (Sync)
+            {
+                if (!PatchedAssemblies.Add(name)) return;
+            }
+            InstallPelipperTownCompatHooks(assembly);
+            return;
+        }
         if (name is not ("DynamicShader" or "DynamicShader.Core"))
             return;
 
@@ -361,6 +379,64 @@ internal static class SvlPcAndroidGlCompat
         {
             _log?.Invoke($"GlProc patch failed for {name}: {ex.GetType().Name}: {ex.Message}");
         }
+    }
+
+    private static void InstallSpaceCoreCompatHooks(Assembly assembly)
+    {
+        try
+        {
+            var patchType = assembly.GetType("SpaceCore.Patches.AnimatedSpriteDrawExtrasPatch3", throwOnError: false);
+            var transpiler = patchType?.GetMethod(
+                "Transpiler",
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static,
+                [typeof(IEnumerable<CodeInstruction>), typeof(ILGenerator), typeof(MethodBase)]);
+            if (transpiler is null)
+            {
+                _log?.Invoke("SpaceCore NPC.draw IL compat skipped: AnimatedSpriteDrawExtrasPatch3.Transpiler not found.");
+                return;
+            }
+
+            var postfix = typeof(SvlPcAndroidGlCompat).GetMethod(
+                nameof(PostfixSpaceCoreNpcDrawTranspiler),
+                BindingFlags.NonPublic | BindingFlags.Static);
+            var harmony = new Harmony("io.qzz.svl.android-spacecore-compat");
+            harmony.Patch(transpiler, postfix: new HarmonyMethod(postfix));
+            _log?.Invoke("Patched SpaceCore!AnimatedSpriteDrawExtrasPatch3.Transpiler for ECMA-335 int32*float32 mul compat.");
+        }
+        catch (Exception ex)
+        {
+            _log?.Invoke($"SpaceCore NPC.draw IL compat patch failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private static void PostfixSpaceCoreNpcDrawTranspiler(ref IEnumerable<CodeInstruction> __result)
+    {
+        if (__result is null) return;
+        var list = __result as List<CodeInstruction> ?? __result.ToList();
+        var descriptors = new IlOpDescriptor[list.Count];
+        for (var i = 0; i < list.Count; i++)
+        {
+            var ins = list[i];
+            descriptors[i] = new IlOpDescriptor(
+                ins.opcode,
+                ins.operand is LocalBuilder lb && lb.LocalType == typeof(float));
+        }
+
+        var sites = PcHarmonyIlPatchMath.FindInt32TimesSingleMulSites(descriptors);
+        if (sites.Count == 0) return;
+
+        for (var s = sites.Count - 1; s >= 0; s--)
+        {
+            var idx = sites[s];
+            list.Insert(idx + 2, new CodeInstruction(OpCodes.Conv_I4));
+            var convR4 = new CodeInstruction(OpCodes.Conv_R4);
+            convR4.MoveLabelsFrom(list[idx]);
+            convR4.MoveBlocksFrom(list[idx]);
+            list.Insert(idx, convR4);
+        }
+
+        __result = list;
+        _log?.Invoke($"SpaceCore NPC.draw IL compat fixed {sites.Count} int32*float32 mul site(s).");
     }
 
     private static bool PrefixGlProcAddress(string name, ref IntPtr __result)
@@ -1241,7 +1317,7 @@ internal static class SvlPcAndroidGlCompat
             if (drawBatch is not null)
             {
                 harmony.Patch(drawBatch,
-                    prefix: new HarmonyMethod(self.GetMethod(nameof(PrefixEngineTimeAlloc), BindingFlags.Static | BindingFlags.NonPublic)),
+                    prefix: new HarmonyMethod(self.GetMethod(nameof(PrefixStageTimer), BindingFlags.Static | BindingFlags.NonPublic)),
                     postfix: new HarmonyMethod(self.GetMethod(nameof(PostfixEngineBatch), BindingFlags.Static | BindingFlags.NonPublic)));
                 hooked++;
             }
@@ -1305,17 +1381,17 @@ internal static class SvlPcAndroidGlCompat
     private static void PostfixEngineHud(long __state) =>
         SvlPcShaderPacing.RecordEngineHud(__state);
 
-    private static void PostfixEngineBatch((long Ts, long Alloc) __state) =>
-        SvlPcShaderPacing.RecordEngineBatch(__state.Ts, __state.Alloc);
+    private static void PostfixEngineBatch(long __state) =>
+        SvlPcShaderPacing.RecordEngineBatchTime(__state);
 
-    private static void PrefixEngineFlush(out (long Ts, long Alloc) __state)
+    private static void PrefixEngineFlush(out long __state)
     {
         SvlPcGlesFastPath.EnterSpriteBatchFlush();
-        __state = (Stopwatch.GetTimestamp(), GC.GetAllocatedBytesForCurrentThread());
+        __state = Stopwatch.GetTimestamp();
     }
 
-    private static void PostfixEngineFlush(int __0, int __1, (long Ts, long Alloc) __state) =>
-        SvlPcShaderPacing.RecordEngineFlush(__state.Ts, __state.Alloc, Math.Max(0, (__1 - __0) / 4));
+    private static void PostfixEngineFlush(int __0, int __1, long __state) =>
+        SvlPcShaderPacing.RecordEngineFlushTime(__state, Math.Max(0, (__1 - __0) / 4));
 
     private static Exception? FinalizerEngineFlush(Exception? __exception)
     {
@@ -1651,6 +1727,92 @@ internal static class SvlPcAndroidGlCompat
                 handle.Free();
             }
         }
+    }
+
+    private sealed class PokemonNpcDrawStamps
+    {
+        public readonly PcDrawFrameStamp Native = new();
+        public readonly PcDrawFrameStamp Pokemon = new();
+        public readonly PcDrawFrameStamp Shadow = new();
+    }
+
+    private static readonly ConditionalWeakTable<object, PokemonNpcDrawStamps> PelipperDrawStamps = new();
+
+    private static void InstallPelipperTownCompatHooks(Assembly assembly)
+    {
+        try
+        {
+            var npcType = assembly.GetType("PelipperTown.PokemonNpc", throwOnError: false);
+            if (npcType is null)
+            {
+                _log?.Invoke("PelipperTown.Mod: PokemonNpc type not found; skipping draw-tick stamp patch.");
+                return;
+            }
+
+            var harmony = new Harmony("io.qzz.svl.android-gl-compat.PelipperTown");
+            var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            var hookFlags = BindingFlags.NonPublic | BindingFlags.Static;
+            var self = typeof(SvlPcAndroidGlCompat);
+            var patched = 0;
+
+            void PatchAccessor(string targetName, string hookName, bool isPrefix)
+            {
+                var target = npcType.GetMethod(targetName, flags);
+                var hook = self.GetMethod(hookName, hookFlags);
+                if (target is null || hook is null) return;
+                if (isPrefix)
+                    harmony.Patch(target, prefix: new HarmonyMethod(hook));
+                else
+                    harmony.Patch(target, postfix: new HarmonyMethod(hook));
+                patched++;
+            }
+
+            PatchAccessor("set_LastPokemonDrawTick", nameof(PostfixSetPokemonDrawTick), isPrefix: false);
+            PatchAccessor("get_LastPokemonDrawTick", nameof(PrefixGetPokemonDrawTick), isPrefix: true);
+            PatchAccessor("set_LastPokemonShadowDrawTick", nameof(PostfixSetPokemonShadowDrawTick), isPrefix: false);
+            PatchAccessor("get_LastPokemonShadowDrawTick", nameof(PrefixGetPokemonShadowDrawTick), isPrefix: true);
+            PatchAccessor("set_LastNativeDrawTick", nameof(PostfixSetNativeDrawTick), isPrefix: false);
+            PatchAccessor("get_LastNativeDrawTick", nameof(PrefixGetNativeDrawTick), isPrefix: true);
+
+            _log?.Invoke($"Patched PelipperTown.Mod!PokemonNpc draw-tick stamps ({patched}/6) for >60 FPS stability.");
+        }
+        catch (Exception ex)
+        {
+            _log?.Invoke($"PelipperTown.Mod compat hook failed: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private static void PostfixSetPokemonDrawTick(object __instance, long __0) =>
+        PelipperDrawStamps.GetOrCreateValue(__instance).Pokemon.Record(__0, SvlPcShaderPacing.DrawFrameId);
+
+    private static bool PrefixGetPokemonDrawTick(object __instance, ref long __result)
+    {
+        __result = PelipperDrawStamps.TryGetValue(__instance, out var s)
+            ? s.Pokemon.ReadForFrame(SvlPcShaderPacing.DrawFrameId)
+            : -1L;
+        return false;
+    }
+
+    private static void PostfixSetPokemonShadowDrawTick(object __instance, long __0) =>
+        PelipperDrawStamps.GetOrCreateValue(__instance).Shadow.Record(__0, SvlPcShaderPacing.DrawFrameId);
+
+    private static bool PrefixGetPokemonShadowDrawTick(object __instance, ref long __result)
+    {
+        __result = PelipperDrawStamps.TryGetValue(__instance, out var s)
+            ? s.Shadow.ReadForFrame(SvlPcShaderPacing.DrawFrameId)
+            : -1L;
+        return false;
+    }
+
+    private static void PostfixSetNativeDrawTick(object __instance, long __0) =>
+        PelipperDrawStamps.GetOrCreateValue(__instance).Native.Record(__0, SvlPcShaderPacing.DrawFrameId);
+
+    private static bool PrefixGetNativeDrawTick(object __instance, ref long __result)
+    {
+        __result = PelipperDrawStamps.TryGetValue(__instance, out var s)
+            ? s.Native.ReadForFrame(SvlPcShaderPacing.DrawFrameId)
+            : -1L;
+        return false;
     }
 
     private static IntPtr ResolveRaw(string? name)

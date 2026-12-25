@@ -62,16 +62,18 @@ public static class PcGlesRingBufferMath
         if (vertexCount <= 0 || vertexCount > segmentVertices)
             throw new ArgumentOutOfRangeException(nameof(vertexCount), "顶点数必须在 [1, segmentVertices] 范围内。");
 
-        var totalCapacity = segmentVertices * segmentCount;
-        if (cursorVertices < 0 || cursorVertices >= totalCapacity)
+        var totalCapacity = checked(segmentVertices * segmentCount);
+        if (cursorVertices < 0 || cursorVertices > totalCapacity)
         {
             cursorVertices = vertexCount;
             return new PersistentSlice(0, CompletedSegment: -1, WaitSegment: 0);
         }
 
-        var seg = cursorVertices / segmentVertices;
+        // 游标指向下一个空位。恰好写满一段时，最后一次提交仍属于前一段；
+        // 必须等下一次分配才为它插入 fence，最后一段回绕时同理。
+        var seg = cursorVertices == 0 ? 0 : (cursorVertices - 1) / segmentVertices;
         var offsetInSeg = cursorVertices - seg * segmentVertices;
-        if (offsetInSeg + vertexCount <= segmentVertices)
+        if (vertexCount <= segmentVertices - offsetInSeg)
         {
             var baseVertex = cursorVertices;
             cursorVertices += vertexCount;
