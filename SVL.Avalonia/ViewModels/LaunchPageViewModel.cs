@@ -13,6 +13,8 @@ namespace SVL.Avalonia.ViewModels;
 
 public partial class LaunchPageViewModel : ObservableObject
 {
+    internal string FarmDataPath { get; init; } = PcSaveLibrary.GameDataPath;
+    internal Func<bool> IsFarmInUse { get; init; } = DesktopFarmSession.IsGameRunning;
     private readonly IGameInstallPathLocator _gameInstallPathLocator;
     private readonly IExternalProcessService _externalProcessService;
     private readonly AppUserSettingsStore _settingsStore;
@@ -588,9 +590,18 @@ public partial class LaunchPageViewModel : ObservableObject
         var hasArguments = !string.IsNullOrWhiteSpace(launchArguments);
 
         Process? gameProcess = null;
+        PcSaveLibrary? farms = null;
         var processLifecycleTransferred = false;
         try
         {
+            var selectedPath = _currentGamePath;
+            ActionStatus = "正在检查存档与启动前备份";
+            farms = await Task.Run(() => DesktopFarmSession.Prepare(FarmDataPath, IsFarmInUse));
+            if (_currentGamePath != selectedPath)
+            {
+                ActionStatus = "已切换实例，请重新启动。";
+                return;
+            }
             var launched = false;
             if (File.Exists(launchTarget) && _externalProcessService is IProcessStartService processStarter)
             {
@@ -653,14 +664,9 @@ public partial class LaunchPageViewModel : ObservableObject
                 var visibility = (LauncherVisibilityBehavior)Math.Clamp(settings.LauncherVisibility, 0, 4);
                 GameStartedRequested?.Invoke(visibility);
 
-                // 只有隐藏并等待游戏退出的两种策略需要把进程句柄交给生命周期监视器；
-                // 其余策略在启动动作完成后即可释放句柄，避免启动器长期持有游戏进程资源。
-                if (visibility is LauncherVisibilityBehavior.HideAndCloseOnExit or
-                    LauncherVisibilityBehavior.HideAndRestoreOnExit)
-                {
-                    BeginProcessLifecycleMonitor(gameProcess, visibility);
-                    processLifecycleTransferred = true;
-                }
+                // Keep the farm lease until the game exits, including when SVL stays visible.
+                _ = MonitorProcessAsync(gameProcess, visibility, farms);
+                processLifecycleTransferred = true;
             }
         }
         catch (Exception ex)
@@ -671,6 +677,7 @@ public partial class LaunchPageViewModel : ObservableObject
         {
             if (!processLifecycleTransferred)
             {
+                farms?.Dispose();
                 gameProcess?.Dispose();
             }
             IsLaunching = false;
@@ -678,32 +685,22 @@ public partial class LaunchPageViewModel : ObservableObject
         }
     }
 
-    private void BeginProcessLifecycleMonitor(Process process, LauncherVisibilityBehavior visibility)
+    private async Task MonitorProcessAsync(Process process, LauncherVisibilityBehavior visibility, PcSaveLibrary farms)
     {
         try
         {
-            process.Exited += (_, _) =>
-            {
-                try
-                {
-                    GameExitedRequested?.Invoke(visibility);
-                }
-                catch (Exception ex)
-                {
-                    global::SVL.Core.Platform.Diagnostics.RuntimeDebugLog.WriteLine($"[Launch] 处理游戏退出后的窗口行为失败: {ex.Message}");
-                }
-                finally
-                {
-                    process.Dispose();
-                }
-            };
-            process.EnableRaisingEvents = true;
+            await process.WaitForExitAsync().ConfigureAwait(false);
+            farms.Dispose();
+            GameExitedRequested?.Invoke(visibility);
         }
-        catch
+        catch (Exception ex)
         {
-            // 若当前平台/进程不支持 Exited 事件，不能留下未释放的句柄。
+            global::SVL.Core.Platform.Diagnostics.RuntimeDebugLog.WriteLine($"[Launch] 处理游戏退出后的窗口行为失败: {ex.Message}");
+        }
+        finally
+        {
+            farms.Dispose();
             process.Dispose();
-            throw;
         }
     }
 

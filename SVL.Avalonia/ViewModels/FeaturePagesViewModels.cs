@@ -4821,10 +4821,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
     public string CurrentInstanceFolderPath => ResolveCurrentInstancePath();
 
-    public string SaveFolderPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-        "StardewValley",
-        "Saves");
+    public string SaveFolderPath => Path.Combine(FarmDataPath, "Saves");
 
     public string ModsFolderPath => Path.Combine(CurrentInstanceFolderPath, "Mods");
 
@@ -5190,6 +5187,8 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     {
         if (!string.Equals(value, "Settings", StringComparison.Ordinal)) FlushPendingInstanceSettings();
         OnPropertyChanged(nameof(IsOverviewSection));
+        OnPropertyChanged(nameof(IsFarmSection));
+        if (!IsFarmSection) LeaveFarmSync();
         OnPropertyChanged(nameof(IsAutoInstallSection));
         OnPropertyChanged(nameof(IsSettingsSection));
         OnPropertyChanged(nameof(IsExportSection));

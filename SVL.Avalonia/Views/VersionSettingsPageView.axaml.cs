@@ -11,6 +11,7 @@ public partial class VersionSettingsPageView : UserControl
     public VersionSettingsPageView()
     {
         InitializeComponent();
+        DetachedFromVisualTree += (_, _) => (DataContext as VersionSettingsPageViewModel)?.LeaveFarmSync();
     }
 
     private void OnTagChipPointerPressed(object? sender, PointerPressedEventArgs e)

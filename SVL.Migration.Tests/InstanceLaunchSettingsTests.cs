@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Avalonia.Headless;
+using Avalonia.Controls;
+using Avalonia.VisualTree;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using SVL.Avalonia.Models;
 using SVL.Avalonia.Services;
@@ -12,6 +14,122 @@ namespace SVL.Migration.Tests;
 [TestClass]
 public sealed class InstanceLaunchSettingsTests
 {
+    [TestMethod]
+    public async Task FarmPanel_BindsPrivateTestFarmAndNewBackupWithoutGame()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-farm-ui-");
+        try
+        {
+            var data = root.CreateSubdirectory("pc-data").FullName;
+            string slot = Directory.CreateDirectory(Path.Combine(data, "Saves", "Demo_987")).FullName;
+            File.WriteAllText(Path.Combine(slot, "SaveGameInfo"), "<Farmer><name>Demo</name></Farmer>");
+            File.WriteAllText(Path.Combine(slot, "Demo_987"), "<SaveGame><player><name>Demo</name></player></SaveGame>");
+            var session = HeadlessUnitTestSession.GetOrStartForAssembly(typeof(AvaloniaUiSmokeTests).Assembly);
+            await session.Dispatch(async () =>
+            {
+                var store = new AppUserSettingsStore(root.CreateSubdirectory("config").FullName);
+                var vm = CreateViewModel(store, data);
+                var view = new SVL.Avalonia.Views.VersionSettingsPageView { DataContext = vm };
+                var window = new Window { Width = 900, Height = 390, Content = view };
+                try
+                {
+                    window.Show();
+                    var nav = view.FindControl<Button>("VersionFarmsAction");
+                    await vm.OpenFarmsCommand.ExecuteAsync(null);
+                    window.UpdateLayout();
+                    Assert.IsTrue(nav.IsVisible);
+                    var create = view.GetVisualDescendants().OfType<Button>()
+                        .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "立即备份"));
+                    Assert.IsTrue(create.IsEffectivelyEnabled);
+                    Assert.AreSame(vm.BackupFarmCommand, create.Command);
+                    await vm.BackupFarmCommand.ExecuteAsync(null);
+                    window.UpdateLayout();
+                    var restore = view.GetVisualDescendants().OfType<Button>()
+                        .Single(b => b.IsEffectivelyVisible && b.DataContext is FarmBackupRow && Equals(b.Content, "恢复"));
+                    Assert.IsNotNull(restore.Command);
+                    Assert.AreEqual("手动", ((FarmBackupRow)restore.DataContext).Label);
+                }
+                finally { window.Close(); }
+                return true;
+            }, CancellationToken.None);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [TestMethod]
+    public async Task RealChildKeepsSaveLeaseUntilExit()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-farm-child-");
+        var data = root.CreateSubdirectory("data").FullName;
+        var process = new FakeProcessWithHandle();
+        try
+        {
+            string game = root.CreateSubdirectory("game").FullName;
+            var win = OperatingSystem.IsWindows();
+            var host = Path.Combine(game, win ? "StardewModdingAPI.exe" : "StardewModdingAPI");
+            File.Copy(win ? Path.Combine(Environment.SystemDirectory, "cmd.exe") : "/bin/sh", host);
+            var store = new AppUserSettingsStore(root.CreateSubdirectory("config").FullName);
+            store.Save(new AppUserSettings { PreferredInstancePath = game, PreferredLaunchMode = "smapi" });
+            var locale = new LocalizationService(store);
+            var vm = new LaunchPageViewModel(new FakeLocator(), process, store, locale, new ImageResourceService(locale))
+                { FarmDataPath = data, IsFarmInUse = () => false };
+            var reminder = new TaskCompletionSource<string[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+            vm.GameExitedRequested += _ =>
+            {
+                try
+                {
+                    using var saves = new PcSaveLibrary(data);
+                    reminder.TrySetResult(saves.TakeChangedFarms().ToArray());
+                }
+                catch (Exception ex) { reminder.TrySetException(ex); }
+            };
+            var launching = vm.LaunchGameCommand.ExecuteAsync(null);
+            var child = await process.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            try
+            {
+                var farm = Directory.CreateDirectory(Path.Combine(data, "Saves", "Demo_100")).FullName;
+                File.WriteAllText(Path.Combine(farm, "SaveGameInfo"), "<Farmer><name>Demo</name></Farmer>");
+                File.WriteAllText(Path.Combine(farm, "Demo_100"), "<SaveGame><player><name>Demo</name></player></SaveGame>");
+                if (win) Assert.IsTrue(DesktopFarmSession.IsGameRunning());
+                Assert.ThrowsException<IOException>(() => new PcSaveLibrary(data));
+            }
+            finally
+            {
+                await child.StandardInput.WriteLineAsync("exit 0");
+                child.StandardInput.Close();
+            }
+            await launching.WaitAsync(TimeSpan.FromSeconds(10));
+            CollectionAssert.AreEqual(new[] { "Demo_100" }, await reminder.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.IsTrue(SpinWait.SpinUntil(() =>
+            {
+                try { using var unlocked = new PcSaveLibrary(data); return true; }
+                catch (IOException) { return false; }
+            }, 5000));
+        }
+        finally { root.Delete(true); }
+    }
+
+    private sealed class FakeProcessWithHandle : FakeProcess, IProcessStartService
+    {
+        internal readonly TaskCompletionSource<System.Diagnostics.Process> Started =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public System.Diagnostics.Process TryStartProcess(string fileName, string arguments, string workingDirectory = null)
+        {
+            // The fixture owns stdin, independent of how SVL configures SMAPI logging.
+            var child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = fileName,
+                Arguments = OperatingSystem.IsWindows() ? "/d /q" : "-s",
+                WorkingDirectory = workingDirectory ?? Environment.CurrentDirectory,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true
+            }) ?? throw new InvalidOperationException("未能启动存档锁测试进程。");
+            Started.TrySetResult(child);
+            return child;
+        }
+    }
+
     [TestMethod]
     public async Task Launch_ShouldUseTheSelectedInstancesArguments()
     {
@@ -31,9 +149,26 @@ public sealed class InstanceLaunchSettingsTests
             instances.Save(second, new InstanceLaunchSettings { CustomArguments = "--second" });
             var process = new FakeProcess();
             var localization = new LocalizationService(settings);
-            var vm = new LaunchPageViewModel(new FakeLocator(), process, settings, localization, new ImageResourceService(localization));
+            var data = Path.Combine(root, "isolated-farms");
+            var farm = Directory.CreateDirectory(Path.Combine(data, "Saves", "Demo_987")).FullName;
+            File.WriteAllText(Path.Combine(farm, "SaveGameInfo"), "<Farmer><name>Demo</name></Farmer>");
+            File.WriteAllText(Path.Combine(farm, "Demo_987"), "<SaveGame><player><name>Demo</name></player></SaveGame>");
+            bool running = true;
+            var vm = new LaunchPageViewModel(new FakeLocator(), process, settings, localization, new ImageResourceService(localization))
+                { FarmDataPath = data, IsFarmInUse = () => running };
+            await vm.LaunchGameCommand.ExecuteAsync(null);
+            Assert.AreEqual("", process.LastArguments);
+            StringAssert.Contains(vm.ActionStatus, "正在运行");
+            running = false;
+            using (var manager = new PcSaveLibrary(data))
+            {
+                await vm.LaunchGameCommand.ExecuteAsync(null);
+                Assert.AreEqual("", process.LastArguments);
+            }
             await vm.LaunchGameCommand.ExecuteAsync(null);
             Assert.AreEqual("--first", process.LastArguments);
+            using (var manager = new PcSaveLibrary(data))
+                Assert.AreEqual("auto", manager.Backups("Demo_987").Single().Kind);
             var app = settings.Load();
             app.PreferredInstancePath = second;
             settings.Save(app);
@@ -188,7 +323,7 @@ public sealed class InstanceLaunchSettingsTests
         finally { Directory.Delete(root, recursive: true); }
     }
 
-    private static VersionSettingsPageViewModel CreateViewModel(AppUserSettingsStore store)
+    private static VersionSettingsPageViewModel CreateViewModel(AppUserSettingsStore store, string farmData = null)
     {
         var locator = new FakeLocator();
         var localization = new LocalizationService(store);
@@ -196,7 +331,8 @@ public sealed class InstanceLaunchSettingsTests
         var parser = new NxmLinkParser();
         return new VersionSettingsPageViewModel(store, locator, localization, new ImageResourceService(localization),
             new DialogService(), new RemoteCatalogService(store), new SVL.Avalonia.Services.SmapiInstallService(),
-            new SmapiDownloadService(download, parser), new CommunityLocalizationService(store));
+            new SmapiDownloadService(download, parser), new CommunityLocalizationService(store))
+            { FarmDataPath = farmData ?? PcSaveLibrary.GameDataPath, IsFarmInUse = () => false };
     }
 
     private sealed class FakeLocator : IGameInstallPathLocator
@@ -205,7 +341,7 @@ public sealed class InstanceLaunchSettingsTests
         public string TryLocateGogStardewPath() => null;
     }
 
-    private sealed class FakeProcess : IExternalProcessService
+    private class FakeProcess : IExternalProcessService
     {
         public string LastArguments { get; private set; } = string.Empty;
         public bool TryOpenUrl(string url) => true;

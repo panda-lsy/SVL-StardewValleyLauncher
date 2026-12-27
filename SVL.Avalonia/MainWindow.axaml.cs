@@ -110,6 +110,8 @@ public partial class MainWindow : Window
     private void OnWindowOpened(object? sender, System.EventArgs e)
     {
         _hasBeenOpened = true;
+        if (DataContext is ViewModels.MainWindowViewModel vm)
+            _ = vm.CheckFarmChangesAsync();
         // 不以 ActualTransparencyLevel 作为画刷开关。部分平台/窗口后端在 Opened
         // 事件时尚未报告最终透明级别，提前切回不透明会让主页面看起来没有透明效果。
         RefreshMainWindowThemeResources(ThemeService.BackgroundTransparencyPercent);
@@ -286,6 +288,9 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (behavior is not (LauncherVisibilityBehavior.HideAndCloseOnExit or LauncherVisibilityBehavior.CloseImmediately)
+            && DataContext is ViewModels.MainWindowViewModel vm)
+            _ = vm.CheckFarmChangesAsync();
         switch (behavior)
         {
             case LauncherVisibilityBehavior.HideAndCloseOnExit:
