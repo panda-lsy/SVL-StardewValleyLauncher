@@ -78,6 +78,23 @@ internal static class AndroidTrimCheck
             throw new InvalidDataException("Missing MonoGame XACT reverb bridge.");
         linked.RequireMethod("MonoGame.Framework", reverb.FullName, "set_Item", "System.Int32", "System.Single");
         var sound = linked.RequireType("MonoGame.Framework", audio + "SoundEffect");
+        // These references are resolved only after SMAPI loads external Mods.
+        // Tractor probes the desktop Ogg device. UI Info Suite 2 registers a
+        // single-effect cue and uses the nested enum in a nullable signature.
+        var ogg = linked.RequireType("MonoGame.Framework", audio + "OggStreamSoundEffect");
+        var cue = linked.RequireType("MonoGame.Framework", audio + "CueDefinition");
+        var limit = cue.NestedTypes.SingleOrDefault(t => t.Name == "LimitBehavior");
+        if (!ogg.IsPublic || ogg.BaseType.FullName != sound.FullName ||
+            limit is not { IsNestedPublic: true, IsEnum: true } ||
+            !limit.Fields.Any(f => f.Name == "ReplaceOldest" && Equals(f.Constant, 2)) ||
+            !limit.Fields.Any(f => f.Name == "FailToPlay" && Equals(f.Constant, 0)) ||
+            !cue.Fields.Any(f => f.IsPublic && f.Name == "instanceLimit" && f.FieldType.FullName == "System.Int32") ||
+            !cue.Fields.Any(f => f.IsPublic && f.Name == "limitBehavior" && f.FieldType.FullName == limit.FullName))
+            throw new InvalidDataException("Missing desktop Mod audio contracts.");
+        linked.RequireMethod("MonoGame.Framework", ogg.FullName, ".ctor", "System.String");
+        foreach (var argument in new[] { sound.FullName, sound.FullName + "[]" })
+            linked.RequireMethod("MonoGame.Framework", cue.FullName, "SetSound", argument,
+                "System.Int32", "System.Boolean", "System.Boolean");
         var apply = sound.Methods.SingleOrDefault(m => m.Name == "PlatformSetReverbSettings");
         foreach (var getter in new[] { "get_DecayTimeSec", "get_ReverbGainDb" })
             if (apply?.HasBody != true || !apply.Body.Instructions.Any(i =>

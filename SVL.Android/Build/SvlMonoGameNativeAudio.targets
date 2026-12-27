@@ -114,6 +114,23 @@
 
             // 1. Visibility & inheritance for SMAPI facades and XACT internals.
             soundEffect.IsSealed = false;
+            // A desktop Mod may probe for the Ogg stream device inside a
+            // try/catch. Missing types fail at JIT time before that catch runs.
+            // Android has no desktop stream backend. Report that capability
+            // from the ctor itself, without pretending a silent buffer played.
+            var oggEffect = new TypeDefinition(audioNs, "OggStreamSoundEffect",
+                TypeAttributes.Public | TypeAttributes.Class, soundEffect);
+            module.Types.Add(oggEffect);
+            var oggEffectCtor = new MethodDefinition(".ctor",
+                MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName |
+                MethodAttributes.RTSpecialName, module.TypeSystem.Void);
+            oggEffectCtor.Parameters.Add(new ParameterDefinition("filePath", ParameterAttributes.None, module.TypeSystem.String));
+            oggEffect.Methods.Add(oggEffectCtor);
+            var oggEffectIl = oggEffectCtor.Body.GetILProcessor();
+            oggEffectIl.Emit(OpCodes.Ldstr, "Desktop Ogg stream playback is unavailable on this Android audio backend.");
+            oggEffectIl.Emit(OpCodes.Newobj, module.GetType(audio + "NoAudioHardwareException").Methods.Single(m =>
+                m.IsConstructor && m.Parameters.Count == 1 && m.Parameters[0].ParameterType.MetadataType == MetadataType.String));
+            oggEffectIl.Emit(OpCodes.Throw);
             var getPooled = soundEffect.Methods.Single(m =>
                 m.Name == "GetPooledInstance" && m.Parameters.Count == 1 &&
                 m.Parameters[0].ParameterType.MetadataType == MetadataType.Boolean);
@@ -724,6 +741,19 @@
             cueDefType.Fields.Add(cdName);
             cueDefType.Fields.Add(cdOnModified);
             cueDefType.Fields.Add(cdSounds);
+            // Preserve the desktop public signatures, including the actual
+            // nested enum type used in Nullable<LimitBehavior> by UI Info Suite.
+            var behavior = new TypeDefinition("", "LimitBehavior",
+                TypeAttributes.NestedPublic | TypeAttributes.Sealed, new TypeReference("System", "Enum", module, sysRuntime));
+            cueDefType.NestedTypes.Add(behavior);
+            behavior.Fields.Add(new FieldDefinition("value__", FieldAttributes.Public | FieldAttributes.SpecialName |
+                FieldAttributes.RTSpecialName, module.TypeSystem.Int32));
+            var literalFlags = FieldAttributes.Public | FieldAttributes.Static | FieldAttributes.Literal | FieldAttributes.HasDefault;
+            behavior.Fields.Add(new FieldDefinition("FailToPlay", literalFlags, behavior) { Constant = 0 });
+            behavior.Fields.Add(new FieldDefinition("ReplaceOldest", literalFlags, behavior) { Constant = 2 });
+            var cdLimit = new FieldDefinition("instanceLimit", FieldAttributes.Public, module.TypeSystem.Int32);
+            cueDefType.Fields.Add(cdLimit);
+            cueDefType.Fields.Add(new FieldDefinition("limitBehavior", FieldAttributes.Public, behavior));
 
             var cdCtor = new MethodDefinition(".ctor",
                 MethodAttributes.Public | MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName,
@@ -735,6 +765,9 @@
             cdcIl.Emit(OpCodes.Ldarg_0);
             cdcIl.Emit(OpCodes.Newobj, xsListCtor);
             cdcIl.Emit(OpCodes.Stfld, cdSounds);
+            cdcIl.Emit(OpCodes.Ldarg_0);
+            cdcIl.Emit(OpCodes.Ldc_I4, 255);
+            cdcIl.Emit(OpCodes.Stfld, cdLimit);
             cdcIl.Emit(OpCodes.Ret);
 
             var cdSetSound = new MethodDefinition("SetSound",
@@ -771,6 +804,25 @@
             cdssIl.Emit(OpCodes.Ldfld, cdOnModified);
             cdssIl.Emit(OpCodes.Callvirt, actionInvoke);
             cdssIl.Append(cdDone);
+
+            var singleSound = new MethodDefinition("SetSound", cdSetSound.Attributes, module.TypeSystem.Void);
+            singleSound.Parameters.Add(new ParameterDefinition("soundEffect", ParameterAttributes.None, soundEffect));
+            foreach (var p in cdSetSound.Parameters.Skip(1))
+                singleSound.Parameters.Add(new ParameterDefinition(p.Name, p.Attributes, p.ParameterType));
+            cueDefType.Methods.Add(singleSound);
+            var singleIl = singleSound.Body.GetILProcessor();
+            singleIl.Emit(OpCodes.Ldarg_0);
+            singleIl.Emit(OpCodes.Ldc_I4_1);
+            singleIl.Emit(OpCodes.Newarr, soundEffect);
+            singleIl.Emit(OpCodes.Dup);
+            singleIl.Emit(OpCodes.Ldc_I4_0);
+            singleIl.Emit(OpCodes.Ldarg_1);
+            singleIl.Emit(OpCodes.Stelem_Ref);
+            singleIl.Emit(OpCodes.Ldarg_2);
+            singleIl.Emit(OpCodes.Ldarg_3);
+            singleIl.Emit(OpCodes.Ldarg, singleSound.Parameters[3]);
+            singleIl.Emit(OpCodes.Call, cdSetSound);
+            singleIl.Emit(OpCodes.Ret);
 
             // 10. SoundBank.AddCue / GetCueDefinition backed by explicit handlers (default throws NotSupportedException)
             var addCueHandlerType = new GenericInstanceType(action2Type);

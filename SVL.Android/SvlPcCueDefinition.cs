@@ -4,40 +4,6 @@ using Microsoft.Xna.Framework.Audio;
 namespace SVL.Android;
 
 /// <summary>
-/// 用户 PC 1.6 自定义音效使用的 CueDefinition 容器，与 Android MonoGame
-/// 的内部 XACT 类型分离。保存原样音效资源以及自定义修改回调。
-/// 原生 SoundBank 不具备 PC 桌面扩展的动态 AddCue，需通过宿主桥实现注册。
-/// </summary>
-public sealed class SvlPcCueDefinition
-{
-    public string name = string.Empty;
-    public Action? OnModified;
-
-    public SoundEffect[] Sounds { get; private set; } = [];
-    public int InstanceLimit { get; private set; }
-    public bool StopPrevious { get; private set; }
-    public bool IsLooped { get; private set; }
-
-    public void SetSound(SoundEffect effect, int instanceLimit, bool stopPrevious, bool isLooped)
-    {
-        ArgumentNullException.ThrowIfNull(effect);
-        SetSound([effect], instanceLimit, stopPrevious, isLooped);
-    }
-
-    public void SetSound(SoundEffect[] effects, int instanceLimit, bool stopPrevious, bool isLooped)
-    {
-        ArgumentNullException.ThrowIfNull(effects);
-        if (effects.Any(x => x is null))
-            throw new ArgumentException("音效列表包含空对象。", nameof(effects));
-        Sounds = effects.ToArray();
-        InstanceLimit = instanceLimit;
-        StopPrevious = stopPrevious;
-        IsLooped = isLooped;
-        OnModified?.Invoke();
-    }
-}
-
-/// <summary>
 /// PC Stardew 对 SoundBank.AddCue/Exists/GetCueDefinition 的扩展兼容。
 /// 对已有原生 Cue 使用 Android MonoGame 官方 SoundBank，用户动态 Cue 的注册
 /// 会暂存在私有表中；完整动态 Cue 播放需要后续连到 ISoundBank.GetCue/PlayCue。
@@ -46,13 +12,13 @@ public static class SvlPcSoundBankCompat
 {
     private sealed class CueRegistry
     {
-        public Dictionary<string, SvlPcCueDefinition> Entries { get; } =
+        public Dictionary<string, CueDefinition> Entries { get; } =
             new(StringComparer.OrdinalIgnoreCase);
     }
 
     private static readonly ConditionalWeakTable<SoundBank, CueRegistry> Registries = new();
 
-    public static void AddCue(SoundBank soundBank, SvlPcCueDefinition definition)
+    public static void AddCue(SoundBank soundBank, CueDefinition definition)
     {
         ArgumentNullException.ThrowIfNull(soundBank);
         ArgumentNullException.ThrowIfNull(definition);
@@ -80,7 +46,7 @@ public static class SvlPcSoundBankCompat
         }
     }
 
-    public static SvlPcCueDefinition GetCueDefinition(SoundBank soundBank, string name)
+    public static CueDefinition GetCueDefinition(SoundBank soundBank, string name)
     {
         ArgumentNullException.ThrowIfNull(soundBank);
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
@@ -89,7 +55,7 @@ public static class SvlPcSoundBankCompat
         {
             if (!cues.TryGetValue(name, out var definition))
             {
-                definition = new SvlPcCueDefinition { name = name };
+                definition = new CueDefinition { name = name };
                 cues[name] = definition;
             }
             return definition;

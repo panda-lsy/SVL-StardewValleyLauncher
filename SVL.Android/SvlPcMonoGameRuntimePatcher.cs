@@ -22,7 +22,7 @@ internal sealed record SvlPcCompatPatchResult(string AssemblyPath, int RemappedF
 /// </summary>
 internal static class SvlPcMonoGameRuntimePatcher
 {
-    private const string PatchVersion = "v16";
+    private const string PatchVersion = "v17";
 
     public static SvlPcCompatPatchResult PatchToPrivateCache(string sourceAssembly, string privateCacheDirectory)
     {
@@ -82,12 +82,10 @@ internal static class SvlPcMonoGameRuntimePatcher
         var getCueDefinition = module.ImportReference(typeof(SvlPcSoundBankCompat)
             .GetMethod(nameof(SvlPcSoundBankCompat.GetCueDefinition))!);
 
-        // PC MonoGame CueDefinition 不存在于官方 Android MonoGame，且它是
-        // StardewValley.ISoundBank 的公开虚方法参数/返回类型。
-        // 必须修改本游戏私有副本内的类型引用，否则 CLR 不能解析整个接口的签名。
+        // 保留 ISoundBank 对 MonoGame.CueDefinition 的公开签名，供游戏与 Mod 共享。
+        // SvlMonoGameNativeAudio.targets 已在构建副本中提供该类型。
         // AudioCategory 在桌面是类，在 Android 是结构体。字段、构造参数和
         // SetVolume 的接收者必须一起指向引用类型桥，不能把结构体当对象传递。
-        var cueType = module.ImportReference(typeof(SvlPcCueDefinition));
         var categoryType = module.ImportReference(typeof(SvlPcAudioCategory));
         foreach (var reference in module.GetTypeReferences().Where(x =>
             x.FullName == "Microsoft.Xna.Framework.Audio.AudioCategory" && !x.IsValueType).ToArray())
@@ -96,17 +94,6 @@ internal static class SvlPcMonoGameRuntimePatcher
             reference.Name = categoryType.Name;
             reference.Scope = categoryType.Scope;
         }
-        var cueTypeRemaps = 0;
-        foreach (var reference in module.GetTypeReferences().Where(x =>
-            x.FullName == "Microsoft.Xna.Framework.Audio.CueDefinition").ToArray())
-        {
-            reference.Namespace = cueType.Namespace;
-            reference.Name = cueType.Name;
-            reference.Scope = cueType.Scope;
-            cueTypeRemaps++;
-        }
-        global::Android.Util.Log.Info("SVL.PcAbi",
-            $"游戏内 CueDefinition 接口类型引用重定向 {cueTypeRemaps} 处。");
 
         // PC LocalizedContentManager 会创建自己的 ContentManager；在 Android 上
         // 原版基类默认读取 APK Assets，必须仅替换这一个直接基类的 OpenStream。
