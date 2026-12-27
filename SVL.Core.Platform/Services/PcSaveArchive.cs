@@ -48,7 +48,8 @@ internal static class PcSaveArchive
     }
 
     // Fingerprint every file, including Mod sidecars and the vanilla previous-day pair.
-    internal static string Fingerprint(string directory, ZipArchive? output = null, CancellationToken token = default)
+    internal static string Fingerprint(string directory, ZipArchive? output = null, CancellationToken token = default,
+        bool reproducible = false)
     {
         var paths = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -80,7 +81,11 @@ internal static class PcSaveArchive
             if ((remaining -= length) < 0) throw new InvalidDataException("单个存档不能超过 512 MiB。");
             digest.AppendData(Encoding.UTF8.GetBytes(relative + "\0"));
             digest.AppendData(BitConverter.GetBytes(length));
-            using var entry = output?.CreateEntry(Path.GetFileName(directory) + "/" + relative, CompressionLevel.Fastest).Open();
+            var item = output?.CreateEntry(Path.GetFileName(directory) + "/" + relative, CompressionLevel.Fastest);
+            // Transfer snapshots must remain byte-identical after a restart. Leave regular backups unchanged.
+            if (reproducible && item != null)
+                item.LastWriteTime = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            using var entry = item?.Open();
             int n;
             while ((n = source.Read(buffer)) > 0)
             {
