@@ -181,7 +181,7 @@ public static partial class FarmLan
                         await peer.GetStream().WriteAsync(pin, auth.Token);
                         await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
                         {
-                            ServerCertificate = cert, ApplicationProtocols = [TransferProtocol], EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
+                            ServerCertificate = cert, ApplicationProtocols = [CheckpointProtocol, TransferProtocol], EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
                         }, auth.Token);
                         byte[] supplied = new byte[8];
                         await ReadPromptAsync(tls, supplied, auth.Token);
@@ -254,7 +254,9 @@ public static partial class FarmLan
                     try
                     {
                         await tls.WriteAsync(ticket, token);
-                        await TransferV2Async(tls, send, path, progress, ct => RejoinHostAsync(ticket, ct), token);
+                        var protocol = tls.NegotiatedApplicationProtocol;
+                        await TransferAsync(tls, send, path, progress, ct => RejoinHostAsync(ticket, protocol, ct),
+                            protocol == CheckpointProtocol, token, isHost: true);
                     }
                     finally { CryptographicOperations.ZeroMemory(ticket); }
                     return;
@@ -269,12 +271,17 @@ public static partial class FarmLan
             }
         }
 
-        private async Task<Stream> RejoinHostAsync(byte[] ticket, CancellationToken ct)
+        private async Task<Stream> RejoinHostAsync(byte[] ticket, SslApplicationProtocol protocol, CancellationToken ct)
         {
             var peer = await listener.AcceptTcpClientAsync(ct);
             SslStream? tls = null;
             try
             {
+                // The listener can wait for the lifetime of the transfer. Each accepted
+                // connection still has a short deadline to authenticate its resume ticket.
+                using var handshake = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                handshake.CancelAfter(TimeSpan.FromSeconds(8));
+                ct = handshake.Token;
                 var remote = ((IPEndPoint)peer.Client.RemoteEndPoint!).Address;
                 if (external == null && !IsLanAddress(remote) &&
                     !(IPAddress.IsLoopback(address) && IPAddress.IsLoopback(remote)))
@@ -285,11 +292,11 @@ public static partial class FarmLan
                 await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
                 {
                     ServerCertificate = cert, EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-                    ApplicationProtocols = [TransferProtocol]
+                    ApplicationProtocols = [protocol]
                 }, ct);
                 byte[] proof = new byte[ticket.Length];
                 await tls.ReadExactlyAsync(proof, ct);
-                bool valid = Modern(tls) && CryptographicOperations.FixedTimeEquals(ticket, proof);
+                bool valid = tls.NegotiatedApplicationProtocol == protocol && CryptographicOperations.FixedTimeEquals(ticket, proof);
                 CryptographicOperations.ZeroMemory(proof);
                 if (!valid) throw new IOException("续传凭据无效。");
                 await tls.WriteAsync(new byte[] { 5 }, ct);
@@ -389,8 +396,9 @@ public static partial class FarmLan
         try
         {
             await tls.ReadExactlyAsync(ticket, start.Token);
-            await TransferV2Async(tls, uploading, path, progress,
-                ct => RejoinPhoneAsync(address, external, pin, ticket, ct), token);
+            var protocol = tls.NegotiatedApplicationProtocol;
+            await TransferAsync(tls, uploading, path, progress,
+                ct => RejoinPhoneAsync(address, external, pin, ticket, protocol, ct), protocol == CheckpointProtocol, token);
         }
         finally { CryptographicOperations.ZeroMemory(ticket); }
         return uploading;
@@ -401,6 +409,7 @@ public static partial class FarmLan
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(TimeSpan.FromMinutes(4));
         var ct = timeout.Token;
+        var meter = new TransferProgress(progress);
         byte[] header = new byte[40];
         if (send)
         {
@@ -410,7 +419,7 @@ public static partial class FarmLan
             (await SHA256.HashDataAsync(input, ct)).CopyTo(header, 8);
             input.Position = 0;
             await tls.WriteAsync(header, ct);
-            await CopyAsync(input, tls, input.Length, progress, ct);
+            await CopyAsync(input, tls, input.Length, meter, ct);
             byte[] ack = new byte[1];
             await tls.ReadExactlyAsync(ack, ct);
             if (ack[0] != 1) throw new IOException("对方未确认接收。");
@@ -422,7 +431,7 @@ public static partial class FarmLan
             CheckSize(length);
             await using (var output = new FileStream(path, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 65536, true))
             {
-                await CopyAsync(tls, output, length, progress, ct);
+                await CopyAsync(tls, output, length, meter, ct);
                 output.Position = 0;
                 var received = await SHA256.HashDataAsync(output, ct);
                 if (!CryptographicOperations.FixedTimeEquals(received, header.AsSpan(8)))
@@ -430,6 +439,7 @@ public static partial class FarmLan
             }
             await tls.WriteAsync(new byte[] { 1 }, ct);
         }
+        meter.Complete();
     }
 
     private static void CheckSize(long length)
@@ -437,11 +447,10 @@ public static partial class FarmLan
         if (length <= 0 || length > MaxArchive) throw new InvalidDataException("存档 ZIP 为空或超过传输上限。");
     }
 
-    private static async Task CopyAsync(Stream input, Stream output, long length, IProgress<int>? progress, CancellationToken token,
+    private static async Task CopyAsync(Stream input, Stream output, long length, TransferProgress progress, CancellationToken token,
         long offset = 0, CancellationTokenSource? stall = null)
     {
         byte[] buffer = new byte[65536];
-        int last = -1;
         for (long copied = offset; copied < length;)
         {
             int count;
@@ -459,8 +468,7 @@ public static partial class FarmLan
             }
             stall?.CancelAfter(StallLimit);
             copied += count;
-            var percent = (int)(copied * 100 / length);
-            if (percent != last) progress?.Report(last = percent);
+            progress.Advance(copied, length);
         }
     }
 }

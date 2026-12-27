@@ -9,12 +9,39 @@ namespace SVL.Core.Platform.Services;
 
 public static partial class FarmLan
 {
-    // Both ends have to negotiate v2. Older builds keep the original on-wire format.
+    // ALPN selects cumulative acknowledgements (v3), resumable ZIPs (v2), or the original exchange.
+    private static readonly SslApplicationProtocol CheckpointProtocol = new("svl-farm/3");
     private static readonly SslApplicationProtocol TransferProtocol = new("svl-farm/2");
     public const int Reconnecting = -1;
     private sealed class TransferException(string message, Exception cause) : IOException(message, cause);
     private static readonly TimeSpan StallLimit = TimeSpan.FromSeconds(18);
-    private static bool Modern(SslStream tls) => tls.NegotiatedApplicationProtocol == TransferProtocol;
+    private static bool Modern(SslStream tls) => tls.NegotiatedApplicationProtocol == TransferProtocol ||
+        tls.NegotiatedApplicationProtocol == CheckpointProtocol;
+
+    private sealed class TransferProgress(IProgress<int>? sink)
+    {
+        private int last = -1;
+        private bool interrupted;
+        public long HighWaterMark { get; private set; }
+
+        public void Interrupt()
+        {
+            interrupted = true;
+            sink?.Report(Reconnecting);
+        }
+
+        public void Advance(long bytes, long length)
+        {
+            // Legacy peers may resume behind a buffered write. Never display a lower percentage.
+            HighWaterMark = Math.Max(HighWaterMark, bytes);
+            int percent = Math.Min((int)(HighWaterMark * 100 / length), 99);
+            if (percent == last && !interrupted) return;
+            interrupted = false;
+            sink?.Report(last = percent);
+        }
+
+        public void Complete() => sink?.Report(100);
+    }
 
     private static async Task ReadPromptAsync(SslStream tls, byte[] first, CancellationToken ct)
     {
@@ -77,7 +104,7 @@ public static partial class FarmLan
     private static SslClientAuthenticationOptions ClientOptions() => new()
     {
         TargetHost = "svl-farm.local", EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-        ApplicationProtocols = [TransferProtocol]
+        ApplicationProtocols = [CheckpointProtocol, TransferProtocol]
     };
 
     private static async Task ConnectSocketAsync(TcpClient client, string address, bool external, CancellationToken token)
@@ -97,7 +124,7 @@ public static partial class FarmLan
     // Resume tickets live only for this host invocation. No PIN fallback and no re-prompt
     // on reconnect: the original identity, direction, approved snapshot and header stay fixed.
     private static async Task<Stream> RejoinPhoneAsync(string address, bool external, byte[] pin,
-        byte[] ticket, CancellationToken ct)
+        byte[] ticket, SslApplicationProtocol protocol, CancellationToken ct)
     {
         var client = new TcpClient(AddressFamily.InterNetwork);
         SslStream? tls = null;
@@ -110,7 +137,7 @@ public static partial class FarmLan
                 throw new AuthenticationException("电脑身份已变化，已停止续传。");
             tls = ClientStream(client, pin);
             await tls.AuthenticateAsClientAsync(ClientOptions(), ct);
-            if (!Modern(tls)) throw new AuthenticationException("对方不支持本次续传。");
+            if (tls.NegotiatedApplicationProtocol != protocol) throw new AuthenticationException("对方不支持本次续传。");
             await tls.WriteAsync(ticket, ct);
             var ok = new byte[1];
             await tls.ReadExactlyAsync(ok, ct);
@@ -141,9 +168,112 @@ public static partial class FarmLan
         }
     }
 
-    internal static async Task TransferV2Async(Stream initial, bool send, string path, IProgress<int>? progress,
-        Func<CancellationToken, Task<Stream>> reconnect, CancellationToken token)
+    // v3: an eight-byte absolute offset after each complete block (including a short tail).
+    // Pipeline blocks so a WAN round trip isn't required for every TLS record. Never let a
+    // relay's local send buffer keep the timer alive when the receiver has gone away.
+    private const int BlockSize = 16 * 1024;
+    private const int SendWindow = 32 * BlockSize;
+    private static readonly TimeSpan CheckpointTimeout = TimeSpan.FromSeconds(5);
+
+    private static async Task SendConfirmedAsync(FileStream file, Stream wire, long length,
+        TransferProgress progress, CancellationTokenSource stall)
     {
+        var ct = stall.Token;
+        long start = file.Position;
+        // A socket's send buffer may be much smaller than our window. Drain ACKs
+        // while writes are blocked so confirmed progress keeps the timer alive.
+        using var slots = new SemaphoreSlim(SendWindow / BlockSize);
+        using var sent = new SemaphoreSlim(0);
+        stall.CancelAfter(CheckpointTimeout);
+        await Task.WhenAll(DrainAcksAsync(), WriteBlocksAsync()).ConfigureAwait(false);
+        stall.CancelAfter(StallLimit);
+
+        async Task WriteBlocksAsync()
+        {
+            var block = new byte[BlockSize];
+            try
+            {
+                while (file.Position < length)
+                {
+                    await slots.WaitAsync(ct).ConfigureAwait(false);
+                    var chunk = block.AsMemory(0, (int)Math.Min(BlockSize, length - file.Position));
+                    try { await file.ReadExactlyAsync(chunk, ct).ConfigureAwait(false); }
+                    catch (IOException ex) { throw new TransferException("无法读取本机存档快照，请重新准备传输。", ex); }
+                    await wire.WriteAsync(chunk, ct).ConfigureAwait(false);
+                    sent.Release();
+                }
+            }
+            catch { stall.Cancel(); throw; }
+        }
+
+        async Task DrainAcksAsync()
+        {
+            var ack = new byte[8];
+            try
+            {
+                for (long confirmed = start; confirmed < length;)
+                {
+                    await sent.WaitAsync(ct).ConfigureAwait(false);
+                    await wire.ReadExactlyAsync(ack, ct).ConfigureAwait(false);
+                    confirmed = Math.Min(confirmed + BlockSize, length);
+                    if (BinaryPrimitives.ReadInt64BigEndian(ack) != confirmed)
+                        throw new InvalidDataException("接收端返回的存档确认位置无效。");
+                    stall.CancelAfter(CheckpointTimeout);
+                    slots.Release();
+                    progress.Advance(confirmed, length);
+                }
+            }
+            catch { stall.Cancel(); throw; }
+        }
+    }
+
+    private static async Task ReceiveConfirmedAsync(FileStream file, Stream wire, long length,
+        TransferProgress progress, CancellationTokenSource stall, CancellationToken lifetime)
+    {
+        var ct = stall.Token;
+        var block = new byte[BlockSize];
+        var ack = new byte[8];
+        stall.CancelAfter(CheckpointTimeout);
+        while (file.Position < length)
+        {
+            var chunk = block.AsMemory(0, (int)Math.Min(BlockSize, length - file.Position));
+            await wire.ReadExactlyAsync(chunk, ct).ConfigureAwait(false);
+            // A new connection may interrupt network I/O, but never split a local checkpoint.
+            try { await file.WriteAsync(chunk, lifetime).ConfigureAwait(false); }
+            catch (IOException ex) { throw new TransferException("无法写入临时存档，请检查本机可用空间和文件权限。", ex); }
+            BinaryPrimitives.WriteInt64BigEndian(ack, file.Position);
+            await wire.WriteAsync(ack, ct).ConfigureAwait(false);
+            stall.CancelAfter(CheckpointTimeout);
+            progress.Advance(file.Position, length);
+        }
+        // Keep the longer budget for whole-file verification and the final receipt.
+        stall.CancelAfter(StallLimit);
+    }
+
+    // A relay can keep the old connection half-open after the phone changes networks.
+    // Only a fully authenticated rejoin may interrupt that connection. The transfer
+    // loop remains the sole owner of the file and chooses the offset after old I/O stops.
+    private static async Task<Stream> ListenForResumeAsync(Func<CancellationToken, Task<Stream>> reconnect,
+        CancellationTokenSource stall, CancellationToken token)
+    {
+        while (true)
+        {
+            Stream next;
+            try { next = await reconnect(token).ConfigureAwait(false); }
+            catch (Exception e) when (Transient(e) && !token.IsCancellationRequested)
+            {
+                await Task.Delay(250, token).ConfigureAwait(false);
+                continue;
+            }
+            stall.Cancel();
+            return next;
+        }
+    }
+
+    internal static async Task TransferAsync(Stream initial, bool send, string path, IProgress<int>? progress,
+        Func<CancellationToken, Task<Stream>> reconnect, bool checkpoints, CancellationToken token, bool isHost = false)
+    {
+        var meter = new TransferProgress(progress);
         bool verified = false, created = false, done = false, haveHeader = false;
         Stream current = initial;
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -160,6 +290,8 @@ public static partial class FarmLan
                 CheckSize(file.Length);
                 BinaryPrimitives.WriteInt64BigEndian(header, file.Length);
                 (await SHA256.HashDataAsync(file, limit.Token)).CopyTo(header, 8);
+                // If the connection breaks before the first offset, no payload has been sent.
+                file.Position = 0;
                 haveHeader = true;
             }
             byte[] offset = new byte[8], receipt = new byte[1];
@@ -168,6 +300,9 @@ public static partial class FarmLan
                 using var stall = CancellationTokenSource.CreateLinkedTokenSource(limit.Token);
                 stall.CancelAfter(StallLimit);
                 var ct = stall.Token;
+                using var listening = isHost && checkpoints
+                    ? CancellationTokenSource.CreateLinkedTokenSource(limit.Token) : null;
+                var pending = listening == null ? null : ListenForResumeAsync(reconnect, stall, listening.Token);
                 try
                 {
                     if (send)
@@ -176,10 +311,15 @@ public static partial class FarmLan
                         await current.ReadExactlyAsync(offset, ct);
                         long start = BinaryPrimitives.ReadInt64BigEndian(offset);
                         // The receiver creates a new file for each invitation. Only a rejoin can have a prefix.
-                        if (start < 0 || start > file.Length || (attempt == 0 && start != 0))
+                        if (start < 0 || start > file.Position || (attempt == 0 && start != 0) ||
+                            (checkpoints && (start < meter.HighWaterMark || start != file.Length && start % BlockSize != 0)))
                             throw new InvalidDataException("续传位置无效。");
                         file.Position = start;
-                        await CopyAsync(file, current, file.Length, progress, ct, start, stall);
+                        meter.Advance(start, file.Length);
+                        if (checkpoints)
+                            await SendConfirmedAsync(file, current, file.Length, meter, stall);
+                        else
+                            await CopyAsync(file, current, file.Length, meter, ct, start, stall);
                         await current.ReadExactlyAsync(receipt, ct);
                         if (receipt[0] != 1) throw new InvalidDataException("接收端未通过完整性校验。");
                         verified = true;
@@ -199,7 +339,11 @@ public static partial class FarmLan
                         BinaryPrimitives.WriteInt64BigEndian(offset, start);
                         await current.WriteAsync(offset, ct);
                         file.Position = start;
-                        await CopyAsync(current, file, length, progress, ct, start, stall);
+                        meter.Advance(start, length);
+                        if (checkpoints)
+                            await ReceiveConfirmedAsync(file, current, length, meter, stall, limit.Token);
+                        else
+                            await CopyAsync(current, file, length, meter, ct, start, stall);
                         if (!verified)
                         {
                             byte[] hash;
@@ -231,8 +375,24 @@ public static partial class FarmLan
                     current.Dispose();
                     if (send && verified) { done = true; return; }
                     if (attempt >= 3) throw new IOException("连接多次中断，请检查网络后重新同步。", error);
-                    progress?.Report(Reconnecting);
-                    current = await ReconnectAsync(reconnect, limit.Token);
+                    meter.Interrupt();
+                    if (pending == null)
+                        current = await ReconnectAsync(reconnect, limit.Token);
+                    else
+                    {
+                        listening!.CancelAfter(TimeSpan.FromSeconds(45));
+                        current = await pending;
+                        pending = null;
+                    }
+                }
+                finally
+                {
+                    if (pending != null)
+                    {
+                        listening!.Cancel();
+                        try { (await pending).Dispose(); }
+                        catch (Exception ex) when (Transient(ex)) { }
+                    }
                 }
             }
         }
@@ -247,6 +407,7 @@ public static partial class FarmLan
         {
             if (current != initial) current.Dispose();
             if (created && !done) File.Delete(path);
+            if (done) meter.Complete();
         }
     }
 }
