@@ -18,6 +18,32 @@ public sealed partial class VersionSettingsPageViewModel
     public static Func<CancellationToken, Task<string?>>? ScanFarmQr { get; set; }
     public bool PhoneSync => OperatingSystem.IsAndroid();
     private CancellationTokenSource? _farmSession;
+    private FarmPairing? _sessionPeer;
+    [ObservableProperty] private bool _pendingFarmDownload;
+    [ObservableProperty] private bool _canPauseDownload;
+
+    private void CheckPendingDownload()
+    {
+        try { PendingFarmDownload = Peer.HasPendingDownload; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            PendingFarmDownload = false;
+            SyncMessage = "无法检查接收进度，请检查配对目录权限或其他正在进行的同步。";
+        }
+    }
+
+    [RelayCommand]
+    private void DiscardFarmDownload()
+    {
+        if (SyncActive) return;
+        try
+        {
+            Peer.DiscardDownload();
+            PendingFarmDownload = false;
+            SyncMessage = "已清除未完成的接收进度，现有存档未变动。";
+        }
+        catch (Exception ex) { SyncMessage = ex.Message; }
+    }
     private FarmPairing Peer => new(FarmPairing.PrivateDirectory);
     [ObservableProperty] private bool _syncTrusted;
     [ObservableProperty] private bool _syncRemember;
@@ -50,10 +76,11 @@ public sealed partial class VersionSettingsPageViewModel
     private async Task ForgetPeerAsync()
     {
         if (SyncActive || !await _dialogService.ShowConfirmAsync("解除配对",
-            "仅清除本机的信任记录，不删除农场。请在另一端也解除配对，再重新连接。") || SyncActive) return;
+            "将清除本机的信任记录和未完成的接收进度，已导入的农场不受影响。请在另一端也解除配对。") || SyncActive) return;
         try
         {
             Peer.Forget();
+            PendingFarmDownload = false;
             SyncTrusted = SyncRemember = false;
             SyncRemote = SyncCode = "";
             SyncMessage = "本机已解除配对。";
@@ -97,6 +124,7 @@ public sealed partial class VersionSettingsPageViewModel
             SyncTrusted = Peer.Exists;
             if (!PhoneSync) RefreshSyncInterfaces();
             else if (SyncTrusted && SyncRemote == "") SyncRemote = Peer.SavedAddress;
+            CheckPendingDownload();
         }
         catch (Exception ex) { SyncMessage = ex.Message; }
     }
@@ -104,9 +132,18 @@ public sealed partial class VersionSettingsPageViewModel
     [RelayCommand]
     private void StopFarmSync() => _farmSession?.Cancel();
 
+    [RelayCommand]
+    private void PauseFarmDownload()
+    {
+        // Leaving the page must not change an explicit cancellation into a pause.
+        if (_farmSession is not { IsCancellationRequested: false }) return;
+        if (_sessionPeer != null) _sessionPeer.KeepDownloadOnCancel = true;
+        StopFarmSync();
+    }
+
     internal void LeaveFarmSync()
     {
-        StopFarmSync();
+        PauseFarmDownload();
         SyncOpen = false;
         SyncCode = "";
         SyncExternal = false;
@@ -139,6 +176,7 @@ public sealed partial class VersionSettingsPageViewModel
         SyncProgress = 0;
         var selected = CurrentFarm;
         var peer = SyncTrusted || SyncRemember ? Peer : null;
+        _sessionPeer = peer;
         var remote = SyncExternal ? SyncRemote.Trim() : null;
         DirectoryInfo? scratch = null;
         bool transferring = true;
@@ -151,6 +189,7 @@ public sealed partial class VersionSettingsPageViewModel
                 return;
             }
             if (value < SyncProgress) return;
+            CanPauseDownload = peer?.CanResumeDownload == true && value is > 0 and < 100;
             SyncMessage = value switch
             {
                 100 => "存档传输校验完成。",
@@ -237,6 +276,7 @@ public sealed partial class VersionSettingsPageViewModel
             }
 
             transferring = false;
+            CanPauseDownload = false;
             token.ThrowIfCancellationRequested();
             SyncProgress = 100;
             if (send)
@@ -283,7 +323,12 @@ public sealed partial class VersionSettingsPageViewModel
         finally
         {
             _farmSession = null;
+            _sessionPeer = null;
+            CanPauseDownload = false;
             SyncTrusted = Peer.Exists;
+            CheckPendingDownload();
+            if (PendingFarmDownload && peer is { KeepDownloadOnCancel: true, CanResumeDownload: true })
+                SyncMessage = "已暂停接收。请在两端重新同步同一农场。";
             if (IsFarmSection && SyncOpen) Status = FarmNotice = SyncMessage;
             SyncActive = FarmBusy = false;
             var image = SyncImage;
