@@ -150,7 +150,13 @@ public sealed partial class VersionSettingsPageViewModel
                 SyncMessage = $"连接中断，正在尝试续传 · {SyncProgress}%";
                 return;
             }
-            SyncMessage = value == 100 ? "正在核对存档和接收回执…" : $"传输存档 · {value}%";
+            if (value < SyncProgress) return;
+            SyncMessage = value switch
+            {
+                100 => "存档传输校验完成。",
+                99 => "传输存档 · 99%（等待最终校验）",
+                _ => $"传输存档 · {value}%"
+            };
             SyncProgress = value;
         });
         try
@@ -232,6 +238,7 @@ public sealed partial class VersionSettingsPageViewModel
 
             transferring = false;
             token.ThrowIfCancellationRequested();
+            SyncProgress = 100;
             if (send)
                 SyncMessage = "对方已收到并校验 ZIP，请在接收设备上确认导入。";
             else
