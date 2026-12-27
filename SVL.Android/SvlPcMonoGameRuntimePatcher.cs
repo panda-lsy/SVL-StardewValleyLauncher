@@ -24,7 +24,8 @@ internal static class SvlPcMonoGameRuntimePatcher
 {
     private const string PatchVersion = "v17";
 
-    public static SvlPcCompatPatchResult PatchToPrivateCache(string sourceAssembly, string privateCacheDirectory)
+    public static SvlPcCompatPatchResult PatchToPrivateCache(string sourceAssembly, string privateCacheDirectory,
+        bool warmSerializers = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceAssembly);
         ArgumentException.ThrowIfNullOrWhiteSpace(privateCacheDirectory);
@@ -35,8 +36,10 @@ internal static class SvlPcMonoGameRuntimePatcher
         // SHA256 防止不同游戏版本碰撞并隔离补丁缓存；不向网络发送摘要或游戏字节。
         var bytes = File.ReadAllBytes(sourceAssembly);
         var hash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+        var parallelFarmer = warmSerializers && !PcStartupOptions.Disabled("ParallelFarmer");
+        var isolateReads = parallelFarmer && !PcStartupOptions.Disabled("EarlyXml");
         var targetDirectory = Path.Combine(privateCacheDirectory, "svl-pc-patches",
-            PatchVersion + "-" + hash[..20]);
+            PatchVersion + (isolateReads ? "-xml5-" : parallelFarmer ? "-xml2-" : warmSerializers ? "-xml1-" : "-") + hash[..20]);
         var output = Path.Combine(targetDirectory, "Stardew Valley.dll");
         if (File.Exists(output))
             return new(output, -1, -1); // -1 表示命中缓存。
@@ -58,6 +61,7 @@ internal static class SvlPcMonoGameRuntimePatcher
 
         var module = assembly.MainModule;
         var writer = PcGameCacheSymbols.Prepare(module);
+        if (warmSerializers) PcStartupSerializers.Apply(module, parallelFarmer, isolateReads);
         var field = typeof(SvlPcMonoGameCompatFields).GetField(
             nameof(SvlPcMonoGameCompatFields.SpriteBatchTextureTuckAmount),
             BindingFlags.Public | BindingFlags.Static)

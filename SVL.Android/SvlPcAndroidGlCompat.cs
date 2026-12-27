@@ -240,15 +240,6 @@ internal static class SvlPcAndroidGlCompat
     {
         var name = assembly.GetName().Name;
         if (string.IsNullOrEmpty(name)) return;
-        if (name == "Stardew Valley")
-        {
-            lock (Sync)
-            {
-                if (!PatchedAssemblies.Add(name)) return;
-            }
-            InstallGameEngineProfilerHooks(assembly);
-            return;
-        }
         if (name == "StardewModdingAPI")
         {
             lock (Sync)
@@ -289,6 +280,11 @@ internal static class SvlPcAndroidGlCompat
             var harmony = new Harmony("io.qzz.svl.android-gl-compat." + name);
             if (name == "DynamicShader")
             {
+                // Only shader profiling needs per-World/HUD timings. Don't rewrite the two
+                // large Game1 draw methods during startup of every non-shader modpack.
+                var gameAssembly = AppDomain.CurrentDomain.GetAssemblies()
+                    .FirstOrDefault(a => a.GetName().Name == "Stardew Valley");
+                if (gameAssembly is not null) InstallGameEngineProfilerHooks(gameAssembly);
                 InstallFishingCatchFix(harmony);
                 InstallFishingPerspectiveAnchorFix(harmony, assembly);
             }

@@ -22,11 +22,18 @@ public class SvlAndroidExternalContentManager : ContentManager
     /// PC 游戏运行时在单实例 Android GameHost 进程内注册用户自有内容源。
     /// 不跨应用共享，不允许同时绑定两种不同版本目录。
     /// </summary>
-    internal static void Activate(SvlPcGameContentSource source)
+    private static PcSessionMetrics? _startup;
+    internal static void FinishStartup() => Volatile.Write(ref _startup, null);
+
+    internal static void Activate(SvlPcGameContentSource source, PcSessionMetrics? metrics = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         var existing = Interlocked.CompareExchange(ref _currentGameSource, source, null);
-        if (existing is null) Interlocked.Exchange(ref _openedAssets, 0);
+        if (existing is null)
+        {
+            Interlocked.Exchange(ref _openedAssets, 0);
+            Volatile.Write(ref _startup, metrics);
+        }
         if (existing is not null && !ReferenceEquals(existing, source))
             throw new InvalidOperationException("已有另一套 PC 版游戏资源挂载；请先结束当前宿主。");
     }
@@ -34,7 +41,8 @@ public class SvlAndroidExternalContentManager : ContentManager
     internal static void Deactivate(SvlPcGameContentSource source)
     {
         ArgumentNullException.ThrowIfNull(source);
-        Interlocked.CompareExchange(ref _currentGameSource, null, source);
+        if (ReferenceEquals(Interlocked.CompareExchange(ref _currentGameSource, null, source), source))
+            FinishStartup();
     }
 
     private static SvlPcGameContentSource Current =>
@@ -64,7 +72,10 @@ public class SvlAndroidExternalContentManager : ContentManager
         Stream input;
         try
         {
+            var startup = Volatile.Read(ref _startup);
+            var started = startup is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
             input = _source.OpenXnb(assetName);
+            startup?.RecordXnbOpen(started);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {

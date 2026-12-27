@@ -53,10 +53,14 @@ internal sealed class SvlPcManagedEntryLoader : IDisposable
             throw new InvalidOperationException(gameBinary.Summary);
 
         report("正在准备 MonoGame 兼容层");
+        if (smapiPath != null) PcStartupOptions.Configure();
         var binaryPath = Path.Combine(_gameRoot, "Stardew Valley.dll");
         var privateCache = global::Android.App.Application.Context.CacheDir?.AbsolutePath
             ?? throw new IOException("Android 私有缓存目录不存在。");
-        var patched = SvlPcMonoGameRuntimePatcher.PatchToPrivateCache(binaryPath, privateCache);
+        var warmSerializers = smapiPath != null && Environment.ProcessorCount >= 4 &&
+            !(AppContext.TryGetSwitch("SVL.DisableSerializerWarmup", out var disabled) && disabled);
+        var patched = SvlPcMonoGameRuntimePatcher.PatchToPrivateCache(binaryPath, privateCache, warmSerializers);
+        Metrics.Mark(PcSessionMetrics.Stage.GameCache);
         global::Android.Util.Log.Info("SVL.PcHost", patched.RemappedFields < 0
             ? "PC GameRunner 直接复用私有兼容缓存。"
             : $"PC GameRunner 兼容重写：字段 {patched.RemappedFields} 处，API/事件 {patched.RemappedMethods} 处。");
@@ -67,6 +71,7 @@ internal sealed class SvlPcManagedEntryLoader : IDisposable
         {
             report("正在准备独立 SMAPI 实例");
             _smapi = new PcSmapiHost(_gameRoot, smapiPath, report);
+            Metrics.Mark(PcSessionMetrics.Stage.EntryAdapted);
         }
         // 在后台线程完成托管类型解析与 SMAPI SCore 构造，仍不创建 Game、图形 Surface 或音频设备。
         if (shouldCancel?.Invoke() == true) return;
@@ -90,9 +95,36 @@ internal sealed class SvlPcManagedEntryLoader : IDisposable
                 report($"原版数据序列化器已就绪（{System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds:F1} 秒）");
             }
         }
-        else _smapi.PrepareEntry(Metrics);
-        if (shouldCancel?.Invoke() == true) return;
-        _smapi?.CreateCore();
+        else if (warmSerializers && !PcStartupOptions.Disabled("EarlyXml") &&
+                 _runnerType!.Assembly.GetType("StardewValley.SaveGame") is { } xmlType &&
+                 xmlType.GetField(PcStartupSerializers.Verified,
+                     BindingFlags.Static | BindingFlags.NonPublic)?.IsLiteral == true)
+        {
+            // Start after the resolver is available. Observe faults before any Mod loads.
+            Task<string>? pending = null;
+            _smapi.PrepareEntry(Metrics, () => pending = PcStartupSerializers.Start(xmlType, PcSmapiStatus.ThreadCpuNs));
+            // Stay on the preparation thread until XML is ready. Waiting in
+            // GameRunner would stall Android's main looper and loading overlay.
+            var core = System.Diagnostics.Stopwatch.StartNew();
+            if (shouldCancel?.Invoke() != true) _smapi.CreateCore();
+            long coreMs = core.ElapsedMilliseconds;
+            string summary = pending!.GetAwaiter().GetResult();
+            PcSmapiLogBuffer.Session?.Write("SVL.Startup", summary +
+                $"; xmlJoinMs={core.ElapsedMilliseconds - coreMs}; coreBuildMs={coreMs}");
+        }
+        else
+        {
+            _smapi.PrepareEntry(Metrics);
+            if (shouldCancel?.Invoke() == true) return;
+            if (warmSerializers)
+            {
+                using var serializers = new PcStartupSerializers(PcSmapiStatus.ThreadCpuNs);
+                _smapi.CreateCore();
+                PcSmapiLogBuffer.Session?.Write("SVL.Startup", serializers.Summary);
+            }
+            else _smapi.CreateCore();
+        }
+        if (_smapi is not null) Metrics.Mark(PcSessionMetrics.Stage.CoreReady);
         if (shouldCancel?.Invoke() == true) return;
         // Both runners mount the same Base XACT banks. Pre-read only the index;
         // Take rechecks file length and modification time after any Mod setup.
@@ -155,7 +187,7 @@ internal sealed class SvlPcManagedEntryLoader : IDisposable
         // 仅创建真实游戏 GameRunner；不执行 Windows Program.Main/Steam/SDL 启动器。
         // 原版 Program.Main 会设置 GameRunner.instance，随后才调用 Run/Initialize。
         // 缺少该步骤，Game1 构造器通过 GameRunner.instance.GetNewInstanceID() 会空引用。
-        SvlAndroidExternalContentManager.Activate(_gameContent);
+        SvlAndroidExternalContentManager.Activate(_gameContent, Metrics);
         SvlPcXact.Mount(_gameContent.ContentDirectory, _audioWarmup);
         _audioWarmup = null;
         _activeContentSource = true;
@@ -163,6 +195,7 @@ internal sealed class SvlPcManagedEntryLoader : IDisposable
         var runner = (_smapi != null ? _smapi.CreateRunner() : _baseConstructor?.Invoke(null) as Game)
             ?? throw new InvalidOperationException("无法创建 PC 版 GameRunner 实例。");
         Metrics.ConstructorMs = (long)System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        Metrics.Mark(PcSessionMetrics.Stage.Runner);
         // GameRunner 原构造器保留 MonoGame 默认 APK ContentManager，只能搜索
         // APK Assets。运行原版 PC 资源前必须以 SVL 私有 XNB 内容源取代它。
         runner.Content = new SvlAndroidExternalContentManager(runner.Services, _gameContent);

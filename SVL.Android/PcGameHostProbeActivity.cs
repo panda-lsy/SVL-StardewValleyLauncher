@@ -182,6 +182,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
     {
         base.OnResume();
         _resumed = true;
+        RecordMemory("resume");
         _launchOverlay?.SetForeground(true);
         if (_game is not null)
         {
@@ -455,8 +456,19 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
             if (writeLog) global::Android.Util.Log.Info("SVL.PcHost", summary);
             if (writeLog) PcSmapiLogBuffer.Session?.Write("SVL", summary);
         }
+        public override void Initialize()
+        {
+            metrics?.Mark(PcSessionMetrics.Stage.ComponentInit);
+            base.Initialize();
+        }
+        protected override void LoadContent()
+        {
+            metrics?.Mark(PcSessionMetrics.Stage.ComponentContent);
+            base.LoadContent();
+        }
         public override void Update(GameTime gameTime)
         {
+            if (!HasDrawn) metrics?.Mark(PcSessionMetrics.Stage.FirstUpdate);
             SvlPcMonoGameCompatHooks.FlushPendingTextInput(Game.Window);
         }
 
@@ -472,7 +484,16 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                 onFirstFrame?.Invoke();
                 overlay.Report("游戏首帧已绘制");
                 overlay.Complete();
+                SvlAndroidExternalContentManager.FinishStartup();
+                PcSmapiStatus.FinishIndexes(firstDraw: true);
                 Sample();
+                if (metrics is not null)
+                {
+                    PcSmapiLogBuffer.Session?.Write("SVL.Startup", metrics.StartupSummary());
+                    PcSmapiLogBuffer.Session?.Write("SVL.Startup", metrics.WorkSummary());
+                    foreach (var row in metrics.CallbackSummary())
+                        PcSmapiLogBuffer.Session?.Write("SVL.Startup", row);
+                }
             }
 
             // A short post-start sample only; no changes to GameTime or fixed simulation step.
@@ -517,11 +538,32 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
     protected override void OnPause()
     {
         _resumed = false;
+        RecordMemory("pause");
         _launchOverlay?.SetForeground(false);
         _controls?.ResetInput();
         SvlPcAndroidGamepadCompat.CancelAllVibration();
         base.OnPause();
     }
+
+    protected override void OnStop()
+    {
+        RecordMemory("stop");
+        base.OnStop();
+    }
+
+    public override void OnTrimMemory(global::Android.Content.TrimMemory level)
+    {
+        base.OnTrimMemory(level);
+        RecordMemory("trim", (int)level);
+        // Release only speculative indexes. Never dispose live game resources or
+        // force a collection from a lifecycle callback on the Android UI thread.
+        PcSmapiStatus.FinishIndexes();
+    }
+
+    private void RecordMemory(string phase, int level = -1) =>
+        PcSmapiLogBuffer.Session?.Write("SVL.Memory",
+            $"phase={phase}; level={level}; resumed={_resumed}; managedBytes={GC.GetTotalMemory(false)}; " +
+            $"gc0={GC.CollectionCount(0)}; gcMajor={GC.CollectionCount(GC.MaxGeneration)}");
 
     public override bool OnKeyDown(global::Android.Views.Keycode keyCode,
         global::Android.Views.KeyEvent? e)
@@ -553,6 +595,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
 
     protected override void OnDestroy()
     {
+        RecordMemory(IsFinishing ? "finish" : "destroy");
         _pendingStart = null;
         _logOverlay?.DisposeOverlay();
         _logOverlay = null;
