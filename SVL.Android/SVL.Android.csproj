@@ -7,6 +7,16 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <ApplicationId>io.qzz.svl.launcher</ApplicationId>
+    <!-- Preview containment only. Use explicit false for the concurrent control APK. -->
+    <SvlGcNonConcurrent Condition="'$(SvlGcNonConcurrent)' == '' And '$(ApplicationId)' == 'io.qzz.svl.steaminstallpreview'">true</SvlGcNonConcurrent>
+    <SvlGcNonConcurrent Condition="'$(SvlGcNonConcurrent)' == ''">false</SvlGcNonConcurrent>
+    <!-- Match the SDK's native runtime settings to the packaged MONO_GC_PARAMS. -->
+    <AndroidEnableSGenConcurrent Condition="'$(SvlGcNonConcurrent)' == 'true'">false</AndroidEnableSGenConcurrent>
+    <AndroidEnableSGenConcurrent Condition="'$(SvlGcNonConcurrent)' == 'false'">true</AndroidEnableSGenConcurrent>
+    <SvlStartupDisable Condition="'$(SvlStartupDisable)' == ''">None</SvlStartupDisable>
+    <SvlStartupFastPath Condition="'$(SvlStartupFastPath)' == ''">false</SvlStartupFastPath>
+    <DefineConstants Condition="'$(SvlGcNonConcurrent)' == 'true'">$(DefineConstants);SVL_GC_NONCONCURRENT</DefineConstants>
+    <DefineConstants Condition="'$(SvlStartupFastPath)' == 'true'">$(DefineConstants);SVL_STARTUP_FAST_PATH</DefineConstants>
     <!-- The Android incremental manifest and environment caches do not include ApplicationId
          or SvlGcNonConcurrent. Isolate IntermediateOutputPath so toggling them never reuses stale outputs. -->
     <IntermediateOutputPath Condition="'$(ApplicationId)' == 'io.qzz.svl.steaminstallpreview' And '$(SvlGcNonConcurrent)' == 'true' And '$(IntermediateOutputPath)' == ''">$(BaseIntermediateOutputPath)$(Configuration)/steaminstallpreview-noconc/</IntermediateOutputPath>
@@ -53,7 +63,18 @@
     <AvaloniaResource Include="..\SVL.Avalonia\Assets\Icons\icon.png" Link="Assets\icon.png" />
     <AndroidEnvironment Include="AndroidEnvironment.txt" Condition="'$(SvlGcNonConcurrent)' != 'true'" />
     <AndroidEnvironment Include="AndroidEnvironment.NoConc.txt" Condition="'$(SvlGcNonConcurrent)' == 'true'" />
+    <AssemblyMetadata Include="SvlStartupDisable" Value="$(SvlStartupDisable)" />
   </ItemGroup>
+  <Target Name="ValidateSvlStartupOptions" BeforeTargets="CoreCompile">
+    <Error Condition="'$(SvlGcNonConcurrent)' != 'true' And '$(SvlGcNonConcurrent)' != 'false'" Text="SvlGcNonConcurrent must be true or false." />
+    <Error Condition="'$(AndroidEnableSGenConcurrent)' == '$(SvlGcNonConcurrent)'" Text="Conflicting GC settings. Only specify SvlGcNonConcurrent." />
+    <Error Condition="'$(SvlStartupFastPath)' != 'true' And '$(SvlStartupFastPath)' != 'false'" Text="SvlStartupFastPath must be true or false." />
+    <PropertyGroup>
+      <_SvlSwitch>SerializerWarmup|DirectPixels|PngWarmup|JsonWarmup|ManifestProbe|PackWarmup|ParallelWalk|DllIndexes|ModTimings|PackSnapshot|PixelReuse|SmallReads|ParallelFarmer|EarlyXml|DataReads</_SvlSwitch>
+    </PropertyGroup>
+    <Error Condition="!$([System.Text.RegularExpressions.Regex]::IsMatch('$(SvlStartupDisable)', '^(None|All|($(_SvlSwitch))([+]($(_SvlSwitch)))*)$'))"
+           Text="Unknown SvlStartupDisable value. Select switch suffixes separated by +, All or None." />
+  </Target>
   <!-- Reference metadata only, never a runtime assembly or Android platform replacement. -->
   <Target Name="SvlEmbedNativeMetadataReference" BeforeTargets="AssignTargetPaths"
           DependsOnTargets="ResolveTargetingPackAssets">

@@ -1,4 +1,3 @@
-# Opt-in non-concurrent SGen major GC fallback (-p:SvlGcNonConcurrent=true)
-# Keep 16 MiB nursery to reduce minor GC frequency while avoiding rare SGen worker
-# concurrent marksweep assertions observed under heavy multi-threaded mod loading.
+# Preview containment (-p:SvlGcNonConcurrent=true), same nursery as the control.
+# A/B and check gameplay pauses before using this in the regular launcher.
 MONO_GC_PARAMS=major=marksweep,nursery-size=16m

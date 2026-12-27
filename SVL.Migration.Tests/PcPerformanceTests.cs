@@ -867,6 +867,8 @@ public sealed class PcPerformanceTests
         var csprojText = File.ReadAllText(Path.Combine(dir.FullName, "SVL.Android", "SVL.Android.csproj"));
         StringAssert.Contains(csprojText, "<AndroidEnvironment Include=\"AndroidEnvironment.txt\" Condition=\"'$(SvlGcNonConcurrent)' != 'true'\" />");
         StringAssert.Contains(csprojText, "<AndroidEnvironment Include=\"AndroidEnvironment.NoConc.txt\" Condition=\"'$(SvlGcNonConcurrent)' == 'true'\" />");
+        StringAssert.Contains(csprojText, "<AndroidEnableSGenConcurrent Condition=\"'$(SvlGcNonConcurrent)' == 'true'\">false</AndroidEnableSGenConcurrent>");
+        StringAssert.Contains(csprojText, "<AndroidEnableSGenConcurrent Condition=\"'$(SvlGcNonConcurrent)' == 'false'\">true</AndroidEnableSGenConcurrent>");
     }
 
     [TestMethod]
