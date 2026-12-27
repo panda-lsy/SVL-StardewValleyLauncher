@@ -30,6 +30,8 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
     public const string ExtraTryGameRunner = "svl.pc.tryGameRunner";
     public const string ExtraProbeXactAudio = "svl.pc.probeXactAudio";
     private Game? _game;
+    // Hold the lease across pause/resume and the complete lifetime of the separate :pcgame process.
+    private PcSaveLibrary? _saveLibrary;
     private SvlPcManagedEntryLoader? _entryLoader;
     private PcTouchOverlay? _controls;
     private PcFpsTracker? _fpsTracker;
@@ -128,6 +130,10 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                     content = new SvlPcGameContentSource(candidate);
                     overlay.Report($"已挂载 {content.AssetCount} 个 XNB 资源");
                     if (!execute) return;
+                    overlay.Report("正在检查存档与启动前备份");
+                    _saveLibrary = new PcSaveLibrary(PcSaveLibrary.GameDataPath);
+                    var backedUp = _saveLibrary.BeforeGame();
+                    if (backedUp > 0) overlay.Report($"已备份 {backedUp} 个有变化的农场");
                     loader = new SvlPcManagedEntryLoader(candidate, content);
 #if SVL_PC_PREVIEW
                     if (smapi) loader.Metrics.EnableErrorGroups();
@@ -567,6 +573,8 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         session?.Write("SVL", "游戏会话结束");
         session?.Dispose();
         base.OnDestroy();
+        _saveLibrary?.Dispose();
+        _saveLibrary = null;
         // .NET 默认加载上下文及游戏静态字段不可重新初始化。只回收独立游戏进程，避免重试时混用前一个实例。
         if (IsFinishing && OperatingSystem.IsAndroidVersionAtLeast(28) &&
             global::Android.App.Application.ProcessName?.EndsWith(":pcgame", StringComparison.Ordinal) == true)

@@ -48,6 +48,7 @@ public partial class VersionSettingsPageView : UserControl
 
     private void UnbindVm()
     {
+        _boundVm?.LeaveFarmSync();
         if (_boundVm is not null)
             _boundVm.PropertyChanged -= OnVmPropertyChanged;
         _boundVm = null;
@@ -80,14 +81,14 @@ public partial class VersionSettingsPageView : UserControl
         VersionNavFrame.Padding = new global::Avalonia.Thickness(compact ? 3 : 8);
         VersionNavFrame.Margin = new global::Avalonia.Thickness(0, 0, 0, compact ? 2 : 10);
         VersionNavStack.Spacing = compact ? 1 : 4;
-        foreach (var button in new[] { VersionOverviewAction, VersionInstallAction, VersionModsAction, VersionSettingsAction, VersionExportAction })
+        foreach (var button in new[] { VersionOverviewAction, VersionInstallAction, VersionModsAction, VersionFarmsAction, VersionSettingsAction, VersionExportAction })
         {
             button.Height = compact ? 28 : 40;
             button.MinHeight = 0;
             button.FontSize = compact ? 12 : 14;
             button.Padding = new global::Avalonia.Thickness(compact ? 4 : 12, 1);
         }
-        foreach (var icon in new[] { VersionOverviewIcon, VersionInstallIcon, VersionModsIcon, VersionSettingsIcon, VersionExportIcon })
+        foreach (var icon in new[] { VersionOverviewIcon, VersionInstallIcon, VersionModsIcon, VersionFarmsIcon, VersionSettingsIcon, VersionExportIcon })
         {
             icon.Width = icon.Height = compact ? 18 : 24;
             icon.Margin = new global::Avalonia.Thickness(0, 0, compact ? 6 : 10, 0);

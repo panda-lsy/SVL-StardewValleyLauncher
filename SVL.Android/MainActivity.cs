@@ -40,6 +40,9 @@ public sealed class MainActivity : AvaloniaMainActivity<MobileApp>
     {
         base.OnCreate(savedInstanceState);
         Current = this;
+        if (NoBackupFilesDir?.AbsolutePath is { } privateDir)
+            global::SVL.Core.Platform.Services.FarmPairing.PrivateDirectory = Path.Combine(privateDir, "FarmLink");
+        global::SVL.Avalonia.ViewModels.VersionSettingsPageViewModel.ScanFarmQr = AndroidFarmScanner.ScanAsync;
         BeginLog();
         SVL.Avalonia.Services.MobileNavigationTrace.Sink =
             message =>
@@ -94,8 +97,15 @@ public sealed class MainActivity : AvaloniaMainActivity<MobileApp>
         MobileApp.OnHostResumed();
     }
 
+    public override void OnRequestPermissionsResult(int requestCode, string[] permissions, Permission[] grantResults)
+    {
+        base.OnRequestPermissionsResult(requestCode, permissions, grantResults);
+        AndroidFarmScanner.OnPermission(requestCode, grantResults);
+    }
+
     protected override void OnPause()
     {
+        AndroidFarmScanner.Pause(this);
         _session?.Write("SVL", "进入后台");
         _frameProbe?.Stop();
         ++_surfaceHintGeneration;
@@ -105,6 +115,7 @@ public sealed class MainActivity : AvaloniaMainActivity<MobileApp>
 
     protected override void OnDestroy()
     {
+        AndroidFarmScanner.Pause(this, destroyed: true);
         global::SVL.Avalonia.Services.DebugConsoleService.Instance.LineAdded -= LogConsole;
         _session?.Write("SVL", "启动器会话结束");
         _session?.Dispose();

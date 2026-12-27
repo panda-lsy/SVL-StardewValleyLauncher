@@ -29,6 +29,7 @@ public sealed partial class MobileApp : global::Avalonia.Application
             {
                 vm.InstancesPage.RefreshFromSettingsChange();
                 vm.LaunchPage.RefreshFromSettingsAndEnvironment();
+                _ = vm.CheckFarmChangesAsync();
             }
         });
     }
@@ -194,6 +195,7 @@ public sealed partial class MobileApp : global::Avalonia.Application
                     global::Avalonia.Threading.DispatcherPriority.Loaded);
             }
             _mainVm = vm;
+            global::Avalonia.Threading.Dispatcher.UIThread.Post(() => _ = vm.CheckFarmChangesAsync());
             _keymapsVm = keymaps;
             global::Android.Util.Log.Info("SVL.Android.MainShell", "启动器界面就绪");
             while (PendingNxm.TryDequeue(out var link)) _ = DispatchNxmAsync(vm, link);

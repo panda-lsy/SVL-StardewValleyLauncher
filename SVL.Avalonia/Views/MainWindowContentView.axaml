@@ -185,12 +185,19 @@
       </Grid>
     </Border>
 
-    <Grid x:Name="ShellContent" Grid.Row="1" Margin="16">
-      <Border x:Name="ShellPagePanel" Classes="panel">
+    <Grid x:Name="ShellContent" Grid.Row="1" Margin="16" RowDefinitions="Auto,*">
+      <Border Classes="hintCard" IsVisible="{Binding HasFarmReminder}" Padding="10,4" Margin="0,0,0,5">
+        <Grid ColumnDefinitions="*,Auto,Auto">
+          <TextBlock Text="{Binding FarmReminder}" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+          <Button Grid.Column="1" Content="去同步" Command="{Binding ReviewFarmChangeCommand}" Margin="8,0" />
+          <Button Grid.Column="2" Content="忽略" Command="{Binding DismissFarmReminderCommand}" />
+        </Grid>
+      </Border>
+      <Border Grid.Row="1" x:Name="ShellPagePanel" Classes="panel">
         <ContentControl x:Name="PageHost" Content="{Binding CurrentPageViewModel}" />
       </Border>
 
-      <controls:DownloadFloatingButton
+      <controls:DownloadFloatingButton Grid.Row="1"
         HorizontalAlignment="Right"
         VerticalAlignment="Bottom"
         Margin="0,0,24,24"

@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Avalonia.Headless;
+using Avalonia.Controls;
+using Avalonia.VisualTree;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using SVL.Avalonia.Models;
 using SVL.Avalonia.Services;
@@ -12,6 +14,50 @@ namespace SVL.Migration.Tests;
 [TestClass]
 public sealed class InstanceLaunchSettingsTests
 {
+    [TestMethod]
+    public async Task FarmPanel_BindsPrivateTestFarmAndNewBackupWithoutGame()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-farm-ui-");
+        try
+        {
+            var data = root.CreateSubdirectory("pc-data").FullName;
+            string slot = Directory.CreateDirectory(Path.Combine(data, "Saves", "Demo_987")).FullName;
+            File.WriteAllText(Path.Combine(slot, "SaveGameInfo"), "<Farmer><name>Demo</name></Farmer>");
+            File.WriteAllText(Path.Combine(slot, "Demo_987"), "<SaveGame><player><name>Demo</name></player></SaveGame>");
+            var session = HeadlessUnitTestSession.GetOrStartForAssembly(typeof(AvaloniaUiSmokeTests).Assembly);
+            await session.Dispatch(async () =>
+            {
+                var store = new AppUserSettingsStore(root.CreateSubdirectory("config").FullName);
+                var vm = CreateViewModel(store, data);
+                var view = new SVL.Avalonia.Views.VersionSettingsPageView { DataContext = vm };
+                var window = new Window { Width = 900, Height = 390, Content = view };
+                try
+                {
+                    window.Show();
+                    var nav = view.FindControl<Button>("VersionFarmsAction");
+                    Assert.IsFalse(nav.IsVisible);
+                    vm.IsMobilePc = true;
+                    await vm.OpenFarmsCommand.ExecuteAsync(null);
+                    window.UpdateLayout();
+                    Assert.IsTrue(nav.IsVisible);
+                    var create = view.GetVisualDescendants().OfType<Button>()
+                        .Single(b => b.IsEffectivelyVisible && Equals(b.Content, "立即备份"));
+                    Assert.IsTrue(create.IsEffectivelyEnabled);
+                    Assert.AreSame(vm.BackupFarmCommand, create.Command);
+                    await vm.BackupFarmCommand.ExecuteAsync(null);
+                    window.UpdateLayout();
+                    var restore = view.GetVisualDescendants().OfType<Button>()
+                        .Single(b => b.IsEffectivelyVisible && b.DataContext is FarmBackupRow && Equals(b.Content, "恢复"));
+                    Assert.IsNotNull(restore.Command);
+                    Assert.AreEqual("手动", ((FarmBackupRow)restore.DataContext).Label);
+                }
+                finally { window.Close(); }
+                return true;
+            }, CancellationToken.None);
+        }
+        finally { root.Delete(true); }
+    }
+
     [TestMethod]
     public async Task Launch_ShouldUseTheSelectedInstancesArguments()
     {
@@ -188,7 +234,7 @@ public sealed class InstanceLaunchSettingsTests
         finally { Directory.Delete(root, recursive: true); }
     }
 
-    private static VersionSettingsPageViewModel CreateViewModel(AppUserSettingsStore store)
+    private static VersionSettingsPageViewModel CreateViewModel(AppUserSettingsStore store, string farmData = null)
     {
         var locator = new FakeLocator();
         var localization = new LocalizationService(store);
@@ -196,7 +242,8 @@ public sealed class InstanceLaunchSettingsTests
         var parser = new NxmLinkParser();
         return new VersionSettingsPageViewModel(store, locator, localization, new ImageResourceService(localization),
             new DialogService(), new RemoteCatalogService(store), new SVL.Avalonia.Services.SmapiInstallService(),
-            new SmapiDownloadService(download, parser), new CommunityLocalizationService(store));
+            new SmapiDownloadService(download, parser), new CommunityLocalizationService(store))
+            { FarmDataPath = farmData ?? PcSaveLibrary.GameDataPath };
     }
 
     private sealed class FakeLocator : IGameInstallPathLocator

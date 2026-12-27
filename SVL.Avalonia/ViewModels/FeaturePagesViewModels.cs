@@ -5301,7 +5301,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         ? (TryGetCurrentModsPath(out var path) ? path : string.Empty)
         : Path.Combine(CurrentInstanceFolderPath, "Mods");
 
-    public bool HasSaveFolder => !IsAndroidModStaging && Directory.Exists(SaveFolderPath);
+    public bool HasSaveFolder => !IsAndroidModStaging && !IsMobilePc && Directory.Exists(SaveFolderPath);
 
     public bool HasModsFolder => Directory.Exists(ModsFolderPath);
 
@@ -5677,6 +5677,8 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     {
         if (!string.Equals(value, "Settings", StringComparison.Ordinal)) FlushPendingInstanceSettings();
         OnPropertyChanged(nameof(IsOverviewSection));
+        OnPropertyChanged(nameof(IsFarmSection));
+        if (!IsFarmSection) LeaveFarmSync();
         OnPropertyChanged(nameof(IsAutoInstallSection));
         OnPropertyChanged(nameof(IsSettingsSection));
         OnPropertyChanged(nameof(IsExportSection));

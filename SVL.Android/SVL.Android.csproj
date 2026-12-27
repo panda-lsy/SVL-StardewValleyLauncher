@@ -38,6 +38,7 @@
     <PackageReference Include="Mono.Cecil" Version="0.11.6" GeneratePathProperty="true" />
     <!-- LGPL-2.1: SteamKit2，使用官方 Steam Guard QR 授权会话，不复用 GPL DepotDownloader 的源代码。 -->
     <PackageReference Include="SteamKit2" Version="3.5.0" />
+    <PackageReference Include="ZXing.Net" Version="0.16.11" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.13" />
     <!-- SkiaSharp 3 的 Android 原生库支持 16 KB 内存页设备。 -->
     <PackageReference Include="SkiaSharp" Version="3.119.1" />

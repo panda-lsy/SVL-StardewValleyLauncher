@@ -159,6 +159,7 @@
         </Border>
 
         <Border x:Name="VersionNavFrame" Grid.Row="1" Classes="hintCard" Padding="8" Margin="0,0,0,10">
+          <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
           <StackPanel x:Name="VersionNavStack" Spacing="4">
             <Button x:Name="VersionOverviewAction" Classes="navButton"
                     Classes.selected="{Binding IsOverviewSection}"
@@ -184,6 +185,13 @@
                 <TextBlock Grid.Column="1" Text="{Binding ModManageNavText}" VerticalAlignment="Center" />
               </Grid>
             </Button>
+            <Button x:Name="VersionFarmsAction" Classes="navButton" IsVisible="{Binding IsMobilePc}"
+                    Classes.selected="{Binding IsFarmSection}" Command="{Binding OpenFarmsCommand}">
+              <Grid ColumnDefinitions="Auto,*">
+                <Image x:Name="VersionFarmsIcon" Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Backup.png" Width="24" Height="24" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" VerticalAlignment="Center" Margin="0,0,10,0" />
+                <TextBlock Grid.Column="1" Text="存档管理" VerticalAlignment="Center" />
+              </Grid>
+            </Button>
             <Button x:Name="VersionSettingsAction" Classes="navButton"
                     Classes.selected="{Binding IsSettingsSection}"
                     Command="{Binding SwitchToInstanceSettingsSectionCommand}">
@@ -201,6 +209,7 @@
               </Grid>
             </Button>
           </StackPanel>
+          </ScrollViewer>
         </Border>
 
         <Border x:Name="VersionSidebarInfo" Grid.Row="2" Classes="hintCard" Padding="12,10" Margin="0,0,0,10">
@@ -238,6 +247,126 @@
                     VerticalScrollBarVisibility="Auto"
                     Padding="0,0,10,0">
         <StackPanel Spacing="12">
+          <StackPanel IsVisible="{Binding IsFarmSection}" Spacing="10">
+            <Border Classes="hintCard" Padding="12">
+              <StackPanel Spacing="6">
+                <Grid ColumnDefinitions="*,Auto,Auto">
+                  <TextBlock Text="存档管理" Classes="sectionTitle" VerticalAlignment="Center" />
+                  <Button Grid.Column="1" Content="刷新" Command="{Binding OpenFarmsCommand}" IsEnabled="{Binding !FarmBusy}" Margin="0,0,6,0" />
+                  <Button Grid.Column="2" Content="导入 ZIP" Command="{Binding ImportFarmCommand}" IsEnabled="{Binding !FarmBusy}" />
+                </Grid>
+                <TextBlock Text="Steam 原版和所有 PC SMAPI 实例共享存档。卸载前请导出 ZIP，恢复后请用原整合包进入游戏。" FontSize="12" Opacity="0.8" TextWrapping="Wrap" />
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock Text="{Binding FarmAutoText}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                  <Button Grid.Column="1" Content="{Binding FarmAutoAction}" IsEnabled="{Binding !FarmBusy}" Command="{Binding ToggleFarmAutoCommand}" Margin="6,0,0,0" />
+                </Grid>
+                <ProgressBar IsIndeterminate="True" Height="3" IsVisible="{Binding FarmBusy}" />
+                <TextBlock Text="{Binding FarmNotice}" TextWrapping="Wrap" />
+              </StackPanel>
+            </Border>
+            <Border Classes="hintCard" Padding="12">
+              <StackPanel Spacing="8">
+                <Grid ColumnDefinitions="*,Auto">
+                  <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="跨设备同步" Classes="sectionTitle" />
+                    <TextBlock Text="默认使用局域网。接收后先核对进度，再决定是否导入。" FontSize="12" Opacity="0.8" TextWrapping="Wrap" />
+                  </StackPanel>
+                  <Button Grid.Column="1" Content="同步存档" Command="{Binding ToggleFarmSyncCommand}" IsVisible="{Binding !SyncOpen}" IsEnabled="{Binding !FarmBusy}" />
+                  <Button Grid.Column="1" Content="收起" Command="{Binding ToggleFarmSyncCommand}" IsVisible="{Binding SyncOpen}" IsEnabled="{Binding !SyncActive}" />
+                </Grid>
+                <StackPanel IsVisible="{Binding SyncOpen}" Spacing="8">
+                  <StackPanel IsVisible="{Binding !SyncActive}" Spacing="6">
+                    <WrapPanel>
+                      <CheckBox IsChecked="{Binding SyncRemember}" IsVisible="{Binding !SyncTrusted}" Content="记住设备（两端同时勾选）" Margin="0,0,12,0" />
+                      <Button Command="{Binding ForgetPeerCommand}" Content="已信任 · 解除配对" IsVisible="{Binding SyncTrusted}" Margin="0,0,12,0" />
+                      <CheckBox IsChecked="{Binding SyncExternal}" Content="公网 / 内网穿透" />
+                    </WrapPanel>
+                    <StackPanel IsVisible="{Binding SyncExternal}" Spacing="4">
+                      <TextBox Text="{Binding SyncRemote}" MaxLength="259" Watermark="对外地址，例如 farm.example.com:45678" />
+                      <TextBlock Text="仅支持 TCP 透传，外部端口可自定。请核对目标地址，勿使用 HTTP 代理。" FontSize="12" TextWrapping="Wrap" />
+                      <TextBlock IsVisible="{Binding !PhoneSync}" Text="将外部端口转发到下方本机地址的 43871 端口。穿透客户端在本机时可选 127.0.0.1。" FontSize="12" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <StackPanel IsVisible="{Binding PhoneSync}" Spacing="6">
+                      <TextBlock Text="先在电脑选择发送或接收。发往电脑时使用下方选中的农场。" FontSize="12" TextWrapping="Wrap" />
+                      <Grid ColumnDefinitions="Auto,Auto,*">
+                        <Button Content="扫码" IsVisible="{Binding !SyncTrusted}" Command="{Binding ScanToSyncCommand}" />
+                        <Button Grid.Column="1" Content="连接" Command="{Binding PairToSyncCommand}" Margin="6,0" />
+                        <TextBox Grid.Column="2" IsVisible="{Binding !SyncTrusted}" Text="{Binding SyncCode}" MaxLength="8" Watermark="8 位配对码" />
+                        <TextBlock Grid.Column="2" IsVisible="{Binding SyncTrusted}" Text="已配对，直接连接可信电脑" TextWrapping="Wrap" VerticalAlignment="Center" />
+                      </Grid>
+                      <TextBox IsVisible="{Binding !SyncExternal}" Text="{Binding SyncAddress}" Watermark="电脑 IPv4 地址（留空自动发现）" MaxLength="15" />
+                    </StackPanel>
+                    <StackPanel IsVisible="{Binding !PhoneSync}" Spacing="6">
+                      <TextBlock Text="选择本机监听地址。发送时使用下方选中的农场。" FontSize="12" TextWrapping="Wrap" />
+                      <WrapPanel>
+                        <ComboBox ItemsSource="{Binding SyncInterfaces}" SelectedItem="{Binding SyncAddress}" MinWidth="160" Margin="0,0,8,4" />
+                        <Button Content="发送到手机" Command="{Binding HostSendFarmCommand}" IsEnabled="{Binding CurrentFarm.Valid}" Margin="0,0,8,4" />
+                        <Button Content="从手机接收" Command="{Binding HostReceiveFarmCommand}" Margin="0,0,0,4" />
+                      </WrapPanel>
+                    </StackPanel>
+                    <Grid ColumnDefinitions="Auto,*">
+                      <Button Content="{Binding ReminderAction}" Command="{Binding ToggleSyncReminderCommand}" IsEnabled="{Binding !FarmBusy}" />
+                      <TextBlock Grid.Column="1" Margin="8,0,0,0" Text="退出游戏时提醒同步有变化的农场" VerticalAlignment="Center" FontSize="12" TextWrapping="Wrap" />
+                    </Grid>
+                  </StackPanel>
+                  <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding SyncActive}">
+                    <Image Width="164" Height="164" Source="{Binding SyncImage}" IsVisible="{Binding HasSyncImage}"
+                           RenderOptions.BitmapInterpolationMode="None" Margin="0,0,14,0" />
+                    <StackPanel Grid.Column="1" Spacing="6" VerticalAlignment="Center">
+                      <StackPanel IsVisible="{Binding HasSyncImage}" Spacing="4">
+                        <TextBlock Text="手机扫码或输入配对码" />
+                        <TextBlock Text="{Binding SyncCode}" FontSize="24" FontWeight="Bold" />
+                        <TextBlock Text="{Binding SyncAddress, StringFormat=电脑地址  {0}}" />
+                        <TextBlock Text="{Binding SyncCheck, StringFormat=校验值  {0}}" />
+                      </StackPanel>
+                      <ProgressBar Value="{Binding SyncProgress}" Maximum="100" Height="4" />
+                      <Button Content="取消传输" HorizontalAlignment="Left" Command="{Binding StopFarmSyncCommand}" />
+                    </StackPanel>
+                  </Grid>
+                  <TextBlock Text="{Binding SyncMessage}" TextWrapping="Wrap" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+            <StackPanel IsVisible="{Binding HasFarm}" IsEnabled="{Binding !FarmBusy}" Spacing="10">
+              <Border Classes="hintCard" Padding="12">
+                <StackPanel Spacing="8">
+                  <ComboBox ItemsSource="{Binding FarmChoices}" SelectedItem="{Binding CurrentFarm}" HorizontalAlignment="Stretch">
+                    <ComboBox.ItemTemplate>
+                      <DataTemplate x:DataType="vm:FarmChoice">
+                        <TextBlock Text="{Binding Slot}" TextTrimming="CharacterEllipsis" />
+                      </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                  </ComboBox>
+                  <TextBlock Text="{Binding CurrentFarm.Description}" TextWrapping="Wrap" />
+                  <WrapPanel>
+                    <Button Content="立即备份" Command="{Binding BackupFarmCommand}" IsEnabled="{Binding CurrentFarm.Valid}" Margin="0,0,6,4" />
+                    <Button Content="导出存档" Command="{Binding ExportFarmCommand}" IsEnabled="{Binding CurrentFarm.Valid}" Margin="0,0,6,4" />
+                    <Button Content="回到前一天" Command="{Binding PreviousDayCommand}" IsVisible="{Binding CurrentFarm.HasYesterday}" Margin="0,0,0,4" />
+                  </WrapPanel>
+                </StackPanel>
+              </Border>
+              <Border Classes="hintCard" Padding="12">
+                <StackPanel Spacing="8">
+                  <TextBlock Text="备份历史" Classes="sectionTitle" />
+                  <TextBlock Text="暂无备份" IsVisible="{Binding !CurrentFarm.HasHistory}" Opacity="0.75" />
+                  <ItemsControl ItemsSource="{Binding CurrentFarm.History}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:FarmBackupRow">
+                        <Grid ColumnDefinitions="*,Auto,Auto" Margin="0,4">
+                          <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="{Binding Label}" TextWrapping="Wrap" />
+                            <TextBlock Text="{Binding Detail}" Opacity="0.75" FontSize="12" />
+                          </StackPanel>
+                          <Button Grid.Column="1" Content="导出" Command="{Binding Export}" Margin="4,0,6,0" />
+                          <Button Grid.Column="2" Content="恢复" Command="{Binding Restore}" />
+                        </Grid>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                </StackPanel>
+              </Border>
+            </StackPanel>
+          </StackPanel>
           <Border Classes="hintCard" IsVisible="{Binding IsOverviewSection}" Padding="14,12">
             <StackPanel Spacing="10">
               <Border Classes="hintCard" Padding="16,12">
