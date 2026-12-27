@@ -258,8 +258,10 @@
                   <TextBlock Text="{Binding FarmAutoText}" VerticalAlignment="Center" TextWrapping="Wrap" />
                   <Button Grid.Column="1" Content="{Binding FarmAutoAction}" IsEnabled="{Binding !FarmBusy}" Command="{Binding ToggleFarmAutoCommand}" Margin="6,0,0,0" />
                 </Grid>
-                <ProgressBar IsIndeterminate="True" Height="3" IsVisible="{Binding FarmBusy}" />
-                <TextBlock Text="{Binding FarmNotice}" TextWrapping="Wrap" />
+                <StackPanel Spacing="6" IsVisible="{Binding !SyncActive}">
+                  <ProgressBar IsIndeterminate="True" Height="3" IsVisible="{Binding FarmBusy}" />
+                  <TextBlock Text="{Binding FarmNotice}" TextWrapping="Wrap" />
+                </StackPanel>
               </StackPanel>
             </Border>
             <Border Classes="hintCard" Padding="12">
@@ -279,6 +281,10 @@
                       <Button Command="{Binding ForgetPeerCommand}" Content="已信任 · 解除配对" IsVisible="{Binding SyncTrusted}" Margin="0,0,12,0" />
                       <CheckBox IsChecked="{Binding SyncExternal}" Content="公网 / 内网穿透" />
                     </WrapPanel>
+                    <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding PendingFarmDownload}">
+                      <Button Content="清除进度" Command="{Binding DiscardFarmDownloadCommand}" Margin="0,0,8,0" />
+                      <TextBlock Grid.Column="1" Text="有未完成的接收。请在 24 小时内重新同步同一农场，存档有变化时会从头传输。" FontSize="12" VerticalAlignment="Center" TextWrapping="Wrap" />
+                    </Grid>
                     <StackPanel IsVisible="{Binding SyncExternal}" Spacing="4">
                       <TextBox Text="{Binding SyncRemote}" MaxLength="259" Watermark="对外地址，例如 farm.example.com:45678" />
                       <TextBlock Text="仅支持 TCP 透传，外部端口可自定。请核对目标地址，勿使用 HTTP 代理。" FontSize="12" TextWrapping="Wrap" />
@@ -318,7 +324,10 @@
                         <TextBlock Text="{Binding SyncCheck, StringFormat=校验值  {0}}" />
                       </StackPanel>
                       <ProgressBar Value="{Binding SyncProgress}" Maximum="100" Height="4" />
-                      <Button Content="取消传输" HorizontalAlignment="Left" Command="{Binding StopFarmSyncCommand}" />
+                      <WrapPanel>
+                        <Button Content="暂停接收" IsVisible="{Binding CanPauseDownload}" Command="{Binding PauseFarmDownloadCommand}" Margin="0,0,8,0" />
+                        <Button Content="取消传输" Command="{Binding StopFarmSyncCommand}" />
+                      </WrapPanel>
                     </StackPanel>
                   </Grid>
                   <TextBlock Text="{Binding SyncMessage}" TextWrapping="Wrap" />
