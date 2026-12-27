@@ -12,7 +12,7 @@ using System.Text;
 namespace SVL.Core.Platform.Services;
 
 /// <summary>One explicit transfer per pairing. The computer is always the TLS server.</summary>
-public static class FarmLan
+public static partial class FarmLan
 {
     public const int Port = 43871;
     private const long MaxArchive = 520L * 1024 * 1024;
@@ -181,10 +181,10 @@ public static class FarmLan
                         await peer.GetStream().WriteAsync(pin, auth.Token);
                         await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
                         {
-                            ServerCertificate = cert, EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
+                            ServerCertificate = cert, ApplicationProtocols = [TransferProtocol], EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
                         }, auth.Token);
                         byte[] supplied = new byte[8];
-                        await tls.ReadExactlyAsync(supplied, auth.Token);
+                        await ReadPromptAsync(tls, supplied, auth.Token);
                         bool enroll = supplied.AsSpan().SequenceEqual("SVLPAIR!"u8);
                         bool reconnect = supplied.AsSpan().SequenceEqual("SVLLINK!"u8);
                         bool accepted;
@@ -233,10 +233,30 @@ public static class FarmLan
                         continue;
                     }
                     waiting.Token.ThrowIfCancellationRequested();
-                    listener.Stop();
                     discovery.Cancel();
                     await tls.WriteAsync(new byte[] { send ? (byte)1 : (byte)2 }, token);
-                    await ExchangeAsync(tls, send, path, progress, token);
+                    if (!Modern(tls))
+                    {
+                        listener.Stop();
+                        await ExchangeAsync(tls, send, path, progress, token);
+                        return;
+                    }
+                    if (!send)
+                    {
+                        using var confirmation = CancellationTokenSource.CreateLinkedTokenSource(token);
+                        confirmation.CancelAfter(TimeSpan.FromSeconds(95));
+                        var answer = new byte[8];
+                        await ReadPromptAsync(tls, answer, confirmation.Token);
+                        if (!answer.AsSpan().SequenceEqual("SVLGO!!!"u8))
+                            throw new InvalidDataException("手机已取消发送。");
+                    }
+                    var ticket = RandomNumberGenerator.GetBytes(32);
+                    try
+                    {
+                        await tls.WriteAsync(ticket, token);
+                        await TransferV2Async(tls, send, path, progress, ct => RejoinHostAsync(ticket, ct), token);
+                    }
+                    finally { CryptographicOperations.ZeroMemory(ticket); }
                     return;
                 }
                 throw new IOException("配对失败次数过多，请重新生成配对码。");
@@ -249,6 +269,41 @@ public static class FarmLan
             }
         }
 
+        private async Task<Stream> RejoinHostAsync(byte[] ticket, CancellationToken ct)
+        {
+            var peer = await listener.AcceptTcpClientAsync(ct);
+            SslStream? tls = null;
+            try
+            {
+                var remote = ((IPEndPoint)peer.Client.RemoteEndPoint!).Address;
+                if (external == null && !IsLanAddress(remote) &&
+                    !(IPAddress.IsLoopback(address) && IPAddress.IsLoopback(remote)))
+                    throw new IOException("请在相同局域网重新连接。");
+                var socket = peer.GetStream();
+                await socket.WriteAsync(pin, ct);
+                tls = new SslStream(socket);
+                await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
+                {
+                    ServerCertificate = cert, EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                    ApplicationProtocols = [TransferProtocol]
+                }, ct);
+                byte[] proof = new byte[ticket.Length];
+                await tls.ReadExactlyAsync(proof, ct);
+                bool valid = Modern(tls) && CryptographicOperations.FixedTimeEquals(ticket, proof);
+                CryptographicOperations.ZeroMemory(proof);
+                if (!valid) throw new IOException("续传凭据无效。");
+                await tls.WriteAsync(new byte[] { 5 }, ct);
+                return tls;
+            }
+            catch (Exception e)
+            {
+                tls?.Dispose();
+                peer.Dispose();
+                if (e is AuthenticationException) throw new IOException("续传连接握手失败。", e);
+                throw;
+            }
+        }
+
         public void Dispose()
         {
             listener.Stop();
@@ -258,9 +313,15 @@ public static class FarmLan
 
     // In manual mode the user compares the fingerprint with the PC display BEFORE
     // the code is sent. QR mode pins the complete certificate digest directly.
-    public static async Task<bool> ConnectAsync(string address, string code, byte[]? qrPin, string path,
+    public static Task<bool> ConnectAsync(string address, string code, byte[]? qrPin, string path,
         Func<string, Task<bool>> approvePin, Func<Task<bool>> prepareUpload, IProgress<int>? progress, CancellationToken token,
-        FarmPairing? pairing = null, bool external = false)
+        FarmPairing? pairing = null, bool external = false) =>
+        ConnectAsync(address, code, qrPin, path, (check, _) => approvePin(check), _ => prepareUpload(),
+            progress, token, pairing, external);
+
+    public static async Task<bool> ConnectAsync(string address, string code, byte[]? qrPin, string path,
+        Func<string, CancellationToken, Task<bool>> approvePin, Func<CancellationToken, Task<bool>> prepareUpload,
+        IProgress<int>? progress, CancellationToken token, FarmPairing? pairing = null, bool external = false)
     {
         var trusted = pairing?.Exists == true;
         if (!trusted && !ValidCode(code)) throw new InvalidDataException("请输入电脑上的 8 位配对码。");
@@ -269,12 +330,7 @@ public static class FarmLan
         using var client = new TcpClient(AddressFamily.InterNetwork);
         using var auth = CancellationTokenSource.CreateLinkedTokenSource(token);
         auth.CancelAfter(TimeSpan.FromSeconds(12));
-        if (external)
-        {
-            var endpoint = FarmEndpoint.Parse(address);
-            await client.ConnectAsync(await endpoint.ResolveAsync(auth.Token), endpoint.Port, auth.Token);
-        }
-        else await client.ConnectAsync(IPAddress.Parse(address), Port, auth.Token);
+        await ConnectSocketAsync(client, address, external, auth.Token);
         byte[] pin = new byte[32];
         await client.GetStream().ReadExactlyAsync(pin, auth.Token);
         var saved = trusted ? pairing!.Load(false) : default;
@@ -282,16 +338,12 @@ public static class FarmLan
             throw new AuthenticationException("电脑身份与可信记录不符，已停止连接。请核对地址或在两端解除配对。");
         if (qrPin != null && !CryptographicOperations.FixedTimeEquals(qrPin, pin))
             throw new AuthenticationException("二维码已失效或电脑不匹配，请重新扫码。");
-        using var tls = new SslStream(client.GetStream(), false, (_, certificate, _, _) =>
-            certificate != null && CryptographicOperations.FixedTimeEquals(pin, certificate.GetCertHash(HashAlgorithmName.SHA256)));
-        await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
-        {
-            TargetHost = "svl-farm.local", EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
-        }, auth.Token);
+        using var tls = ClientStream(client, pin);
+        await tls.AuthenticateAsClientAsync(ClientOptions(), auth.Token);
         // Human verification has its own window. A CTS that already fired during
         // the prompt cannot be reset with CancelAfter.
         auth.CancelAfter(Timeout.InfiniteTimeSpan);
-        if (!trusted && qrPin == null && !await approvePin(Fingerprint(pin))) throw new OperationCanceledException("已取消核对。");
+        if (!trusted && qrPin == null && !await PromptAsync(tls, ct => approvePin(Fingerprint(pin), ct), token)) throw new OperationCanceledException("已取消核对。");
         auth.CancelAfter(TimeSpan.FromSeconds(15));
         if (trusted)
         {
@@ -320,8 +372,27 @@ public static class FarmLan
         }
         if (result[0] is not (1 or 2)) throw new IOException("请核对配对码，确保两端的「记住设备」选项一致。更换设备请先在两端解除配对。");
         bool uploading = result[0] == 2;
-        if (uploading && !await prepareUpload()) throw new OperationCanceledException("已取消发送。");
-        await ExchangeAsync(tls, uploading, path, progress, token);
+        if (uploading && !await PromptAsync(tls, prepareUpload, token))
+        {
+            if (Modern(tls)) await tls.WriteAsync("SVLSTOP!"u8.ToArray(), token);
+            throw new OperationCanceledException("已取消发送。");
+        }
+        if (!Modern(tls))
+        {
+            await ExchangeAsync(tls, uploading, path, progress, token);
+            return uploading;
+        }
+        using var start = CancellationTokenSource.CreateLinkedTokenSource(token);
+        start.CancelAfter(StallLimit);
+        if (uploading) await tls.WriteAsync("SVLGO!!!"u8.ToArray(), start.Token);
+        var ticket = new byte[32];
+        try
+        {
+            await tls.ReadExactlyAsync(ticket, start.Token);
+            await TransferV2Async(tls, uploading, path, progress,
+                ct => RejoinPhoneAsync(address, external, pin, ticket, ct), token);
+        }
+        finally { CryptographicOperations.ZeroMemory(ticket); }
         return uploading;
     }
 
@@ -366,15 +437,27 @@ public static class FarmLan
         if (length <= 0 || length > MaxArchive) throw new InvalidDataException("存档 ZIP 为空或超过传输上限。");
     }
 
-    private static async Task CopyAsync(Stream input, Stream output, long length, IProgress<int>? progress, CancellationToken token)
+    private static async Task CopyAsync(Stream input, Stream output, long length, IProgress<int>? progress, CancellationToken token,
+        long offset = 0, CancellationTokenSource? stall = null)
     {
         byte[] buffer = new byte[65536];
         int last = -1;
-        for (long copied = 0; copied < length;)
+        for (long copied = offset; copied < length;)
         {
-            int count = await input.ReadAsync(buffer.AsMemory(0, (int)Math.Min(length - copied, buffer.Length)), token);
+            int count;
+            try { count = await input.ReadAsync(buffer.AsMemory(0, (int)Math.Min(length - copied, buffer.Length)), token); }
+            catch (IOException ex) when (input is FileStream)
+            {
+                throw new TransferException("无法读取本机存档快照，请重新准备传输。", ex);
+            }
+            if (count == 0 && input is FileStream) throw new InvalidDataException("本机存档快照不完整。");
             if (count == 0) throw new EndOfStreamException("连接中断，未接收完整存档。");
-            await output.WriteAsync(buffer.AsMemory(0, count), token);
+            try { await output.WriteAsync(buffer.AsMemory(0, count), token); }
+            catch (IOException ex) when (output is FileStream)
+            {
+                throw new TransferException("无法写入临时存档，请检查本机可用空间和文件权限。", ex);
+            }
+            stall?.CancelAfter(StallLimit);
             copied += count;
             var percent = (int)(copied * 100 / length);
             if (percent != last) progress?.Report(last = percent);
