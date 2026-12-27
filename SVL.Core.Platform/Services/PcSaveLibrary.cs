@@ -278,7 +278,7 @@ public sealed class PcSaveLibrary : IDisposable
             created = true;
             string hash;
             using (var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
-                hash = Fingerprint(folder, zip, token);
+                hash = Fingerprint(folder, zip, token, reproducible: true);
             if (hash != Fingerprint(folder, token: token)) throw new IOException("打包期间存档发生变化，请重试。");
             token.ThrowIfCancellationRequested();
         }
