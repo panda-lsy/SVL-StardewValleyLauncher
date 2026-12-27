@@ -63,12 +63,26 @@ public sealed class AndroidVersionSelectionTests
             Assert.AreEqual(pc, PcSmapiInstance.BaseOf(version));
             var vm = new VersionSettingsPageViewModel(store, locator, locale, images,
                 new DialogService(), new RemoteCatalogService(store), new SVL.Avalonia.Services.SmapiInstallService(),
-                new SmapiDownloadService(new HttpDownloadService(store), new NxmLinkParser()), new CommunityLocalizationService(store));
+                new SmapiDownloadService(new HttpDownloadService(store), new NxmLinkParser()), new CommunityLocalizationService(store))
+                { FarmDataPath = Path.Combine(root.FullName, "isolated-game-data") };
             instances.SelectInstanceCommand.Execute(instances.PathEntries.Single().Instances.Single(i => i.IsBaseInstance));
             vm.ReloadFromSettings();
             Assert.IsTrue(vm.IsMobilePc);
             StringAssert.Contains(vm.NoSmapiHintText, "PC SMAPI 4.5.2");
+            await vm.OpenFarmsCommand.ExecuteAsync(null);
+            Assert.IsTrue(vm.IsFarmSection);
+            Assert.IsFalse(vm.HasFarm);
+            StringAssert.Contains(vm.FarmNotice, "暂无农场");
+            var save = Directory.CreateDirectory(Path.Combine(vm.FarmDataPath, "Saves", "Test_120")).FullName;
+            File.WriteAllText(Path.Combine(save, "SaveGameInfo"), "<Farmer><name>Test</name></Farmer>");
+            File.WriteAllText(Path.Combine(save, "Test_120"), "<SaveGame><player><name>Test</name></player></SaveGame>");
+            await vm.OpenFarmsCommand.ExecuteAsync(null);
+            Assert.IsNotNull(vm.CurrentFarm);
+            Assert.AreEqual("Test_120", vm.CurrentFarm.Slot);
+            await vm.BackupFarmCommand.ExecuteAsync(null);
+            Assert.AreEqual("手动", vm.CurrentFarm.History.Single().Label);
             vm.SwitchToAutoInstall();
+            Assert.IsFalse(vm.IsFarmSection);
             StringAssert.Contains(vm.Status, "导入官方 4.5.2 ZIP");
             instances.SelectInstanceCommand.Execute(card);
             home.RefreshFromSettingsAndEnvironment();
