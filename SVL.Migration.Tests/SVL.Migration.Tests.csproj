@@ -32,9 +32,17 @@
     <Compile Include="..\SVL.Android\SteamMobileDepotInstallPaths.cs" Link="SteamMobileDepotInstallPaths.cs" />
     <Compile Include="..\SVL.Android\NativeSmapiBootstrap.cs" Link="NativeSmapiBootstrap.cs" />
     <Compile Include="..\SVL.Android\PcSessionMetrics.cs" Link="PcSessionMetrics.cs" />
+    <Compile Include="..\SVL.Android\PcModFolderProbe.cs" Link="PcModFolderProbe.cs" />
+    <Compile Include="..\SVL.Android\PcModFileWalk.cs" Link="PcModFileWalk.cs" />
+    <Compile Include="..\SVL.Android\PcStartupPng.cs" Link="PcStartupPng.cs" />
+    <Compile Include="..\SVL.Android\PcStartupJson.cs" Link="PcStartupJson.cs" />
+    <Compile Include="..\SVL.Android\PcStartupSerializers.cs" Link="PcStartupSerializers.cs" />
+    <Compile Include="..\SVL.Android\PcPremultipliedPixels.cs" Link="PcPremultipliedPixels.cs" />
+    <Compile Include="..\SVL.Android\PcPackLookupWarmup.cs" Link="PcPackLookupWarmup.cs" />
     <Compile Include="..\SVL.Android\PcGameCacheSymbols.cs" Link="PcGameCacheSymbols.cs" />
     <Compile Include="..\SVL.Android\PcSmapiLoadSlices.cs" Link="PcSmapiLoadSlices.cs" />
     <Compile Include="..\SVL.Android\PcSmapiLoadPatch.cs" Link="PcSmapiLoadPatch.cs" />
+    <Compile Include="..\SVL.Android\PcSmapiStartupPatch.cs" Link="PcSmapiStartupPatch.cs" />
     <Compile Include="..\SVL.Android\PcTitleMenuInput.cs" Link="PcTitleMenuInput.cs" />
     <Compile Include="..\SVL.Android\PcTextTarget.cs" Link="PcTextTarget.cs" />
     <Compile Include="..\SVL.Android\PcWaveBankWarmup.cs" Link="PcWaveBankWarmup.cs" />
