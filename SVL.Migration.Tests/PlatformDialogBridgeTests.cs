@@ -20,6 +20,9 @@ public sealed class PlatformDialogBridgeTests
         try
         {
             var dialog = new DialogService();
+            await Assert.ThrowsExceptionAsync<OperationCanceledException>(() =>
+                dialog.ShowConfirmAsync("已离开页面", "不应再打开确认框", new CancellationToken(true)));
+            Assert.AreEqual(0, bridge.Calls.Count);
             Assert.IsTrue(await dialog.ShowConfirmAsync("删除前确认", "是否删除？"));
             Assert.AreEqual("版本A", await dialog.ShowInputAsync("重命名", "新名称", "版本A"));
             await dialog.ShowMessageAsync("完成", "已更新");

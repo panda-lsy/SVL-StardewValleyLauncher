@@ -23,11 +23,16 @@ internal sealed class AndroidDialogBridge(
     AppUserSettingsStore? settingsStore = null,
     Action? onDefaultFileManagerChanged = null) : IPlatformDialogBridge
 {
-    public Task<bool> ShowConfirmAsync(string title, string message)
+    public Task<bool> ShowConfirmAsync(string title, string message) =>
+        ShowConfirmAsync(title, message, CancellationToken.None);
+
+    public async Task<bool> ShowConfirmAsync(string title, string message, CancellationToken token)
     {
         var result = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationTokenRegistration registration = default;
         ShowOnUiThread(activity =>
         {
+            if (token.IsCancellationRequested) { result.TrySetCanceled(token); return; }
             var builder = CreateBuilder(activity);
             builder.SetTitle(title);
             builder.SetMessage(message);
@@ -37,8 +42,14 @@ internal sealed class AndroidDialogBridge(
             dialog.CancelEvent += (_, _) => result.TrySetResult(false);
             dialog.DismissEvent += (_, _) => result.TrySetResult(false);
             ShowResponsive(dialog, activity);
+            registration = token.Register(() => activity.RunOnUiThread(() =>
+            {
+                if (result.TrySetCanceled(token) && dialog.IsShowing && !activity.IsDestroyed)
+                    dialog.Dismiss();
+            }));
         }, result);
-        return result.Task;
+        try { return await result.Task; }
+        finally { registration.Dispose(); }
     }
 
     public Task<string?> ShowInputAsync(string title, string message, string defaultValue)

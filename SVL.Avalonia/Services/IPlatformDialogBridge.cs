@@ -11,6 +11,8 @@ namespace SVL.Avalonia.Services;
 public interface IPlatformDialogBridge
 {
     Task<bool> ShowConfirmAsync(string title, string message);
+    Task<bool> ShowConfirmAsync(string title, string message, System.Threading.CancellationToken token) =>
+        ShowConfirmAsync(title, message).WaitAsync(token);
     Task<string?> ShowInputAsync(string title, string message, string defaultValue);
     Task ShowMessageAsync(string title, string message);
     Task<string?> PickGamePathAsync(string title, string description, string currentPath) =>
