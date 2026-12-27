@@ -42,6 +42,7 @@ public sealed class PcSaveLibrary : IDisposable
         }
     }
     public const int AutoLimit = 5;
+    public string? AppliedSlot { get; private set; }
     private readonly string saves, vault, stage, pending;
     private readonly FileStream lease;
     private readonly Func<bool>? gameRunning;
@@ -260,18 +261,32 @@ public sealed class PcSaveLibrary : IDisposable
     public PcSaveBackup Backup(string slot) => Create(slot, "manual");
 
     // A temporary transfer snapshot must not accumulate entries in manual backup history.
-    public void WriteTransfer(string slot, string destination)
+    public void WriteTransfer(string slot, string destination) => WriteTransfer(slot, destination, default);
+
+    public void WriteTransfer(string slot, string destination, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         RequireLease();
         EnsureGameClosed();
         CheckSlot(slot);
         string folder = Path.Combine(saves, slot);
         Describe(folder);
-        using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        string hash;
-        using (var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
-            hash = Fingerprint(folder, zip);
-        if (hash != Fingerprint(folder)) throw new IOException("打包期间存档发生变化，请重试。");
+        bool created = false;
+        try
+        {
+            using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            created = true;
+            string hash;
+            using (var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
+                hash = Fingerprint(folder, zip, token);
+            if (hash != Fingerprint(folder, token: token)) throw new IOException("打包期间存档发生变化，请重试。");
+            token.ThrowIfCancellationRequested();
+        }
+        catch
+        {
+            if (created) File.Delete(destination);
+            throw;
+        }
     }
 
     private PcSaveBackup Create(string slot, string kind, string? expected = null)
@@ -438,6 +453,7 @@ public sealed class PcSaveLibrary : IDisposable
             if (preview.Overwrites && !Directory.Exists(live)) Directory.Move(original, live);
             throw;
         }
+        AppliedSlot = slot;
         if (preview.Overwrites) Directory.Delete(original, recursive: true);
     }
 

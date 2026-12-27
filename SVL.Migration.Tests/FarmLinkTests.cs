@@ -83,6 +83,40 @@ public class FarmLinkTests
         Assert.ThrowsException<InvalidDataException>(() => FarmEndpoint.Parse(value));
 
     private const string Slot = "Link_700";
+    [TestMethod]
+    public void CancelingSnapshotRemovesOnlyItsOwnFile()
+    {
+        Write(root, 2);
+        string path = Path.Combine(root, "transfer.zip");
+        using var cancel = new CancellationTokenSource();
+        bool cancelDuringPreparation = false;
+        using var sender = new PcSaveLibrary(root, () =>
+        {
+            if (cancelDuringPreparation) cancel.Cancel();
+            return false;
+        });
+        cancelDuringPreparation = true;
+        Assert.ThrowsException<OperationCanceledException>(() => sender.WriteTransfer(Slot, path, cancel.Token));
+        Assert.IsFalse(File.Exists(path));
+        cancelDuringPreparation = false;
+        File.WriteAllText(path, "existing");
+        Assert.ThrowsException<IOException>(() => sender.WriteTransfer(Slot, path));
+        Assert.AreEqual("existing", File.ReadAllText(path));
+    }
+
+    [TestMethod]
+    public void OnlySuccessfulImportChangesSelection()
+    {
+        Write(root, 2);
+        var path = Path.Combine(root, "transfer.zip");
+        using (var sender = new PcSaveLibrary(root)) sender.WriteTransfer(Slot, path);
+        using var receiver = new PcSaveLibrary(Path.Combine(root, "other"));
+        var preview = receiver.PreviewImport(path);
+        Assert.IsNull(receiver.AppliedSlot);
+        receiver.Apply(preview);
+        Assert.AreEqual(Slot, receiver.AppliedSlot);
+    }
+
     private void Write(string data, int day, string season = "spring", int year = 2)
     {
         var dir = Directory.CreateDirectory(Path.Combine(data, "Saves", Slot)).FullName;

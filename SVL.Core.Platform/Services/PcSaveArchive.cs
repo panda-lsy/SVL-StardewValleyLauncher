@@ -48,17 +48,19 @@ internal static class PcSaveArchive
     }
 
     // Fingerprint every file, including Mod sidecars and the vanilla previous-day pair.
-    internal static string Fingerprint(string directory, ZipArchive? output = null)
+    internal static string Fingerprint(string directory, ZipArchive? output = null, CancellationToken token = default)
     {
         var paths = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         long remaining = MaxBytes;
         void Walk(string current, int depth)
         {
+            token.ThrowIfCancellationRequested();
             if (depth > MaxDepth) throw new InvalidDataException("存档子目录过深。");
             CheckPath(current);
             foreach (var path in Directory.EnumerateFileSystemEntries(current))
             {
+                token.ThrowIfCancellationRequested();
                 CheckPath(path);
                 if (!SafePart(Path.GetFileName(path)) || !seen.Add(path) || seen.Count > MaxFiles)
                     throw new InvalidDataException("存档文件名冲突、无效或条目过多。");
@@ -71,6 +73,7 @@ internal static class PcSaveArchive
         byte[] buffer = new byte[65536];
         foreach (var path in paths.Order(StringComparer.Ordinal))
         {
+            token.ThrowIfCancellationRequested();
             string relative = Path.GetRelativePath(directory, path).Replace('\\', '/');
             using var source = File.OpenRead(path);
             long length = source.Length;
@@ -81,6 +84,7 @@ internal static class PcSaveArchive
             int n;
             while ((n = source.Read(buffer)) > 0)
             {
+                token.ThrowIfCancellationRequested();
                 if ((length -= n) < 0) throw new IOException("存档在备份时发生变化。");
                 digest.AppendData(buffer.AsSpan(0, n));
                 entry?.Write(buffer, 0, n);
