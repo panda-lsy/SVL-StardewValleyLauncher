@@ -63,11 +63,18 @@ public sealed partial class VersionSettingsPageViewModel
             FarmChoices = snapshot.Farms.Select(row =>
                 new FarmChoice(row.Farm.Slot, row.Farm.Description, row.Farm.Valid, row.Farm.HasYesterday,
                     row.History.Select(BackupRow).ToArray())).ToArray();
+            // Only a completed replacement may change the upload target, never a canceled preview.
+            slot = library.AppliedSlot ?? slot;
             CurrentFarm = FarmChoices.FirstOrDefault(f => f.Slot == slot) ?? FarmChoices.FirstOrDefault();
             FarmNotice = message.Length > 0 ? message : HasFarm
                 ? $"共 {FarmChoices.Count} 个农场 · 手动和覆盖前备份单独保留。"
                 : "暂无农场。可导入一个完整的 PC 农场 ZIP，或在游戏中过夜保存。";
             Status = FarmNotice;
+        }
+        catch (OperationCanceledException) when (_farmSession?.IsCancellationRequested == true)
+        {
+            // Let the sync owner finish cancellation without opening a second dialog on a detached view.
+            throw;
         }
         catch (Exception e)
         {

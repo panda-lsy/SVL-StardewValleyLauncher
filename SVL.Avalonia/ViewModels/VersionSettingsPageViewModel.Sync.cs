@@ -42,9 +42,9 @@ public sealed partial class VersionSettingsPageViewModel
         return lib.RemindAfterGame ? "退出游戏时有存档变化会提醒同步。" : "已关闭退出同步提醒。";
     }));
 
-    private Task<bool> ConfirmConflictAsync(PcSavePreview preview) =>
+    private Task<bool> ConfirmConflictAsync(PcSavePreview preview, CancellationToken token = default) =>
         _dialogService.ShowConfirmAsync("发现存档冲突",
-            $"{preview.Comparison}\n本机  {preview.CurrentDescription}\n收到  {preview.Description}\n\n取消可保留本机进度。仍要继续检查覆盖选项吗？");
+            $"{preview.Comparison}\n本机  {preview.CurrentDescription}\n收到  {preview.Description}\n\n取消可保留本机进度。仍要继续检查覆盖选项吗？", token);
 
     [RelayCommand]
     private async Task ForgetPeerAsync()
@@ -124,7 +124,7 @@ public sealed partial class VersionSettingsPageViewModel
     private Task SnapshotAsync(string slot, string destination, CancellationToken token) => Task.Run(() =>
     {
         using var library = OpenFarmLibrary();
-        library.WriteTransfer(slot, destination);
+        library.WriteTransfer(slot, destination, token);
         token.ThrowIfCancellationRequested();
     }, token);
 
@@ -141,10 +141,16 @@ public sealed partial class VersionSettingsPageViewModel
         var peer = SyncTrusted || SyncRemember ? Peer : null;
         var remote = SyncExternal ? SyncRemote.Trim() : null;
         DirectoryInfo? scratch = null;
+        bool transferring = true;
         var progress = new Progress<int>(value =>
         {
-            if (_farmSession != session) return;
-            SyncMessage = $"传输存档 · {value}%";
+            if (!transferring || _farmSession != session) return;
+            if (value == FarmLan.Reconnecting)
+            {
+                SyncMessage = $"连接中断，正在尝试续传 · {SyncProgress}%";
+                return;
+            }
+            SyncMessage = value == 100 ? "正在核对存档和接收回执…" : $"传输存档 · {value}%";
             SyncProgress = value;
         });
         try
@@ -192,7 +198,7 @@ public sealed partial class VersionSettingsPageViewModel
                     (address, code, pin) = FarmLan.ReadQr(text, SyncExternal);
                     if (SyncExternal)
                     {
-                        if (!await _dialogService.ShowConfirmAsync("公网连接", $"确认连接到 {address} 吗？"))
+                        if (!await _dialogService.ShowConfirmAsync("公网连接", $"确认连接到 {address} 吗？", token))
                             throw new OperationCanceledException();
                         SyncRemote = address;
                     }
@@ -209,18 +215,22 @@ public sealed partial class VersionSettingsPageViewModel
                 if (!SyncExternal && (!IPAddress.TryParse(address, out var ip) || !FarmLan.IsLanAddress(ip)))
                     throw new IOException("请填写电脑上显示的局域网 IPv4 地址。");
                 send = await FarmLan.ConnectAsync(address, code, pin, file,
-                    check => _dialogService.ShowConfirmAsync("核对电脑校验值",
-                        $"请确认电脑 {address} 显示的校验值与下方完全一致。\n\n{check}\n\n一致才可继续配对。"),
-                    async () =>
+                    (check, ct) => _dialogService.ShowConfirmAsync("核对电脑校验值",
+                        $"请确认电脑 {address} 显示的校验值与下方完全一致。\n\n{check}\n\n一致才可继续配对。", ct),
+                    async ct =>
                     {
                         if (selected?.Valid != true) throw new IOException("电脑正在接收，请先在手机上选择有效的农场。");
+                        SyncMessage = "等待确认发送…";
                         if (!await _dialogService.ShowConfirmAsync("发送到电脑",
-                            $"将 {selected.Slot} 的完整存档和 Mod 附加文件发送到 {address}？")) return false;
-                        await SnapshotAsync(selected.Slot, file, token);
+                            $"将 {selected.Slot} 的完整存档和 Mod 附加文件发送到 {address}？", ct)) return false;
+                        ct.ThrowIfCancellationRequested();
+                        SyncMessage = "正在准备存档…";
+                        await SnapshotAsync(selected.Slot, file, ct);
                         return true;
                     }, progress, token, peer, SyncExternal);
             }
 
+            transferring = false;
             token.ThrowIfCancellationRequested();
             if (send)
                 SyncMessage = "对方已收到并校验 ZIP，请在接收设备上确认导入。";
@@ -233,12 +243,12 @@ public sealed partial class VersionSettingsPageViewModel
                     var preview = await Task.Run(() => library.PreviewImport(file), token);
                     token.ThrowIfCancellationRequested();
                     if (preview.Identical) return "两端存档内容相同，未做更改。";
-                    if (preview.Risk && !await ConfirmConflictAsync(preview)) return "已保留本机存档。";
+                    if (preview.Risk && !await ConfirmConflictAsync(preview, token)) return "已保留本机存档。";
                     token.ThrowIfCancellationRequested();
                     var current = preview.Overwrites ? $"本机  {preview.CurrentDescription}\n" : "";
                     var warning = preview.Overwrites ? "将先备份本机原档，再覆盖同名农场。" : "将在本机添加此农场。";
                     if (!await _dialogService.ShowConfirmAsync("接收农场",
-                        $"{preview.Slot}\n{current}收到  {preview.Description}\n{preview.Comparison}\n\n{warning}请确认进度与 Mod 环境。"))
+                        $"{preview.Slot}\n{current}收到  {preview.Description}\n{preview.Comparison}\n\n{warning}请确认进度与 Mod 环境。", token))
                         return "已取消，本机存档未变动。";
                     token.ThrowIfCancellationRequested();
                     await Task.Run(() => library.Apply(preview));
@@ -251,6 +261,11 @@ public sealed partial class VersionSettingsPageViewModel
         {
             SyncMessage = token.IsCancellationRequested || mode == "scan" && SyncMessage == "准备传输…"
                 ? "已取消传输。" : "配对已取消或超时，请重新连接。";
+        }
+        catch (EndOfStreamException) { SyncMessage = "对方已断开，请在电脑重新开启同步。本机存档未更改。"; }
+        catch (IOException e) when (e.GetType() == typeof(IOException) && e.InnerException is SocketException)
+        {
+            SyncMessage = "网络连接中断，请核对接收端状态后重新开启同步。";
         }
         catch (SocketException)
         {

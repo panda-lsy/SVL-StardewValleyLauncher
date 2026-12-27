@@ -40,20 +40,24 @@ public sealed class DialogService
         return null;
     }
 
-    public async Task<bool> ShowConfirmAsync(string title, string message)
+    public Task<bool> ShowConfirmAsync(string title, string message) => ShowConfirmAsync(title, message, default);
+
+    public async Task<bool> ShowConfirmAsync(string title, string message, System.Threading.CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
+        var owner = GetMainWindow();
+        if (owner is null) return false;
+
         var dialog = new ConfirmDialog
         {
             DataContext = new ConfirmDialogModel { Title = title, Message = message }
         };
-
-        var owner = GetMainWindow();
-        if (owner == null)
+        using var registration = token.Register(() => Dispatcher.UIThread.Post(() =>
         {
-            return false;
-        }
-
+            if (dialog.IsVisible) dialog.Close(false);
+        }));
         var result = await dialog.ShowDialog<bool>(owner);
+        token.ThrowIfCancellationRequested();
         return result;
     }
 
