@@ -237,6 +237,30 @@ public sealed class SteamDepotDownloadTests
                 await testHost.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
         }
 
+        // On Windows a terminated testhost may signal exit before kernel
+        // cleanup releases its handles. Wait for the fixture to be quiescent,
+        // without retrying the download or weakening the production lock.
+        if (OperatingSystem.IsWindows())
+        {
+            var cleanup = Stopwatch.StartNew();
+            foreach (var path in new[] { Resume + ".lock", Path.Combine(Resume, "crash.bin") })
+            {
+                while (true)
+                {
+                    try
+                    {
+                        using var probe = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None);
+                        break;
+                    }
+                    catch (IOException ex) when (ex.HResult == unchecked((int)0x80070020) &&
+                                                 cleanup.Elapsed < TimeSpan.FromSeconds(5))
+                    {
+                        await Task.Delay(25);
+                    }
+                }
+            }
+        }
+
         var requests = new ConcurrentBag<byte>();
         var file = Fixture("crash.bin", 6, 30);
         await RunAsync(file, (source, buffer, token) =>
