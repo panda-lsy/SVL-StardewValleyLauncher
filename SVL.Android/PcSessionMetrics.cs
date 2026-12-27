@@ -19,9 +19,181 @@ internal sealed class PcSessionMetrics
     internal string? LastDrawSample => Volatile.Read(ref _lastDrawSample);
     internal string Harmony { get; private set; } = "not-observed";
     internal long ConstructorMs { get; set; } = -1;
+    private readonly long[] _marks = new long[(int)Stage.Count];
+    private readonly int _gc0 = GC.CollectionCount(0), _major = GC.CollectionCount(GC.MaxGeneration);
+    private readonly long _pauseStart = PauseTicks();
+    private long _xnbTicks;
+    // SessionLog masks any occurrence of "code="; keep the PNG suffix in the log key.
+    internal enum Work { Lookup, Json, OpenPng, DecodePng, Convert, Submit, GameLaunched,
+        Entry, Translations, MetadataRead, Validate, Dependencies, GameUpdate, TickEvents, Ticked,
+        SecondTick, Unvalidated, ModData, Count }
+    private readonly long[] _workTicks = new long[(int)Work.Count];
+    private readonly int[] _calls = new int[(int)Work.Count];
+    private int _directCopies;
+    private long _pixelCount;
+    internal bool BeforeFirstDraw => Volatile.Read(ref _firstFrameMs) < 0;
+    // Per-thread differences exclude the directory/IO workers. Never leave
+    // an active Mod or a callback stack behind on an exceptional SMAPI exit.
+    [ThreadStatic] private static long _dataTicks;
+    [ThreadStatic] private static int _dataCalls;
+    private sealed record Callback(string Phase, string Id, long Start, long CpuNs, long Data, int Reads);
+    private readonly Dictionary<(string Phase, string Id),
+        (int Calls, long Wall, long CpuNs, long Data, int Reads, long FirstWall, long FirstCpuNs)> _callbacks = new();
+    internal static bool TrackedEvent(string name) => name is "Entry" or "GameLaunched" or "UpdateTicked"
+        or "GameLoop.GameLaunched" or "GameLoop.UpdateTicked";
+
+    internal object? BeginCallback(string phase, string? id, long cpuNs)
+    {
+        if (!BeforeFirstDraw || !TrackedEvent(phase)) return null;
+        if (id is not { Length: > 0 and <= 96 } ||
+            id.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or '-'))) id = "other";
+        return new Callback(phase, id, Stopwatch.GetTimestamp(), cpuNs, _dataTicks, _dataCalls);
+    }
+
+    internal void EndCallback(object? state, long cpuNs)
+    {
+        if (state is not Callback t || !BeforeFirstDraw) return;
+        long wall = Stopwatch.GetTimestamp() - t.Start;
+        lock (_callbacks)
+        {
+            var key = (t.Phase, t.Id);
+            if (!_callbacks.TryGetValue(key, out var sum) && _callbacks.Count >= 512) return;
+            long cpu = cpuNs >= t.CpuNs && t.CpuNs >= 0 && sum.CpuNs >= 0 ? sum.CpuNs + cpuNs - t.CpuNs : -1;
+            _callbacks[key] = (sum.Calls + 1, sum.Wall + wall, cpu,
+                sum.Data + _dataTicks - t.Data, sum.Reads + _dataCalls - t.Reads,
+                sum.Calls == 0 ? wall : sum.FirstWall, sum.Calls == 0 ? cpu : sum.FirstCpuNs);
+        }
+    }
+
+    // No disk I/O in a callback; emit only successful, inclusive calls at first draw.
+    internal string[] CallbackSummary()
+    {
+        lock (_callbacks)
+            return _callbacks.OrderByDescending(x => x.Value.Wall).Select(x =>
+                $"PC mod run={_run}; phase={x.Key.Phase}; mod={x.Key.Id}; calls={x.Value.Calls}; " +
+                $"wallUs={x.Value.Wall * 1000000 / Stopwatch.Frequency}; cpuUs={(x.Value.CpuNs < 0 ? -1 : x.Value.CpuNs / 1000)}" +
+                $"; jsonCalls={x.Value.Reads}; jsonUs={x.Value.Data * 1000000 / Stopwatch.Frequency}" +
+                $"; firstWallUs={x.Value.FirstWall * 1000000 / Stopwatch.Frequency}" +
+                $"; firstCpuUs={(x.Value.FirstCpuNs < 0 ? -1 : x.Value.FirstCpuNs / 1000)}").ToArray();
+    }
+    internal long BeginWork() => BeforeFirstDraw ? Stopwatch.GetTimestamp() : 0;
+    internal void EndWork(long start, Work phase)
+    {
+        if (start == 0 || Volatile.Read(ref _firstFrameMs) >= 0) return;
+        long ticks = Stopwatch.GetTimestamp() - start;
+        if (phase is Work.Json or Work.ModData)
+        {
+            _dataTicks += ticks;
+            _dataCalls++;
+        }
+        Interlocked.Add(ref _workTicks[(int)phase], ticks);
+        Interlocked.Increment(ref _calls[(int)phase]);
+    }
+    internal void RecordCopy(int pixels)
+    {
+        if (Volatile.Read(ref _firstFrameMs) >= 0) return;
+        Interlocked.Increment(ref _directCopies);
+        Interlocked.Add(ref _pixelCount, pixels);
+    }
+
+    // Inclusive wall times. GameLaunched includes nested asset loads; don't sum the columns.
+    internal string WorkSummary()
+    {
+        var stages = new List<string>();
+        for (int i = 0; i < _calls.Length; i++)
+        {
+            int count = Volatile.Read(ref _calls[i]);
+            if (count > 0)
+                stages.Add($"{(Work)i}={count}/{Interlocked.Read(ref _workTicks[i]) * 1000 / Stopwatch.Frequency}");
+        }
+        return $"PC assets run={_run}; calls/inclusiveMs=[{string.Join(",", stages)}]; " +
+               $"directCopies={_directCopies}; pixels={Interlocked.Read(ref _pixelCount)}";
+    }
+    private int _manifestHits;
+    internal void RecordManifestHit() => Interlocked.Increment(ref _manifestHits);
+    internal bool LargeModList => Volatile.Read(ref _manifestHits) >= 128;
+    internal enum Stage
+    {
+        GameCache, EntryAdapted, HarmonyStart, HarmonyEnd, CoreReady, Runner, ComponentInit,
+        ComponentContent, Scan, Metadata, LoadMods, ModsListed, PacksListed, LaunchMods, ModsReady,
+        FirstUpdate, FirstDraw, Count
+    }
+
+    // Monotonic first-seen offsets, not additive durations. Never retain Mod text.
+    internal void Mark(Stage stage) =>
+        Interlocked.CompareExchange(ref _marks[(int)stage], _elapsed.ElapsedMilliseconds + 1, 0);
+
+    internal void RecordXnbOpen(long started) =>
+        Interlocked.Add(ref _xnbTicks, Stopwatch.GetTimestamp() - started);
+
+    private static long PauseTicks()
+    {
+        try { return GC.GetTotalPauseDuration().Ticks; }
+        catch (NotSupportedException) { return -1; }
+    }
+
+    internal string StartupSummary()
+    {
+        var stages = new List<string>();
+        for (int i = 0; i < _marks.Length; i++)
+        {
+            var stamp = Volatile.Read(ref _marks[i]);
+            if (stamp != 0) stages.Add($"{(Stage)i}={stamp - 1}");
+        }
+        var pauses = PauseTicks();
+        var pauseMs = _pauseStart < 0 || pauses < 0 ? -1 : (pauses - _pauseStart) / TimeSpan.TicksPerMillisecond;
+        return $"PC startup run={_run}; offsetsMs=[{string.Join(",", stages)}]; " +
+            $"manifestHits={Volatile.Read(ref _manifestHits)}; xnbOpenMs={Interlocked.Read(ref _xnbTicks) * 1000 / Stopwatch.Frequency}; " +
+            $"gc0={GC.CollectionCount(0) - _gc0}; gcMajor={GC.CollectionCount(GC.MaxGeneration) - _major}; gcPauseMs={pauseMs}";
+    }
 
     internal void SetHarmony(Version? version, bool compiled) =>
         Harmony = $"{version}; compiled={compiled}";
+
+    // A Mono type error can contain assembly PublicKeyToken metadata. Keep
+    // SessionLog's redaction intact and log only bounded CLR identifiers.
+    private int _typeReports;
+    internal string? StartupTypeFailure(string? message)
+    {
+        if (!HasPreviewSummary || Volatile.Read(ref _firstFrameMs) >= 0 || message is null ||
+            Volatile.Read(ref _typeReports) >= 8) return null;
+        var text = message.AsSpan(0, Math.Min(message.Length, 8192));
+        var start = text.IndexOf("TypeLoadException:", StringComparison.Ordinal);
+        if (start < 0 || Interlocked.Increment(ref _typeReports) > 8) return null;
+        string phase = text.Contains("crashed on entry", StringComparison.Ordinal) ? "Entry" :
+            text.Contains("GameLaunched", StringComparison.Ordinal) ? "GameLaunched" : "other";
+        var names = new List<string>(6);
+        foreach (var line in text[start..].EnumerateLines())
+        {
+            var s = line.TrimStart();
+            if (s.StartsWith("at ", StringComparison.Ordinal))
+            {
+                var stop = s.IndexOf('(');
+                if (stop > 3) Add(s[3..stop].TrimEnd());
+            }
+            else if (s.Contains("TypeLoadException:", StringComparison.Ordinal))
+            {
+                while (s.IndexOf('\'') is >= 0 and var open)
+                {
+                    s = s[(open + 1)..];
+                    int close = s.IndexOf('\'');
+                    if (close < 0) break;
+                    Add(s[..close]);
+                    s = s[(close + 1)..];
+                }
+            }
+            if (names.Count >= 6) break;
+        }
+        return $"PC TypeLoadException phase={phase}; symbols=[{string.Join(",", names)}]";
+
+        void Add(ReadOnlySpan<char> name)
+        {
+            if (names.Count >= 6 || name.Length is < 3 or > 160 || !name.Contains('.')) return;
+            foreach (char c in name)
+                if (!char.IsAsciiLetterOrDigit(c) && c is not ('.' or '_' or '+' or '`')) return;
+            names.Add(name.ToString());
+        }
+    }
 
     internal string? Observe(string? source, string? message, int level)
     {
@@ -38,6 +210,17 @@ internal sealed class PcSessionMetrics
                 ? "SMAPI 报告错误，请查看 SMAPI 日志" : null;
         }
         if (source != "SMAPI" || message is null) return null;
+        if (Volatile.Read(ref _firstFrameMs) < 0)
+        {
+            switch (message)
+            {
+                case "Scanning for malicious files...": Mark(Stage.Scan); break;
+                case "Loading mod metadata...": Mark(Stage.Metadata); break;
+                case "Loading mods...": Mark(Stage.LoadMods); break;
+                case "Launching mods...": Mark(Stage.LaunchMods); break;
+                case "Mods loaded and ready!": Mark(Stage.ModsReady); break;
+            }
+        }
         if (message.StartsWith("Loading mod", StringComparison.OrdinalIgnoreCase))
             return "SMAPI 正在加载 Mod";
         if (!message.StartsWith("Loaded ", StringComparison.Ordinal)) return null;
@@ -49,11 +232,13 @@ internal sealed class PcSessionMetrics
         if (kind is "mod" or "mods")
         {
             Volatile.Write(ref _mods, count);
+            Mark(Stage.ModsListed);
             return $"SMAPI 已加载 {count} 个 Mod";
         }
         if (kind is "content pack" or "content packs")
         {
             Volatile.Write(ref _packs, count);
+            Mark(Stage.PacksListed);
             return $"SMAPI 已加载 {count} 个内容包";
         }
         return null;
@@ -64,7 +249,11 @@ internal sealed class PcSessionMetrics
         string audioCounters = "")
     {
         var ms = _elapsed.ElapsedMilliseconds;
-        if (_firstFrameMs < 0) _firstFrameMs = ms;
+        if (_firstFrameMs < 0)
+        {
+            Mark(Stage.FirstDraw);
+            Volatile.Write(ref _firstFrameMs, ms);
+        }
         _peakManaged = Math.Max(_peakManaged, managedBytes);
         var (errors, details) = _groups?.Snapshot() ?? (Volatile.Read(ref _errors), "");
         var sample = $"PC run={_run}; elapsedMs={ms}; runnerMs={ConstructorMs}; firstDrawMs={_firstFrameMs}; " +

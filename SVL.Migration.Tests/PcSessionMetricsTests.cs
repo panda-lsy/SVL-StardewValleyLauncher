@@ -1,11 +1,154 @@
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using SVL.Android;
+using SVL.Core.Platform.Diagnostics;
 
 namespace SVL.Migration.Tests;
 
 [TestClass]
 public sealed class PcSessionMetricsTests
 {
+    [TestMethod]
+    public void StartupJsonAttributionExcludesEarlierWorkAndOtherThreads()
+    {
+        var run = new PcSessionMetrics();
+        run.EndWork(run.BeginWork(), PcSessionMetrics.Work.Json);
+        var entry = run.BeginCallback("Entry", "test.mod", 0);
+        var other = new Thread(() => run.EndWork(run.BeginWork(), PcSessionMetrics.Work.Json));
+        other.Start();
+        other.Join();
+        run.EndWork(run.BeginWork(), PcSessionMetrics.Work.Json);
+        run.EndWork(run.BeginWork(), PcSessionMetrics.Work.ModData);
+        run.EndCallback(entry, 1000);
+        StringAssert.Contains(run.CallbackSummary().Single(), "jsonCalls=2; jsonUs=");
+    }
+
+    [TestMethod]
+    public void PreviewSeparatesTypeFailuresFromPrivateExceptionDetails()
+    {
+        var run = new PcSessionMetrics();
+        const string text = "Mod crashed on entry. System.TypeLoadException: expected class 'System.Example.Type' " +
+            "in assembly 'Mod, Culture=neutral, PublicKeyToken=null' 'user/path.txt'\n   at Mod.Entry.Run (object x) in private/file.cs\n" +
+            "https://example.invalid/?token=sensitive";
+        Assert.IsNull(run.StartupTypeFailure(text));
+        run.EnableErrorGroups();
+        Assert.IsNull(run.StartupTypeFailure("just a message"));
+        for (var i = 0; i < 8; i++)
+            Assert.AreEqual("PC TypeLoadException phase=Entry; symbols=[System.Example.Type,Mod.Entry.Run]", run.StartupTypeFailure(text));
+        Assert.IsNull(run.StartupTypeFailure(text));
+        var ready = new PcSessionMetrics();
+        ready.EnableErrorGroups();
+        ready.DrawSample(1, 2);
+        Assert.IsNull(ready.StartupTypeFailure(text));
+    }
+
+    [TestMethod]
+    public void ModTimesSeparateEventsSanitizeIdsAndEndAtFirstDraw()
+    {
+        var run = new PcSessionMetrics();
+        Assert.IsNull(run.BeginCallback("Display.Rendering", "ok", 0));
+        run.EndCallback(run.BeginCallback("Entry", "a.Mod", 1000), 3000);
+        run.EndCallback(run.BeginCallback("GameLoop.UpdateTicked", "a.Mod", 3000), 7000);
+        run.EndCallback(run.BeginCallback("GameLoop.UpdateTicked", "a.Mod", 8000), 11000);
+        run.EndCallback(run.BeginCallback("GameLaunched", "private/path", -1), 10);
+        var outstanding = run.BeginCallback("Entry", "unfinished", 0);
+        run.DrawSample(1, 2);
+        run.EndCallback(outstanding, 9999);
+        Assert.IsNull(run.BeginCallback("Entry", "late", 0));
+        var rows = run.CallbackSummary();
+        Assert.AreEqual(3, rows.Length);
+        StringAssert.Contains(rows.Single(r => r.Contains("phase=Entry; mod=a.Mod; calls=1;")), "cpuUs=2");
+        StringAssert.Contains(rows.Single(r => r.Contains("phase=GameLoop.UpdateTicked; mod=a.Mod; calls=2;")), "cpuUs=7");
+        StringAssert.Contains(rows.Single(r => r.Contains("phase=GameLoop.UpdateTicked; mod=a.Mod; calls=2;")), "firstCpuUs=4");
+        StringAssert.Contains(rows.Single(r => r.Contains("phase=GameLaunched; mod=other;")), "cpuUs=-1");
+    }
+
+    [TestMethod]
+    public void AllStartupCountersSurviveSessionLogRedactionWithoutExposingCredentials()
+    {
+        var run = new PcSessionMetrics();
+        foreach (var phase in Enum.GetValues<PcSessionMetrics.Work>())
+            if (phase != PcSessionMetrics.Work.Count) run.EndWork(run.BeginWork(), phase);
+        run.DrawSample(1, 2);
+        var directory = Directory.CreateTempSubdirectory("svl-metrics-");
+        try
+        {
+            using (var log = new SessionLog(directory.FullName, game: true))
+            {
+                log.Write("SVL.Startup", run.StartupSummary());
+                log.Write("SVL.Startup", run.WorkSummary());
+                log.Write("SVL.Startup", "code=must-not-leak");
+            }
+            var text = File.ReadAllText(directory.GetFiles("*.log").Single().FullName);
+            StringAssert.Contains(text, run.WorkSummary());
+            StringAssert.Contains(text, "DecodePng=1/");
+            StringAssert.Contains(text, "PC startup run=");
+            Assert.IsFalse(text.Contains("must-not-leak"));
+        }
+        finally { directory.Delete(true); }
+    }
+
+    [TestMethod]
+    public void AssetWork_StopsAtFirstDrawEvenForOutstandingCalls()
+    {
+        var run = new PcSessionMetrics();
+        var start = run.BeginWork();
+        run.EndWork(start, PcSessionMetrics.Work.Json);
+        run.RecordCopy(64);
+        run.DrawSample(1, 2);
+        var sample = run.WorkSummary();
+        StringAssert.Contains(sample, "Json=1/");
+        StringAssert.Contains(sample, "directCopies=1; pixels=64");
+        Assert.AreEqual(0L, run.BeginWork());
+        run.EndWork(start, PcSessionMetrics.Work.Lookup);
+        run.RecordCopy(4);
+        Assert.AreEqual(sample, run.WorkSummary());
+    }
+
+    [TestMethod]
+    public void DirectManifestShortcut_LeavesParsingAndNestedFoldersToSmapi()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-modfolder-");
+        try
+        {
+            var group = root.CreateSubdirectory("Group");
+            var child = group.CreateSubdirectory("Child");
+            var normal = root.CreateSubdirectory("Normal");
+            normal.CreateSubdirectory("assets");
+            File.WriteAllText(Path.Combine(child.FullName, "manifest.json"), "{}");
+            File.WriteAllText(Path.Combine(normal.FullName, "manifest.json"), "malformed");
+            Assert.IsFalse(PcModFolderProbe.HasDirectManifest(root, root));
+            Assert.IsFalse(PcModFolderProbe.HasDirectManifest(root, group));
+            Assert.IsFalse(PcModFolderProbe.HasDirectManifest(root, child));
+            Assert.IsTrue(PcModFolderProbe.HasDirectManifest(root, normal));
+            File.Delete(Path.Combine(normal.FullName, "manifest.json"));
+            Assert.IsFalse(PcModFolderProbe.HasDirectManifest(root, normal));
+            normal.CreateSubdirectory("manifest.json");
+            Assert.IsFalse(PcModFolderProbe.HasDirectManifest(root, normal));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [TestMethod]
+    public void StartupOffsets_AreSingleShotAndNeverRetainUserData()
+    {
+        var run = new PcSessionMetrics();
+        run.Observe("other", "Launching mods...", 1);
+        run.Observe("SMAPI", "Loading mod metadata...", 1);
+        run.Observe("SMAPI", "Loading mod metadata...", 1);
+        run.Observe("SMAPI", "Loaded 27 mods:", 2);
+        run.Observe("SMAPI", "Loaded 419 content packs:", 2);
+        run.RecordManifestHit();
+        run.Observe("SMAPI", "Mods/private-path", 1);
+        run.DrawSample(3, 1024);
+        run.Observe("SMAPI", "Scanning for malicious files...", 1);
+        var summary = run.StartupSummary();
+        Assert.AreEqual(2, summary.Split("Metadata=").Length);
+        StringAssert.Contains(summary, "manifestHits=1;");
+        foreach (var key in new[] { "ModsListed=", "PacksListed=", "FirstDraw=", "gcMajor=", "xnbOpenMs=" })
+            StringAssert.Contains(summary, key);
+        Assert.IsFalse(summary.Contains("private-path") || summary.Contains("Scan=") || summary.Contains("LaunchMods="));
+    }
+
     [TestMethod]
     public void PreviewCountsOnlyGameSteamApiFailuresAndKeepsLaterErrorsVisible()
     {
