@@ -181,7 +181,7 @@ public static partial class FarmLan
                         await peer.GetStream().WriteAsync(pin, auth.Token);
                         await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
                         {
-                            ServerCertificate = cert, ApplicationProtocols = [CheckpointProtocol, TransferProtocol], EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
+                            ServerCertificate = cert, ApplicationProtocols = Protocols(pairing != null), EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
                         }, auth.Token);
                         byte[] supplied = new byte[8];
                         await ReadPromptAsync(tls, supplied, auth.Token);
@@ -221,14 +221,11 @@ public static partial class FarmLan
                             finally { CryptographicOperations.ZeroMemory(secret); }
                         }
                     }
-                    catch (Exception ex) when (waiting.IsCancellationRequested &&
-                        ex is IOException or AuthenticationException)
+                    catch (Exception ex) when (ex is IOException or AuthenticationException or OperationCanceledException)
                     {
-                        throw new OperationCanceledException("已停止等待配对。", ex, waiting.Token);
-                    }
-                    catch (Exception ex) when (!waiting.IsCancellationRequested &&
-                        ex is IOException or AuthenticationException or OperationCanceledException)
-                    {
+                        // Cancellation can race a TLS EOF. Two opposite catch filters could both miss it.
+                        if (waiting.IsCancellationRequested)
+                            throw new OperationCanceledException("已停止等待配对。", ex, waiting.Token);
                         System.Diagnostics.Trace.WriteLine($"[FarmLan] handshake: {ex.GetBaseException().Message}");
                         continue;
                     }
@@ -256,7 +253,8 @@ public static partial class FarmLan
                         await tls.WriteAsync(ticket, token);
                         var protocol = tls.NegotiatedApplicationProtocol;
                         await TransferAsync(tls, send, path, progress, ct => RejoinHostAsync(ticket, protocol, ct),
-                            protocol == CheckpointProtocol, token, isHost: true);
+                            protocol == CheckpointProtocol || protocol == RestartProtocol, token, isHost: true,
+                            persistent: protocol == RestartProtocol ? pairing : null, pin: pin);
                     }
                     finally { CryptographicOperations.ZeroMemory(ticket); }
                     return;
@@ -346,7 +344,7 @@ public static partial class FarmLan
         if (qrPin != null && !CryptographicOperations.FixedTimeEquals(qrPin, pin))
             throw new AuthenticationException("二维码已失效或电脑不匹配，请重新扫码。");
         using var tls = ClientStream(client, pin);
-        await tls.AuthenticateAsClientAsync(ClientOptions(), auth.Token);
+        await tls.AuthenticateAsClientAsync(ClientOptions(pairing != null), auth.Token);
         // Human verification has its own window. A CTS that already fired during
         // the prompt cannot be reset with CancelAfter.
         auth.CancelAfter(Timeout.InfiniteTimeSpan);
@@ -398,7 +396,9 @@ public static partial class FarmLan
             await tls.ReadExactlyAsync(ticket, start.Token);
             var protocol = tls.NegotiatedApplicationProtocol;
             await TransferAsync(tls, uploading, path, progress,
-                ct => RejoinPhoneAsync(address, external, pin, ticket, protocol, ct), protocol == CheckpointProtocol, token);
+                ct => RejoinPhoneAsync(address, external, pin, ticket, protocol, ct),
+                protocol == CheckpointProtocol || protocol == RestartProtocol, token,
+                persistent: protocol == RestartProtocol ? pairing : null, pin: pin);
         }
         finally { CryptographicOperations.ZeroMemory(ticket); }
         return uploading;

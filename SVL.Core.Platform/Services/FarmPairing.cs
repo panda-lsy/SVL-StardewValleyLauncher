@@ -14,7 +14,35 @@ public sealed class FarmPairing(string directory)
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SVL", "FarmLink");
     private string PathName => Path.Combine(directory, "peer.bin");
     public bool Exists => File.Exists(PathName);
-    public void Forget() => File.Delete(PathName);
+    public void Forget() => ClearDownload(forget: true);
+    public void DiscardDownload() => ClearDownload(forget: false);
+    private void ClearDownload(bool forget)
+    {
+        if (!Directory.Exists(directory)) return;
+        using var slot = new FarmDownload(directory);
+        slot.Discard();
+        if (forget) File.Delete(PathName);
+    }
+
+    public bool HasPendingDownload
+    {
+        get
+        {
+            if (!Directory.Exists(directory)) return false;
+            using var slot = new FarmDownload(directory);
+            return slot.Pending(Exists);
+        }
+    }
+    public bool KeepDownloadOnCancel { get; set; }
+    public bool CanResumeDownload { get; internal set; }
+    internal FarmDownload OpenDownload()
+    {
+        // Check the trust record under the same lock as Forget, before any network retries.
+        var slot = new FarmDownload(directory);
+        if (Exists) return slot;
+        slot.Dispose();
+        throw new IOException("当前配对已解除，请重新连接。");
+    }
 
     // Files are in the current user's local profile or Android's private no-backup directory.
     // Publish a new trust record only once; a second pairing cannot silently replace a peer.
