@@ -154,6 +154,49 @@ public sealed class PcSmapiInstanceTests
     }
 
     [TestMethod]
+    public void ArchiveCache_IsolatesOnlyKnownFilesAndNeverMerges()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-smapi-cache-");
+        try
+        {
+            var version = Path.Combine(CreateBase(root), "versions", "test");
+            var source = Path.Combine(version, "Mods", "_downloads");
+            var target = Path.Combine(version, ".svl-downloads");
+            Directory.CreateDirectory(source);
+            Assert.IsFalse(PcSmapiInstance.TryIsolateDownloadCache(version));
+            Directory.CreateDirectory(Path.Combine(version, "smapi-internal"));
+            File.WriteAllText(Path.Combine(version, ".svl-steam-base"), "4.5.2");
+            File.WriteAllText(Path.Combine(version, PcSmapiInstance.Entry), "fixture");
+            var mods = Path.Combine(version, "Mods");
+            Assert.AreEqual(source, PcSmapiInstance.MobileDownloadDirectory(mods));
+            Assert.IsTrue(PcSmapiInstance.TryIsolateDownloadCache(version));
+            Assert.IsFalse(Directory.Exists(source));
+            Assert.AreEqual(target, PcSmapiInstance.MobileDownloadDirectory(mods));
+            File.WriteAllText(source, "not a directory");
+            Assert.ThrowsException<IOException>(() => PcSmapiInstance.MobileDownloadDirectory(mods));
+            File.Move(source, target);
+            Assert.ThrowsException<IOException>(() => PcSmapiInstance.MobileDownloadDirectory(mods));
+            File.Delete(target);
+            Directory.CreateDirectory(source);
+            const string archive = "cf-123-456.zip";
+            File.WriteAllText(Path.Combine(source, archive), "preserved");
+            var other = Path.Combine(source, "personal.zip");
+            File.WriteAllText(other, "not a cache");
+            Assert.IsFalse(PcSmapiInstance.TryIsolateDownloadCache(version));
+            File.Move(other, Path.Combine(version, "personal.zip"));
+            Assert.IsTrue(PcSmapiInstance.TryIsolateDownloadCache(version));
+            Assert.AreEqual("preserved", File.ReadAllText(Path.Combine(target, archive)));
+            Directory.CreateDirectory(source);
+            Assert.AreEqual(target, PcSmapiInstance.MobileDownloadDirectory(mods));
+            File.WriteAllText(Path.Combine(source, archive), "different");
+            Assert.IsFalse(PcSmapiInstance.TryIsolateDownloadCache(version));
+            Assert.AreEqual("different", File.ReadAllText(Path.Combine(source, archive)));
+            Assert.AreEqual("preserved", File.ReadAllText(Path.Combine(target, archive)));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [TestMethod]
     public void TryRemoveEmptyStaging_DeletesOnlyEmptyStagingInsideValidInstance()
     {
         var root = Directory.CreateTempSubdirectory("svl-smapi-staging-");

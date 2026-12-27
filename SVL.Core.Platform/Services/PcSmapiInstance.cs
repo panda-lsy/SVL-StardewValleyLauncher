@@ -43,6 +43,55 @@ public static class PcSmapiInstance
         return path;
     }
 
+    // SMAPI 会遍历 Mods 下的所有 ZIP，甚至会把纯下载缓存报告为 Skipped mod。
+    // 桌面及尚未完成的导入保留旧布局。已安装的移动实例把缓存放到 Mods 的同级。
+    private const string ArchiveCache = ".svl-downloads";
+
+    public static string DownloadDirectory(string modsPath) =>
+        OperatingSystem.IsAndroid() ? MobileDownloadDirectory(modsPath) : Path.Combine(modsPath, "_downloads");
+
+    internal static string MobileDownloadDirectory(string modsPath)
+    {
+        var legacy = Path.Combine(modsPath, "_downloads");
+        var mods = new DirectoryInfo(modsPath);
+        if (mods.Name != "Mods" || mods.Parent is not { } parent || !IsInstance(parent.FullName))
+            return CheckedCache(legacy);
+        var cache = Path.Combine(parent.FullName, ArchiveCache);
+        return CheckedCache(Path.Exists(cache) || !Path.Exists(legacy) ? cache : legacy);
+
+        static string CheckedCache(string path)
+        {
+            if (Path.Exists(path) && !Regular(path, true))
+                throw new IOException("实例下载缓存必须是普通目录，不能为链接或文件。");
+            return path;
+        }
+    }
+
+    // 仅迁移 SVL 按项目/文件 ID 命名的纯缓存，整目录改名，不合并、不覆盖、不解压。
+    public static bool TryIsolateDownloadCache(string instance)
+    {
+        if (!IsInstance(instance)) return false;
+        var source = Path.Combine(instance, "Mods", "_downloads");
+        var target = Path.Combine(instance, ArchiveCache);
+        try
+        {
+            if (!Directory.Exists(source) || !Regular(source, true)) return false;
+            var empty = true;
+            foreach (var entry in new DirectoryInfo(source).EnumerateFileSystemInfos())
+            {
+                if ((entry.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
+                    !System.Text.RegularExpressions.Regex.IsMatch(entry.Name, @"\Acf-[0-9]+-[0-9]+\.zip\z"))
+                    return false;
+                empty = false;
+            }
+            if (empty) Directory.Delete(source, recursive: false);
+            else if (!Path.Exists(target)) Directory.Move(source, target);
+            else return false;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     // 旧版安装器可能遗留空 _staging；仅处理已验证的实例，不删除任何事务备份。
     public static bool TryRemoveEmptyStaging(string instance)
     {

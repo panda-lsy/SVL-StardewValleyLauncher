@@ -126,6 +126,8 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                     loadedDisplay = PcDisplayOptions.LoadEffective(versionDir, globalDisplayPath);
                     if (instance is not null && PcSmapiInstance.TryRemoveEmptyStaging(instance))
                         overlay.Report("已清理历史空 Mod 暂存目录");
+                    if (instance is not null && PcSmapiInstance.TryIsolateDownloadCache(instance))
+                        overlay.Report("已整理实例下载缓存");
                     overlay.Report("正在挂载 Base 游戏资源");
                     content = new SvlPcGameContentSource(candidate);
                     overlay.Report($"已挂载 {content.AssetCount} 个 XNB 资源");

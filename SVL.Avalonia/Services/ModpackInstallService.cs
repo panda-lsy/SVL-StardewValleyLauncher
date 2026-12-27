@@ -4115,7 +4115,7 @@ public sealed class ModpackInstallService
             GetJsonString(sourceEntry, "directoryName"),
             modName);
         string? cachedArchive = null;
-        var localArchive = Path.Combine(modsPath, "_downloads", $"cf-{projectId}-{fileId}.zip");
+        var localArchive = Path.Combine(SVL.Core.Platform.Services.PcSmapiInstance.DownloadDirectory(modsPath), $"cf-{projectId}-{fileId}.zip");
         if (IsValidModArchiveFile(localArchive))
         {
             cachedArchive = localArchive;
@@ -4151,8 +4151,7 @@ public sealed class ModpackInstallService
         }
 
         var temporaryArchive = Path.Combine(
-            modsPath,
-            "_downloads",
+            SVL.Core.Platform.Services.PcSmapiInstance.DownloadDirectory(modsPath),
             $"cf-{projectId}-{fileId}-child-{Guid.NewGuid():N}.zip");
         Directory.CreateDirectory(Path.GetDirectoryName(temporaryArchive)!);
         try
@@ -5018,7 +5017,7 @@ public sealed class ModpackInstallService
         var fileName = InstanceRuntimePathResolver.SanitizeFileNameComponent(
             string.IsNullOrWhiteSpace(suggestedFileName) ? Path.GetFileName(uri.LocalPath) : suggestedFileName,
             $"{safeModName}.zip");
-        var zipPath = Path.Combine(modsPath, "_downloads", fileName);
+        var zipPath = Path.Combine(SVL.Core.Platform.Services.PcSmapiInstance.DownloadDirectory(modsPath), fileName);
         Directory.CreateDirectory(Path.GetDirectoryName(zipPath)!);
 
         await _httpDownloadService.DownloadAsync(
@@ -5111,8 +5110,7 @@ public sealed class ModpackInstallService
         // 当前实例的未完成/待整理归档优先于共享缓存，保证恢复任务继续使用
         // 自己已经下载的内容；全局缓存仅作为回退。
         var localCachedPath = Path.Combine(
-            modsPath,
-            "_downloads",
+            SVL.Core.Platform.Services.PcSmapiInstance.DownloadDirectory(modsPath),
             $"cf-{projectId}-{fileId}.zip");
         var cachedPath = IsValidModArchiveFile(localCachedPath)
             ? localCachedPath
@@ -5508,7 +5506,7 @@ public sealed class ModpackInstallService
         }
 
         var fileName = $"cf-{projectId}-{fileId}.zip";
-        var zipPath = Path.Combine(modsPath, "_downloads", fileName);
+        var zipPath = Path.Combine(SVL.Core.Platform.Services.PcSmapiInstance.DownloadDirectory(modsPath), fileName);
         Directory.CreateDirectory(Path.GetDirectoryName(zipPath)!);
 
         // 上一次下载可能已经完成，但进程在解压/写入 Mods 前退出；当前实例的

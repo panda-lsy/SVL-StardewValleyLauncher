@@ -1653,7 +1653,7 @@ public sealed class CollectionInstallService
             : InstanceRuntimePathResolver.SanitizeFileNameComponent(
                 Path.GetFileName(new Uri(url).LocalPath), $"{safeModName}.zip");
 
-        var zipPath = Path.Combine(modsPath, "_downloads", fileName);
+        var zipPath = Path.Combine(SVL.Core.Platform.Services.PcSmapiInstance.DownloadDirectory(modsPath), fileName);
         Directory.CreateDirectory(Path.GetDirectoryName(zipPath)!);
 
         // CurseForge 直链也使用稳定的 project/file 缓存名。上一次下载完成但进程
