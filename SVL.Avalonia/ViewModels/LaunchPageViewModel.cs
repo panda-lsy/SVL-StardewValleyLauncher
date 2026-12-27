@@ -662,6 +662,10 @@ public partial class LaunchPageViewModel : ObservableObject
             if (gameProcess != null)
             {
                 var visibility = (LauncherVisibilityBehavior)Math.Clamp(settings.LauncherVisibility, 0, 4);
+                // SMAPI polls Console.ReadLine in a loop. Closing its parent pipes while
+                // the game is alive would cause EOF spin and stop the real-time log.
+                if (gameProcess.StartInfo.RedirectStandardOutput && visibility == LauncherVisibilityBehavior.CloseImmediately)
+                    visibility = LauncherVisibilityBehavior.HideAndCloseOnExit;
                 GameStartedRequested?.Invoke(visibility);
 
                 // Keep the farm lease until the game exits, including when SVL stays visible.

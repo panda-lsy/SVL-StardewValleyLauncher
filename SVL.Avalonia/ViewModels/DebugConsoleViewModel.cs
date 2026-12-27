@@ -16,8 +16,7 @@ public partial class DebugConsoleViewModel : ObservableObject, IDisposable
     /// <summary>过滤后显示的日志条目（受级别按钮控制）。</summary>
     public ObservableCollection<DebugLogEntry> FilteredLogEntries { get; } = [];
 
-    [ObservableProperty]
-    private string _logsText = string.Empty;
+    public string LogsText => string.Join(Environment.NewLine, FilteredLogEntries.Select(e => e.Text));
 
     [ObservableProperty]
     private string _statusMessage = "点击级别按钮切换显示，选中态显示该级别，未选中则过滤。";
@@ -41,22 +40,11 @@ public partial class DebugConsoleViewModel : ObservableObject, IDisposable
     public DebugConsoleViewModel(DebugConsoleService consoleService)
     {
         _consoleService = consoleService;
-        _consoleService.LineAdded += HandleLineAdded;
-        _consoleService.Cleared += HandleCleared;
-
-        foreach (var entry in _consoleService.Snapshot())
-        {
-            AllLogEntries.Add(entry);
-        }
-
-        RefreshFiltered();
+        _consoleService.Changed += RefreshSnapshot;
+        RefreshSnapshot();
     }
 
-    public void Dispose()
-    {
-        _consoleService.LineAdded -= HandleLineAdded;
-        _consoleService.Cleared -= HandleCleared;
-    }
+    public void Dispose() => _consoleService.Changed -= RefreshSnapshot;
 
     partial void OnShowDebugChanged(bool value) => RefreshFiltered();
     partial void OnShowInfoChanged(bool value) => RefreshFiltered();
@@ -115,34 +103,38 @@ public partial class DebugConsoleViewModel : ObservableObject, IDisposable
         }
     }
 
-    private void HandleLineAdded(DebugLogEntry entry)
+    private void RefreshSnapshot()
     {
-        AllLogEntries.Add(entry);
-        while (AllLogEntries.Count > 800)
+        // The initial snapshot may already include lines from a queued refresh.
+        // Match by identity so equal messages from different calls are preserved.
+        var entries = _consoleService.Snapshot();
+        var first = entries.Count == 0 ? null : entries[0];
+        int expired = first is null ? -1 : AllLogEntries.IndexOf(first);
+        if (expired < 0)
         {
-            AllLogEntries.RemoveAt(0);
+            AllLogEntries.Clear();
+            FilteredLogEntries.Clear();
         }
-
-        if (IsLevelVisible(entry.Level))
+        else
         {
-            FilteredLogEntries.Add(entry);
-            while (FilteredLogEntries.Count > 800)
+            for (int i = 0; i < expired; i++)
             {
-                FilteredLogEntries.RemoveAt(0);
+                var removed = AllLogEntries[0];
+                AllLogEntries.RemoveAt(0);
+                if (FilteredLogEntries.Count > 0 && ReferenceEquals(FilteredLogEntries[0], removed))
+                    FilteredLogEntries.RemoveAt(0);
             }
         }
 
-        RebuildLogsText();
+        for (int i = AllLogEntries.Count; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+            AllLogEntries.Add(entry);
+            if (IsLevelVisible(entry.Level)) FilteredLogEntries.Add(entry);
+        }
+        OnPropertyChanged(nameof(LogsText));
     }
 
-    private void HandleCleared()
-    {
-        AllLogEntries.Clear();
-        FilteredLogEntries.Clear();
-        RebuildLogsText();
-    }
-
-    /// <summary>根据级别按钮状态重新过滤全部日志。</summary>
     private void RefreshFiltered()
     {
         FilteredLogEntries.Clear();
@@ -154,7 +146,7 @@ public partial class DebugConsoleViewModel : ObservableObject, IDisposable
             }
         }
 
-        RebuildLogsText();
+        OnPropertyChanged(nameof(LogsText));
     }
 
     private bool IsLevelVisible(string level)
@@ -169,8 +161,4 @@ public partial class DebugConsoleViewModel : ObservableObject, IDisposable
         };
     }
 
-    private void RebuildLogsText()
-    {
-        LogsText = string.Join(Environment.NewLine, FilteredLogEntries.Select(e => e.Text));
-    }
 }

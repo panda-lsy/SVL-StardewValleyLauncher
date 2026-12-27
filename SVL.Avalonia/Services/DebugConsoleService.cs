@@ -1,4 +1,5 @@
 using Avalonia.Threading;
+using System.Text.RegularExpressions;
 using System.Collections.ObjectModel;
 
 namespace SVL.Avalonia.Services;
@@ -28,9 +29,8 @@ public sealed class DebugConsoleService
 
     public static DebugConsoleService Instance { get; } = new();
 
-    public event Action<DebugLogEntry>? LineAdded;
-
-    public event Action? Cleared;
+    private bool _notificationPending;
+    public event Action? Changed;
 
     private DebugConsoleService()
     {
@@ -42,6 +42,16 @@ public sealed class DebugConsoleService
         {
             return _buffer.ToList();
         }
+    }
+
+    public void AppendSmapi(string line, bool stderr)
+    {
+        if (line.Contains('\x1b'))
+            line = Regex.Replace(line, @"\x1b\[[0-9;]*m", "");
+        if (string.IsNullOrWhiteSpace(line)) return;
+        var level = stderr || line.Contains(" ERR ", StringComparison.OrdinalIgnoreCase)
+            ? DebugLogLevel.Error : InferLevel(line);
+        Append($"[SMAPI] {line}", level);
     }
 
     /// <summary>追加一条日志（自动推断级别）。全部保留，过滤由 ViewModel 负责。</summary>
@@ -77,9 +87,8 @@ public sealed class DebugConsoleService
             {
                 _buffer.Dequeue();
             }
+            ScheduleRefresh();
         }
-
-        Dispatcher.UIThread.Post(() => LineAdded?.Invoke(entry));
     }
 
     public void Clear()
@@ -87,9 +96,21 @@ public sealed class DebugConsoleService
         lock (_gate)
         {
             _buffer.Clear();
+            ScheduleRefresh();
         }
+    }
 
-        Dispatcher.UIThread.Post(() => Cleared?.Invoke());
+    // Both redirected pipes can produce thousands of lines during startup.
+    // Keep only the bounded buffer and one UI notification, even while minimized.
+    private void ScheduleRefresh()
+    {
+        if (_notificationPending || Changed is null) return;
+        _notificationPending = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            lock (_gate) _notificationPending = false;
+            Changed?.Invoke();
+        }, DispatcherPriority.Background);
     }
 
     /// <summary>从消息文本推断日志级别。优先匹配显式级别标记，其次匹配关键词。</summary>

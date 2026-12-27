@@ -151,7 +151,7 @@ public partial class MainWindowViewModel : ObservableObject
     {
         _platformInfoService = new PlatformInfoService();
         _gameInstallPathLocator = new GameInstallPathLocator();
-        var externalProcessService = new ExternalProcessService();
+        var externalProcessService = new ExternalProcessService(DebugConsoleService.Instance.AppendSmapi);
 
         _settingsStore = new AppUserSettingsStore();
         _localizationService = new LocalizationService(_settingsStore);

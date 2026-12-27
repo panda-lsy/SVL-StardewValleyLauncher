@@ -1,10 +1,15 @@
 using SVL.Core.Platform.Abstractions;
 using System.Diagnostics;
+using System.Text;
 
 namespace SVL.Core.Platform.Services;
 
 public sealed class ExternalProcessService : IExternalProcessService, IProcessStartService
 {
+    private readonly Action<string, bool>? _smapiLog;
+
+    public ExternalProcessService(Action<string, bool>? smapiLog = null) => _smapiLog = smapiLog;
+
     public bool TryOpenUrl(string url)
     {
         try
@@ -63,26 +68,55 @@ public sealed class ExternalProcessService : IExternalProcessService, IProcessSt
 
     public Process? TryStartProcess(string fileName, string arguments, string? workingDirectory = null)
     {
+        var process = new Process();
         try
         {
-            var process = new Process
+            var name = Path.GetFileName(fileName);
+            var smapi = name.Equals("StardewModdingAPI.exe", StringComparison.OrdinalIgnoreCase)
+                || name.Equals("StardewModdingAPI", StringComparison.OrdinalIgnoreCase);
+            process.StartInfo = new ProcessStartInfo
             {
-                StartInfo = new ProcessStartInfo
-                {
-                    FileName = fileName,
-                    Arguments = arguments,
-                    UseShellExecute = true,
-                    WorkingDirectory = string.IsNullOrWhiteSpace(workingDirectory)
-                        ? Environment.CurrentDirectory
-                        : workingDirectory
-                }
+                FileName = fileName,
+                Arguments = arguments,
+                UseShellExecute = !smapi,
+                CreateNoWindow = smapi,
+                RedirectStandardInput = smapi,
+                RedirectStandardOutput = smapi,
+                RedirectStandardError = smapi,
+                WorkingDirectory = string.IsNullOrWhiteSpace(workingDirectory)
+                    ? Environment.CurrentDirectory
+                    : workingDirectory
             };
-
-            return process.Start() ? process : null;
+            if (smapi)
+            {
+                process.StartInfo.StandardOutputEncoding = Encoding.UTF8;
+                process.StartInfo.StandardErrorEncoding = Encoding.UTF8;
+                process.OutputDataReceived += (_, e) => Forward(e.Data, false);
+                process.ErrorDataReceived += (_, e) => Forward(e.Data, true);
+            }
+            if (!process.Start())
+            {
+                process.Dispose();
+                return null;
+            }
+            if (smapi)
+            {
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+            }
+            return process;
         }
         catch
         {
+            process.Dispose();
             return null;
+        }
+
+        void Forward(string? line, bool error)
+        {
+            if (string.IsNullOrWhiteSpace(line)) return;
+            try { _smapiLog?.Invoke(line, error); }
+            catch (Exception ex) { Debug.WriteLine(ex.Message); }
         }
     }
 

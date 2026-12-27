@@ -26,6 +26,11 @@ public partial class DebugConsoleWindow : Window
     {
         InitializeComponent();
         RefreshThemeResources();
+        LogScrollViewer.ScrollChanged += (_, e) =>
+        {
+            if (e.ExtentDelta.Y > 0 && LogScrollViewer.Extent.Height - LogScrollViewer.Viewport.Height - LogScrollViewer.Offset.Y <= e.ExtentDelta.Y + 8)
+                LogScrollViewer.ScrollToEnd();
+        };
         ThemeService.ThemeChanged += OnThemeChanged;
         Closed += OnClosed;
     }
