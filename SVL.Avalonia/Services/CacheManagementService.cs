@@ -212,7 +212,7 @@ public static class CacheManagementService
     public static string GetCachePath(CacheCategory category)
     {
         var appDataRoot = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            LauncherDataRoot.Local,
             "SVL", "Avalonia");
 
         return category switch

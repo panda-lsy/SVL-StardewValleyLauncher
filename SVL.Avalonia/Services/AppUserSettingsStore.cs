@@ -17,7 +17,7 @@ public sealed class AppUserSettingsStore
     {
         var basePath = string.IsNullOrWhiteSpace(storageDirectory)
             ? Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                LauncherDataRoot.Local,
                 "SVL",
                 "Avalonia")
             : Path.GetFullPath(storageDirectory);

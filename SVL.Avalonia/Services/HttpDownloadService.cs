@@ -921,7 +921,7 @@ public sealed class HttpDownloadService
 public static class DownloadFileCache
 {
     public static string CacheDirectory { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        LauncherDataRoot.Local,
         "SVL", "Avalonia", "cache", "downloads");
 
     public static string GetCachePath(string url)

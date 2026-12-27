@@ -9,7 +9,7 @@ namespace SVL.Avalonia.Services;
 public static class CurseforgeDownloadCache
 {
     public static string Root { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        LauncherDataRoot.Local,
         "SVL", "Avalonia", "cache", "curseforge");
 
     public static string GetCachePath(long projectId, long fileId)

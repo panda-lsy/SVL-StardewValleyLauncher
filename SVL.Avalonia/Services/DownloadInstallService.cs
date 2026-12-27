@@ -263,13 +263,13 @@ public sealed class DownloadInstallService
         _gameInstallPathLocator = gameInstallPathLocator;
 
         _installRoot = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            LauncherDataRoot.Local,
             "SVL",
             "Avalonia",
             "InstalledMods");
 
         _backupRoot = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            LauncherDataRoot.Local,
             "SVL",
             "Avalonia",
             "InstallBackups");

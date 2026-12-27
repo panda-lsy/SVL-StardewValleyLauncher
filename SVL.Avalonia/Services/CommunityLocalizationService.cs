@@ -318,7 +318,7 @@ public sealed class CommunityLocalizationService
     public static string GetCacheFilePath(string provider, string relativePath)
     {
         var root = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            LauncherDataRoot.Local,
             "SVL",
             "Avalonia",
             "cache",
@@ -339,7 +339,7 @@ public sealed class CommunityLocalizationService
         foreach (var p in providers)
         {
             var root = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                LauncherDataRoot.Local,
                 "SVL",
                 "Avalonia",
                 "cache",
@@ -371,7 +371,7 @@ public sealed class CommunityLocalizationService
         foreach (var p in providers)
         {
             var root = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                LauncherDataRoot.Local,
                 "SVL",
                 "Avalonia",
                 "cache",

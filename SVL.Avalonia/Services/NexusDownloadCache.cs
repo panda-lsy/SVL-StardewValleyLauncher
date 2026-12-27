@@ -9,7 +9,7 @@ namespace SVL.Avalonia.Services;
 public static class NexusDownloadCache
 {
     public static string Root { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        LauncherDataRoot.Local,
         "SVL", "Avalonia", "cache", "nexus");
 
     /// <summary>
@@ -17,7 +17,7 @@ public static class NexusDownloadCache
     /// Avalonia 目录，避免升级后第一次安装仍然重复打开浏览器。
     /// </summary>
     public static string LegacyRoot { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        LauncherDataRoot.Local,
         "SVL", "cache", "nexusmods", "downloads");
 
     /// <summary>缓存文件路径（保留 .zip 后缀以兼容早期缓存路径，内容可为任意 Nexus 下载文件）。</summary>

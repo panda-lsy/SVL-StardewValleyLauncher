@@ -17,7 +17,7 @@ namespace SVL.Migration.Tests;
 public class CommunityLocalizationServiceTests
 {
     private static string TestCacheRoot => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        LauncherDataRoot.Local,
         "SVL", "Avalonia", "cache", "community-localization");
 
     [TestCleanup]
