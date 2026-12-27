@@ -4357,6 +4357,10 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     private string _currentModsPathForTagConfig = string.Empty;
     private int _modConflictScanVersion;
     private int _modsReloadGeneration;
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ShowModScan))]
+    private bool _isScanningMods;
+    public bool ShowModScan => IsScanningMods && IsModManageSection;
     private int _modCollectionBatchDepth;
     private readonly SemaphoreSlim _modsReloadGate = new(1, 1);
     private string _titleText = "版本设置";
@@ -5233,6 +5237,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
     partial void OnIsModManageSectionChanged(bool value)
     {
+        OnPropertyChanged(nameof(ShowModScan));
         OnPropertyChanged(nameof(IsGeneralSection));
         OnPropertyChanged(nameof(ShowSelectionActionsBar));
     }
@@ -7353,6 +7358,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     private async Task ReloadModsAsync()
     {
         var generation = Interlocked.Increment(ref _modsReloadGeneration);
+        IsScanningMods = true;
         Interlocked.Increment(ref _modCollectionBatchDepth);
         try
         {
@@ -7360,6 +7366,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         }
         finally
         {
+            if (generation == Volatile.Read(ref _modsReloadGeneration)) IsScanningMods = false;
             if (Interlocked.Decrement(ref _modCollectionBatchDepth) == 0)
             {
                 RefreshModCollectionSummary();
@@ -7414,15 +7421,16 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         var modsPath = Path.Combine(
             Services.InstanceRuntimePathResolver.Resolve(settings.PreferredInstancePath),
             "Mods");
-        Directory.CreateDirectory(modsPath);
-        Status = "正在扫描 Mods 目录…";
-        RefreshModManageHint("正在读取 Mod 清单与来源信息");
-
         ModScanResult scanResult;
         await _modsReloadGate.WaitAsync();
         try
         {
-            scanResult = await Task.Run(() => ScanModDirectories(modsPath));
+            if (generation != Volatile.Read(ref _modsReloadGeneration)) return;
+            scanResult = await Task.Run(() =>
+            {
+                Directory.CreateDirectory(modsPath);
+                return ScanModDirectories(modsPath);
+            });
         }
         catch (Exception exception)
         {
@@ -11428,6 +11436,9 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
         try
         {
+            // 已确认是最外层 Mod 的目录无需再遍历 assets 等资源树。
+            if (FindManifestPath(rootDirectory) is not null)
+                return [Path.GetFullPath(rootDirectory)];
             manifestDirectories = EnumerateManifestFilesSafe(rootDirectory)
                 .Where(path => string.Equals(
                     Path.GetFileName(path), "manifest.json", StringComparison.OrdinalIgnoreCase))

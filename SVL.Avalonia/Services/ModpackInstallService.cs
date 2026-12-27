@@ -6258,15 +6258,27 @@ public sealed class ModpackInstallService
             var installedDirectories = topLevelDirectories
                 .Where(IsInstalledModDirectory)
                 .ToList();
+            var seen = installedDirectories.ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var topLevelDirectory in topLevelDirectories)
             {
                 foreach (var nestedDirectory in FindNestedInstalledModDirectories(topLevelDirectory))
                 {
-                    if (!installedDirectories.Contains(nestedDirectory, StringComparer.OrdinalIgnoreCase))
+                    if (seen.Add(nestedDirectory))
                     {
                         installedDirectories.Add(nestedDirectory);
                     }
                 }
+            }
+
+            // 只索引缺少来源的旧内容包；每次扫描重建，更新或切换实例不会沿用旧清单。
+            var missingPacks = new List<(string Directory, string Name, string UniqueId)>();
+            foreach (var directory in installedDirectories)
+            {
+                if (!File.Exists(Path.Combine(directory, "svl-source.json")) &&
+                    !File.Exists(Path.Combine(directory, ".source.json")) &&
+                    TryReadContentPackForFlag(directory, out var pack) && pack &&
+                    TryReadModManifestIdentity(directory, out var name, out var id))
+                    missingPacks.Add((directory, name, id));
             }
 
             var candidates = installedDirectories
@@ -6340,30 +6352,16 @@ public sealed class ModpackInstallService
                 // svl-source.json。用 manifest 的 UniqueID 命名空间补齐这些
                 // 同级子目录；不使用“同平台/同项目”作为唯一条件，避免把
                 // 同项目下的独立 Mod 错误合并到这棵来源树。
-                foreach (var directory in installedDirectories)
+                if (missingPacks.Count > 0 &&
+                    TryReadModManifestIdentity(parentDirectory, out var parentName, out var parentId))
                 {
-                    if (string.Equals(directory, parentDirectory, StringComparison.OrdinalIgnoreCase) ||
-                        directories.Contains(directory, StringComparer.OrdinalIgnoreCase) ||
-                        !TryReadContentPackForFlag(directory, out var isContentPack) ||
-                        !isContentPack)
+                    foreach (var child in missingPacks)
                     {
-                        continue;
-                    }
-
-                    // 已有来源文件代表该 Mod 曾被作为独立条目或另一归档写入。
-                    // 仅凭 UniqueID 前缀不能证明它属于当前父归档；尤其同一
-                    // CurseForge 项目的不同 FileID 可能是独立版本/条目。只有
-                    // 来源完全缺失的旧子目录，才允许用 manifest 命名空间补救；
-                    // 有来源的条目必须在上面的精确 FileID 分组中匹配后才能继承。
-                    if (File.Exists(Path.Combine(directory, "svl-source.json")) ||
-                        File.Exists(Path.Combine(directory, ".source.json")))
-                    {
-                        continue;
-                    }
-
-                    if (IsManifestNestedContentPackOf(parentDirectory, directory))
-                    {
-                        directories.Add(directory);
+                        // 前一来源组可能已经修复此目录，不能覆盖独立来源。
+                        if (IsManifestNestedContentPackOf(parentName, parentId, child.Name, child.UniqueId) &&
+                            !File.Exists(Path.Combine(child.Directory, "svl-source.json")) &&
+                            !File.Exists(Path.Combine(child.Directory, ".source.json")))
+                            directories.Add(child.Directory);
                     }
                 }
 
@@ -6433,15 +6431,8 @@ public sealed class ModpackInstallService
     }
 
     private static bool IsManifestNestedContentPackOf(
-        string parentDirectory,
-        string childDirectory)
+        string parentName, string parentUniqueId, string childName, string childUniqueId)
     {
-        if (!TryReadModManifestIdentity(parentDirectory, out var parentName, out var parentUniqueId) ||
-            !TryReadModManifestIdentity(childDirectory, out var childName, out var childUniqueId))
-        {
-            return false;
-        }
-
         if (!string.IsNullOrWhiteSpace(parentUniqueId) &&
             !string.IsNullOrWhiteSpace(childUniqueId) &&
             childUniqueId.StartsWith(parentUniqueId + ".", StringComparison.OrdinalIgnoreCase))
