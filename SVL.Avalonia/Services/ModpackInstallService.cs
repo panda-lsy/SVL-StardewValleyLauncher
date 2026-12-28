@@ -1593,6 +1593,7 @@ public sealed class ModpackInstallService
         var pending = new Stack<string>();
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var results = new List<string>();
+        var filterByName = !string.IsNullOrWhiteSpace(fileName);
         try
         {
             pending.Push(Path.GetFullPath(rootDirectory));
@@ -1614,6 +1615,9 @@ public sealed class ModpackInstallService
             {
                 foreach (var file in Directory.GetFiles(current, "*", SearchOption.TopDirectoryOnly))
                 {
+                    // Manifest discovery does not need an attribute lookup for every texture on /sdcard.
+                    if (filterByName && !string.Equals(Path.GetFileName(file), fileName, StringComparison.OrdinalIgnoreCase))
+                        continue;
                     try
                     {
                         if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
@@ -1621,11 +1625,7 @@ public sealed class ModpackInstallService
                             continue;
                         }
 
-                        if (string.IsNullOrWhiteSpace(fileName) ||
-                            string.Equals(Path.GetFileName(file), fileName, StringComparison.OrdinalIgnoreCase))
-                        {
-                            results.Add(file);
-                        }
+                        results.Add(file);
                     }
                     catch
                     {
@@ -2088,49 +2088,51 @@ public sealed class ModpackInstallService
             // 外层打包元数据对象会在 Mod 管理页再次触发“无法从 manifest.json
             // 读取信息”。至少要有一个 Mod 身份字段，才能作为安装根。
             using var document = JsonDocument.Parse(ReadTextFileWithBom(manifestPath), ManifestJsonOptions);
-            if (document.RootElement.ValueKind != JsonValueKind.Object)
-            {
-                return false;
-            }
-
-            var root = document.RootElement;
-            var modName = GetJsonString(root, "Name", "name");
-            var uniqueId = GetJsonString(root, "UniqueID", "UniqueId", "unique_id");
-            if (string.IsNullOrWhiteSpace(modName) && string.IsNullOrWhiteSpace(uniqueId))
-            {
-                return false;
-            }
-
-            // CurseForge/整合包外层也可能有一个可解析的 manifest.json，
-            // 但它只有 Name/Version 或 files/manifestVersion 等打包字段。
-            // 这类目录不能作为 Mod 根，否则它会按父目录规则遮蔽真正的内层
-            // Mod，并在安装后让管理页继续报“无法从 manifest.json 读取信息”。
-            var hasStrongModIdentity =
-                !string.IsNullOrWhiteSpace(uniqueId) ||
-                TryGetJsonPropertyIgnoreCase(root, "EntryDll", out _) ||
-                TryGetJsonPropertyIgnoreCase(root, "ContentPackFor", out _) ||
-                TryGetJsonPropertyIgnoreCase(root, "UpdateKeys", out _);
-            var hasPackageShape =
-                TryGetJsonPropertyIgnoreCase(root, "files", out _) ||
-                TryGetJsonPropertyIgnoreCase(root, "manifestVersion", out _) ||
-                TryGetJsonPropertyIgnoreCase(root, "manifestType", out _) ||
-                TryGetJsonPropertyIgnoreCase(root, "minecraft", out _) ||
-                TryGetJsonPropertyIgnoreCase(root, "formatVersion", out _) ||
-                TryGetJsonPropertyIgnoreCase(root, "modpackVersion", out _);
-
-            if (hasPackageShape)
-            {
-                return hasStrongModIdentity;
-            }
-
-            // Name-only 的旧 Mod 仍保持兼容；但如果它包住了另一个 manifest，
-            // 它就是发行包外层包装目录，不应抢占内层实际 Mod。
-            return hasStrongModIdentity || !HasNestedManifest(manifestPath);
+            return IsInstalledManifest(manifestPath, document.RootElement);
         }
         catch
         {
             return false;
         }
+    }
+
+    private static bool IsInstalledManifest(string manifestPath, JsonElement root, bool? hasNested = null)
+    {
+        if (root.ValueKind != JsonValueKind.Object)
+            return false;
+
+        var modName = GetJsonString(root, "Name", "name");
+        var uniqueId = GetJsonString(root, "UniqueID", "UniqueId", "unique_id");
+        if (string.IsNullOrWhiteSpace(modName) && string.IsNullOrWhiteSpace(uniqueId))
+        {
+            return false;
+        }
+
+        // CurseForge/整合包外层也可能有一个可解析的 manifest.json，
+        // 但它只有 Name/Version 或 files/manifestVersion 等打包字段。
+        // 这类目录不能作为 Mod 根，否则它会按父目录规则遮蔽真正的内层
+        // Mod，并在安装后让管理页继续报“无法从 manifest.json 读取信息”。
+        var hasStrongModIdentity =
+            !string.IsNullOrWhiteSpace(uniqueId) ||
+            TryGetJsonPropertyIgnoreCase(root, "EntryDll", out _) ||
+            TryGetJsonPropertyIgnoreCase(root, "ContentPackFor", out _) ||
+            TryGetJsonPropertyIgnoreCase(root, "UpdateKeys", out _);
+        var hasPackageShape =
+            TryGetJsonPropertyIgnoreCase(root, "files", out _) ||
+            TryGetJsonPropertyIgnoreCase(root, "manifestVersion", out _) ||
+            TryGetJsonPropertyIgnoreCase(root, "manifestType", out _) ||
+            TryGetJsonPropertyIgnoreCase(root, "minecraft", out _) ||
+            TryGetJsonPropertyIgnoreCase(root, "formatVersion", out _) ||
+            TryGetJsonPropertyIgnoreCase(root, "modpackVersion", out _);
+
+        if (hasPackageShape)
+        {
+            return hasStrongModIdentity;
+        }
+
+        // Name-only 的旧 Mod 仍保持兼容；但如果它包住了另一个 manifest，
+        // 它就是发行包外层包装目录，不应抢占内层实际 Mod。
+        return hasStrongModIdentity || !(hasNested ?? HasNestedManifest(manifestPath));
     }
 
     private static bool HasNestedManifest(string manifestPath)
@@ -5880,6 +5882,34 @@ public sealed class ModpackInstallService
         return source;
     }
 
+    // Only discovery runs concurrently. Keep the original top-level-first ordering,
+    // and leave grouping and any credential repairs on the calling thread.
+    internal static List<string> ScanInstalledSourceDirectories(IReadOnlyList<string> roots, bool parallel)
+        => InstalledIn(new ModDirectoryIndex(roots, parallel, ManifestJsonOptions));
+
+    private static List<string> InstalledIn(ModDirectoryIndex index)
+    {
+        static bool Installed(ModDirectoryIndex.Folder folder) =>
+            folder.Manifest is { } root && IsInstalledManifest(folder.ManifestPath!, root, folder.HasNestedManifest);
+
+        var installed = index.Roots.Where(Installed).Select(folder => folder.Path).ToList();
+        var seen = installed.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var tree in index.Roots)
+        {
+            var pending = new Stack<ModDirectoryIndex.Folder>(tree.Children);
+            var nested = new List<string>();
+            while (pending.TryPop(out var folder))
+            {
+                if (Installed(folder) && seen.Add(folder.Path))
+                    nested.Add(folder.Path);
+                foreach (var child in folder.Children)
+                    pending.Push(child);
+            }
+            installed.AddRange(nested.OrderBy(path => path.Length));
+        }
+        return installed;
+    }
+
     private static List<string> FindNestedInstalledModDirectories(string rootDirectory)
     {
         if (string.IsNullOrWhiteSpace(rootDirectory) || !Directory.Exists(rootDirectory))
@@ -5971,27 +6001,27 @@ public sealed class ModpackInstallService
             using var document = JsonDocument.Parse(
                 ReadTextFileWithBom(manifestPath),
                 ManifestJsonOptions);
-            if (document.RootElement.ValueKind != JsonValueKind.Object ||
-                !TryGetJsonPropertyIgnoreCase(
-                    document.RootElement,
-                    "ContentPackFor",
-                    out var contentPackFor))
-            {
-                return true;
-            }
-
-            isContentPack = contentPackFor.ValueKind switch
-            {
-                JsonValueKind.Object => contentPackFor.EnumerateObject().Any(),
-                JsonValueKind.String => !string.IsNullOrWhiteSpace(contentPackFor.GetString()),
-                _ => false
-            };
+            isContentPack = IsContentPackManifest(document.RootElement);
             return true;
         }
         catch
         {
             return false;
         }
+    }
+
+    private static bool IsContentPackManifest(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object ||
+            !TryGetJsonPropertyIgnoreCase(root, "ContentPackFor", out var contentPackFor))
+            return false;
+
+        return contentPackFor.ValueKind switch
+        {
+            JsonValueKind.Object => contentPackFor.EnumerateObject().Any(),
+            JsonValueKind.String => !string.IsNullOrWhiteSpace(contentPackFor.GetString()),
+            _ => false
+        };
     }
 
     private static void WriteNestedSourceCredentialTree(
@@ -6520,47 +6550,31 @@ public sealed class ModpackInstallService
     /// 删除或覆盖用户 Mod 文件。
     /// </summary>
     internal static void RepairCompositeSourceCredentials(string modsPath)
-    {
-        if (string.IsNullOrWhiteSpace(modsPath) || !Directory.Exists(modsPath))
-        {
-            return;
-        }
+        => ScanAndRepairSources(modsPath);
 
+    internal static ModDirectoryIndex ScanAndRepairSources(string modsPath)
+    {
+        var roots = EnumerateTopLevelDirectoriesSafe(modsPath).ToList();
+        var index = new ModDirectoryIndex(roots, OperatingSystem.IsAndroid() && roots.Count >= 32, ManifestJsonOptions);
         try
         {
-            var topLevelDirectories = EnumerateTopLevelDirectoriesSafe(modsPath)
-                .ToList();
-            var installedDirectories = topLevelDirectories
-                .Where(IsInstalledModDirectory)
-                .ToList();
-            var seen = installedDirectories.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var topLevelDirectory in topLevelDirectories)
-            {
-                foreach (var nestedDirectory in FindNestedInstalledModDirectories(topLevelDirectory))
-                {
-                    if (seen.Add(nestedDirectory))
-                    {
-                        installedDirectories.Add(nestedDirectory);
-                    }
-                }
-            }
+            var installedDirectories = InstalledIn(index);
 
             // 只索引缺少来源的旧内容包；每次扫描重建，更新或切换实例不会沿用旧清单。
             var missingPacks = new List<(string Directory, string Name, string UniqueId)>();
             foreach (var directory in installedDirectories)
             {
-                if (!File.Exists(Path.Combine(directory, "svl-source.json")) &&
-                    !File.Exists(Path.Combine(directory, ".source.json")) &&
-                    TryReadContentPackForFlag(directory, out var pack) && pack &&
-                    TryReadModManifestIdentity(directory, out var name, out var id))
-                    missingPacks.Add((directory, name, id));
+                var folder = index[directory];
+                if (!folder.HasSource && !folder.HasLegacy && folder.Manifest is { } root && IsContentPackManifest(root))
+                    missingPacks.Add((directory, GetJsonString(root, "Name", "name") ?? string.Empty,
+                        GetJsonString(root, "UniqueID", "UniqueId", "unique_id") ?? string.Empty));
             }
 
             var candidates = installedDirectories
                 .Select(directory => new
                 {
                     Directory = directory,
-                    Source = ReadSourceCredentialNode(directory)
+                    Source = index[directory].Source
                 })
                 .Where(item => item.Source != null)
                 .Select(item =>
@@ -6601,8 +6615,7 @@ public sealed class ModpackInstallService
                     .ToList();
                 var parentCandidates = sourceDirectories
                     .Where(directory =>
-                        TryReadContentPackForFlag(directory, out var isContentPack) &&
-                        !isContentPack)
+                        !IsContentPackManifest(index[directory].Manifest!.Value))
                     .ToList();
                 if (parentCandidates.Count != 1)
                 {
@@ -6613,23 +6626,18 @@ public sealed class ModpackInstallService
 
                 var parentDirectory = parentCandidates[0];
                 var sourceIdentity = group.First();
-                var directories = sourceDirectories
-                    .Where(directory =>
-                        string.Equals(directory, parentDirectory, StringComparison.OrdinalIgnoreCase) ||
-                        IsMatchingSourceCredential(
-                            directory,
-                            sourceIdentity.Platform,
-                            sourceIdentity.ProjectId,
-                            sourceIdentity.FileId))
-                    .ToList();
+                // Healthy groups need no descriptor revalidation or filesystem I/O.
+                // Only a proposed repair goes through the full on-disk checks below.
+                var directories = new List<string>(sourceDirectories);
 
                 // 旧导入可能只给父 Mod 写入来源，子 ContentPack 没有
                 // svl-source.json。用 manifest 的 UniqueID 命名空间补齐这些
                 // 同级子目录；不使用“同平台/同项目”作为唯一条件，避免把
                 // 同项目下的独立 Mod 错误合并到这棵来源树。
-                if (missingPacks.Count > 0 &&
-                    TryReadModManifestIdentity(parentDirectory, out var parentName, out var parentId))
+                if (missingPacks.Count > 0 && index[parentDirectory].Manifest is { } parentManifest)
                 {
+                    var parentName = GetJsonString(parentManifest, "Name", "name") ?? string.Empty;
+                    var parentId = GetJsonString(parentManifest, "UniqueID", "UniqueId", "unique_id") ?? string.Empty;
                     foreach (var child in missingPacks)
                     {
                         // 前一来源组可能已经修复此目录，不能覆盖独立来源。
@@ -6640,7 +6648,21 @@ public sealed class ModpackInstallService
                     }
                 }
 
+                if (directories.Count < 2)
+                    continue;
+
+                if (string.Equals(GetJsonNodeString(index[parentDirectory].Source!, "sourceKind"),
+                        "modpack-entry", StringComparison.OrdinalIgnoreCase) &&
+                    directories.All(path => string.Equals(path, parentDirectory, StringComparison.OrdinalIgnoreCase) ||
+                        (index[path].Source is { } source && string.Equals(GetJsonNodeString(source, "sourceKind"),
+                            "parent-inherited", StringComparison.OrdinalIgnoreCase))))
+                    continue;
+
                 directories = directories
+                    .Where(path => string.Equals(path, parentDirectory, StringComparison.OrdinalIgnoreCase) ||
+                        (index[path].HasSource
+                            ? IsMatchingSourceCredential(path, sourceIdentity.Platform, sourceIdentity.ProjectId, sourceIdentity.FileId)
+                            : !File.Exists(Path.Combine(path, "svl-source.json")) && !File.Exists(Path.Combine(path, ".source.json"))))
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
                 if (!TryBuildCompositeInstalledModTree(
@@ -6651,10 +6673,12 @@ public sealed class ModpackInstallService
                     continue;
                 }
 
-                var parentSource = ReadSourceCredentialNode(resolvedParentDirectory) ??
-                                   group.Select(item => item.Source)
-                                       .FirstOrDefault(source => source != null)?
-                                       .DeepClone() as JsonObject;
+                if (!string.Equals(resolvedParentDirectory, parentDirectory, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(ReadTextFileWithBom(Path.Combine(parentDirectory, "svl-source.json")),
+                        index[parentDirectory].SourceText, StringComparison.Ordinal))
+                    continue;
+
+                var parentSource = index[parentDirectory].Source?.DeepClone() as JsonObject;
                 if (parentSource == null)
                 {
                     continue;
@@ -6690,12 +6714,19 @@ public sealed class ModpackInstallService
                     _ => new List<string>(),
                     StringComparer.OrdinalIgnoreCase);
                 childrenByParent[resolvedParentDirectory].AddRange(childDirectories);
-                WriteNestedSourceCredentialTree(
-                    modsPath,
-                    resolvedParentDirectory,
-                    parentSource,
-                    childrenByParent,
-                    allDirectories);
+                try
+                {
+                    WriteNestedSourceCredentialTree(
+                        modsPath,
+                        resolvedParentDirectory,
+                        parentSource,
+                        childrenByParent,
+                        allDirectories);
+                }
+                finally
+                {
+                    index.RefreshSources(allDirectories);
+                }
             }
         }
         catch
@@ -6703,6 +6734,7 @@ public sealed class ModpackInstallService
             // 旧来源修复是增强性的兼容迁移；单个实例目录异常不应阻断
             // Mod 管理页加载或其它实例操作。
         }
+        return index;
     }
 
     private static bool IsManifestNestedContentPackOf(
