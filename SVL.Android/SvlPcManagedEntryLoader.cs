@@ -40,7 +40,7 @@ internal sealed class SvlPcManagedEntryLoader : IDisposable
             throw new InvalidOperationException("资源源目录与 SVL 私有游戏版本路径不一致。");
     }
 
-    public void Prepare(string? smapiPath, Action<string> report, Func<bool>? shouldCancel = null)
+    public void Prepare(string? smapiPath, Action<string> report, Func<bool>? shouldCancel = null, string? trialMods = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
@@ -70,7 +70,7 @@ internal sealed class SvlPcManagedEntryLoader : IDisposable
         if (smapiPath != null)
         {
             report("正在准备独立 SMAPI 实例");
-            _smapi = new PcSmapiHost(_gameRoot, smapiPath, report);
+            _smapi = new PcSmapiHost(_gameRoot, smapiPath, report, trialMods);
             Metrics.Mark(PcSessionMetrics.Stage.EntryAdapted);
         }
         // 在后台线程完成托管类型解析与 SMAPI SCore 构造，仍不创建 Game、图形 Surface 或音频设备。

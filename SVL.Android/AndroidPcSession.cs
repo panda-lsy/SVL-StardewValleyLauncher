@@ -30,7 +30,7 @@ internal static class AndroidPcSession
                SteamMobileDepotInstallPaths.HasGameLayout(path);
     }
 
-    public static void Start(string root, string id, bool smapi = false, bool debug = true, string? version = null)
+    public static void Start(string root, string id, bool smapi = false, bool debug = true, string? version = null, Guid? trial = null)
     {
         var activity = MainActivity.Current ?? throw new InvalidOperationException("请返回启动器后重试。");
         if (!AndroidSvlStorage.HasAllFilesAccess())
@@ -43,6 +43,7 @@ internal static class AndroidPcSession
         intent.PutExtra(PcGameHostProbeActivity.ExtraDebug, debug);
         intent.PutExtra(PcGameHostProbeActivity.ExtraSmapi, smapi);
         if (smapi) intent.PutExtra(PcGameHostProbeActivity.ExtraVersion, version);
+        if (trial.HasValue) intent.PutExtra(PcGameHostProbeActivity.ExtraTrial, trial.Value.ToString("N"));
         MobileLaunchTheme.Attach(intent);
         global::SVL.Avalonia.Services.DebugConsoleService.Instance.Append(
             smapi ? $"准备启动 PC SMAPI 实例：{version}" : "准备启动 Steam PC 原版");

@@ -14,6 +14,8 @@ public static class PcSmapiStatus
     internal static PcSessionMetrics? Metrics;
     internal static string? BaseDirectory;
     internal static string? InstanceDirectory;
+    internal static string? TrialMods;
+    internal static string ModsOf(string instance) => TrialMods ?? Path.Combine(instance, "Mods");
     private static readonly PcSmapiLoadSlices LoadSlices = new(ResumeOnMainLoop);
     private static global::Android.OS.Handler? _handler;
 
@@ -57,7 +59,7 @@ public static class PcSmapiStatus
     {
         if (pattern == "*.*" && depth == SearchOption.AllDirectories &&
             Metrics is { BeforeFirstDraw: true } && InstanceDirectory is { } instance &&
-            path == Path.Combine(instance, "Mods"))
+            path == PcSmapiStatus.ModsOf(instance))
         {
             var started = System.Diagnostics.Stopwatch.StartNew();
             var walkStart = DateTime.UtcNow;
@@ -99,7 +101,7 @@ public static class PcSmapiStatus
     {
         lock (IndexGate)
             if (!_finished && _json == null)
-                Volatile.Write(ref _json, new PcStartupJson(Path.Combine(instance, "Mods"),
+                Volatile.Write(ref _json, new PcStartupJson(PcSmapiStatus.ModsOf(instance),
                     compactReads: !PcStartupOptions.Disabled("SmallReads"),
                     dataReads: !PcStartupOptions.Disabled("DataReads")));
     }
@@ -119,7 +121,7 @@ public static class PcSmapiStatus
             _json?.QueuePacks(files);
             if (AppContext.TryGetSwitch("SVL.DisablePngWarmup", out var off) && off) return;
             if (global::Android.App.Application.Context.CacheDir?.AbsolutePath is { } cache)
-                Volatile.Write(ref _png, new PcStartupPng(Path.Combine(instance, "Mods"), cache, files,
+                Volatile.Write(ref _png, new PcStartupPng(PcSmapiStatus.ModsOf(instance), cache, files,
                     compactReads: !PcStartupOptions.Disabled("SmallReads"),
                     cachePixels: !PcStartupOptions.Disabled("PixelReuse") && !DisableCopies));
         }
@@ -129,7 +131,7 @@ public static class PcSmapiStatus
     {
         if (Volatile.Read(ref _validationFiles) is not { } files || InstanceDirectory is not { } instance)
             return null;
-        var index = PcModFileWalk.TryIndex(Path.Combine(instance, "Mods"), root,
+        var index = PcModFileWalk.TryIndex(PcSmapiStatus.ModsOf(instance), root,
             Volatile.Read(ref _snapshot)?.FilesFor(root) ?? files);
         if (index != null)
         {
@@ -309,9 +311,10 @@ internal sealed class PcSmapiHost : IDisposable
     private MethodInfo? _runMethod;
     private FieldInfo? _gameField;
 
-    public PcSmapiHost(string gameRoot, string instance, Action<string> report)
+    public PcSmapiHost(string gameRoot, string instance, Action<string> report, string? trialMods = null)
     {
         _instance = instance;
+        PcSmapiStatus.TrialMods = trialMods;
         _libraries = Path.Combine(instance, "smapi-internal");
         _report = report;
         var source = File.ReadAllBytes(Path.Combine(instance, PcSmapiInstance.Entry));
@@ -443,7 +446,7 @@ internal sealed class PcSmapiHost : IDisposable
         var watch = System.Diagnostics.Stopwatch.StartNew();
         _report("正在构造 SMAPI 核心");
         _core = (IDisposable)Activator.CreateInstance(type, Members, null,
-            [Path.Combine(_instance, "Mods"), false, null], null)!;
+            [PcSmapiStatus.ModsOf(_instance), false, null], null)!;
 #if SVL_A7_PCSMAPI_HARMONY || SVL_PCSMAPI_HARMONY
         TryInstallManifestProbe();
 #endif
@@ -530,7 +533,7 @@ internal sealed class PcSmapiHost : IDisposable
     private static bool CheckDirectManifest(DirectoryInfo __0, DirectoryInfo __1, ref bool __result)
     {
         var instance = PcSmapiStatus.InstanceDirectory;
-        if (instance is null || !string.Equals(__0.FullName, Path.Combine(instance, "Mods"), StringComparison.Ordinal)
+        if (instance is null || !string.Equals(__0.FullName, PcSmapiStatus.ModsOf(instance), StringComparison.Ordinal)
             || !PcModFolderProbe.HasDirectManifest(__0, __1)) return true;
         PcSmapiStatus.Metrics?.RecordManifestHit();
         __result = false;
@@ -682,7 +685,7 @@ internal sealed class PcSmapiHost : IDisposable
             PcSmapiStatus.Report = null;
             PcSmapiStatus.FinishIndexes();
             PcSmapiStatus.Metrics = null;
-            PcSmapiStatus.BaseDirectory = PcSmapiStatus.InstanceDirectory = null;
+            PcSmapiStatus.BaseDirectory = PcSmapiStatus.InstanceDirectory = PcSmapiStatus.TrialMods = null;
             AssemblyLoadContext.Default.Resolving -= Resolve;
         }
     }

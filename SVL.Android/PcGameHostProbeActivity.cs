@@ -25,6 +25,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
     public const string ExtraGameDirectory = "svl.pc.gameDirectory";
     public const string ExtraDebug = "svl.pc.debug";
     public const string ExtraSmapi = "svl.pc.smapi";
+    internal const string ExtraTrial = "svl.pc.trial";
     public const string ExtraVersion = "svl.pc.version";
     // 两项仅用于主动发起的隔离实验，不代表 PC 游戏兼容层已通过验收。
     public const string ExtraTryGameRunner = "svl.pc.tryGameRunner";
@@ -70,6 +71,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         var directory = Intent?.GetStringExtra(ExtraGameDirectory);
         var smapi = _smapiSession = Intent?.GetBooleanExtra(ExtraSmapi, false) == true;
         var version = Intent?.GetStringExtra(ExtraVersion);
+        var trial = Intent?.GetStringExtra(ExtraTrial);
         var execute = Intent?.GetBooleanExtra(ExtraTryGameRunner, false) == true;
         PcSmapiLogBuffer.Clear();
         if (AndroidSvlStorage.HasAllFilesAccess())
@@ -122,11 +124,25 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                         throw new IOException("Steam Base 缺失或已移动，请重新选择版本。");
                     var instance = smapi ? PcSmapiInstance.Resolve(candidate, version) : null;
                     var versionDir = instance ?? candidate;
+                    string? trialMods = null;
+                    if (trial != null)
+                    {
+                        if (instance == null || !Guid.TryParseExact(trial, "N", out var run))
+                            throw new IOException("无效的 SMAPI 排障请求。");
+                        trialMods = global::SVL.Avalonia.Services.ModTrial.Resolve(
+                            System.IO.Path.Combine(instance, "Mods"), run);
+                        var count = Directory.EnumerateFiles(trialMods, "manifest.json", SearchOption.AllDirectories).Count();
+                        overlay.Report($"排障副本 · {count} 份清单，请勿载入个人存档");
+                        PcSmapiLogBuffer.Session?.Write("SVL", $"SVL.Trial manifests={count}");
+                    }
+                    if (instance != null)
+                        PcSmapiLogBuffer.Session?.Write("SVL", global::SVL.Avalonia.Services.ModRescueLog.InstanceMarker(
+                            System.IO.Path.Combine(instance, "Mods")));
                     displayPath = PcDisplayOptions.GetVersionOptionsPath(versionDir);
                     loadedDisplay = PcDisplayOptions.LoadEffective(versionDir, globalDisplayPath);
-                    if (instance is not null && PcSmapiInstance.TryRemoveEmptyStaging(instance))
+                    if (trial == null && instance is not null && PcSmapiInstance.TryRemoveEmptyStaging(instance))
                         overlay.Report("已清理历史空 Mod 暂存目录");
-                    if (instance is not null && PcSmapiInstance.TryIsolateDownloadCache(instance))
+                    if (trial == null && instance is not null && PcSmapiInstance.TryIsolateDownloadCache(instance))
                         overlay.Report("已整理实例下载缓存");
                     overlay.Report("正在挂载 Base 游戏资源");
                     content = new SvlPcGameContentSource(candidate);
@@ -140,7 +156,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
 #if SVL_PC_PREVIEW
                     if (smapi) loader.Metrics.EnableErrorGroups();
 #endif
-                    loader.Prepare(instance, overlay.Report, () => IsFinishing || IsDestroyed);
+                    loader.Prepare(instance, overlay.Report, () => IsFinishing || IsDestroyed, trialMods);
                     if (IsFinishing || IsDestroyed) return;
                     overlay.Report("正在读取触控配置");
                     profiles = PcTouchProfiles.Load(profilePath);

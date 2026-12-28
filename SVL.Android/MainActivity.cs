@@ -43,6 +43,7 @@ public sealed class MainActivity : AvaloniaMainActivity<MobileApp>
         if (NoBackupFilesDir?.AbsolutePath is { } privateDir)
             global::SVL.Core.Platform.Services.FarmPairing.PrivateDirectory = Path.Combine(privateDir, "FarmLink");
         global::SVL.Avalonia.ViewModels.VersionSettingsPageViewModel.ScanFarmQr = AndroidFarmScanner.ScanAsync;
+        global::SVL.Avalonia.Services.ModRescueLog.MobileDirectory = AndroidSvlStorage.LogsPath;
         BeginLog();
         SVL.Avalonia.Services.MobileNavigationTrace.Sink =
             message =>
