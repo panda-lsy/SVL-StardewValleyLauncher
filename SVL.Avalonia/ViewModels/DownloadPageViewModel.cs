@@ -8369,7 +8369,7 @@ public partial class DownloadPageViewModel : ObservableObject
         }
     }
 
-    private void RefreshGamePathState()
+    internal void RefreshGamePathState()
     {
         var settings = _settingsStore.Load();
         var preferred = settings.PreferredInstancePath?.Trim();

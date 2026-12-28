@@ -691,6 +691,7 @@
                             Command="{Binding BatchUpdateModsCommand}"
                             IsVisible="{Binding HasUpdatableMods}"
                             IsEnabled="{Binding IsCheckingModUpdates, Converter={x:Static BoolConverters.Not}}" />
+                    <Button Classes="toolbarAction" Content="故障自救" Command="{Binding InspectModsCommand}" IsEnabled="{Binding !IsScanningMods}" />
                     <Button Classes="toolbarAction" Content="检测冲突" Command="{Binding DetectModConflictsCommand}" IsEnabled="{Binding CanDetectModConflicts}" />
                     <Button Classes="toolbarAction" Content="检测汉化" Command="{Binding CheckAllModsLocalizationCommand}" IsEnabled="{Binding IsCheckingLocalization, Converter={x:Static BoolConverters.Not}}" />
                     <Button Classes="toolbarAction" Content="刷新选中汉化" Command="{Binding RefreshSelectedLocalizationCommand}" IsEnabled="{Binding IsCheckingLocalization, Converter={x:Static BoolConverters.Not}}" />
@@ -706,6 +707,56 @@
                     <Button Classes="toolbarAction" Content="全选" Command="{Binding ToggleAllSelectionCommand}" />
                     <Button Classes="toolbarAction" Content="刷新" Command="{Binding ReloadModsCommand}" />
                   </WrapPanel>
+                </StackPanel>
+              </Border>
+
+              <Border Classes="hintCard" Padding="14,12" IsVisible="{Binding RescueOpen}">
+                <StackPanel Spacing="8">
+                  <Grid ColumnDefinitions="*,Auto,Auto">
+                    <TextBlock Classes="sectionTitle" Text="Mod 故障自救中心" TextWrapping="Wrap" VerticalAlignment="Center" />
+                    <Button Grid.Column="1" Content="重新检查" Command="{Binding RefreshRescueCommand}" IsEnabled="{Binding !RescueBusy}" />
+                    <Button Grid.Column="2" Content="收起" Command="{Binding CloseRescueCommand}" Margin="6,0,0,0" />
+                  </Grid>
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="{Binding RescueSummary}" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" />
+                    <ComboBox Grid.Column="1" SelectedIndex="{Binding RescueFilter, Mode=TwoWay}" IsVisible="{Binding HasRescueIssues}" Margin="6,0,0,0">
+                      <ComboBoxItem Content="全部问题" />
+                      <ComboBoxItem Content="前置依赖" />
+                      <ComboBoxItem Content="安装异常" />
+                      <ComboBoxItem Content="日志报错" />
+                    </ComboBox>
+                  </Grid>
+                  <TextBlock Text="该分类暂无问题。" IsVisible="{Binding EmptyRescueFilter}" />
+                  <TextBlock Text="{Binding RescueLogStatus}" FontSize="12" Opacity="0.8" TextWrapping="Wrap" />
+                  <StackPanel Spacing="5" IsVisible="{Binding TrialsAvailable}">
+                    <TextBlock Text="{Binding TrialStatus}" TextWrapping="Wrap" />
+                    <WrapPanel IsEnabled="{Binding !RescueBusy}">
+                      <Button Content="安全模式启动" Command="{Binding StartSafeCommand}" IsVisible="{Binding !TrialActive}" Margin="0,0,8,4" />
+                      <Button Content="自动二分排障" Command="{Binding BisectCommand}" IsVisible="{Binding !TrialActive}" Margin="0,0,8,4" />
+                      <Button Content="本轮正常" Command="{Binding TrialPassedCommand}" IsVisible="{Binding TrialCanJudge}" Margin="0,0,8,4" />
+                      <Button Content="复现故障" Command="{Binding TrialFailedCommand}" IsVisible="{Binding TrialCanJudge}" Margin="0,0,8,4" />
+                      <Button Content="重试本轮" Command="{Binding RetryTrialCommand}" IsVisible="{Binding TrialCanRetry}" Margin="0,0,8,4" />
+                      <Button Content="结束排障" Command="{Binding EndTrialCommand}" IsVisible="{Binding TrialActive}" Margin="0,0,8,4" />
+                    </WrapPanel>
+                  </StackPanel>
+                  <ProgressBar Height="3" IsVisible="{Binding RescueBusy}" IsIndeterminate="{Binding RescueBusy}" />
+                  <ItemsControl ItemsSource="{Binding RescueRows}" IsEnabled="{Binding !RescueBusy}">
+                    <ItemsControl.ItemTemplate>
+                      <DataTemplate x:DataType="vm:RescueRow">
+                        <Border BorderThickness="0,1,0,0" BorderBrush="{DynamicResource PanelBorderBrush}" Padding="0,8">
+                          <Grid ColumnDefinitions="*,Auto">
+                            <StackPanel Spacing="4">
+                              <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                              <TextBlock Text="{Binding Detail}" TextWrapping="Wrap" FontSize="13" Opacity="0.85" />
+                            </StackPanel>
+                            <Button Grid.Column="1" Content="{Binding ActionLabel}" IsVisible="{Binding HasAction}"
+                                    Command="{Binding Action}" VerticalAlignment="Center" Margin="8,0,0,0" />
+                          </Grid>
+                        </Border>
+                      </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                  </ItemsControl>
+                  <Button Content="显示更多" IsVisible="{Binding HasMoreRescueRows}" Command="{Binding MoreRescueRowsCommand}" />
                 </StackPanel>
               </Border>
 

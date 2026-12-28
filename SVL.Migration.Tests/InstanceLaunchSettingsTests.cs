@@ -15,6 +15,76 @@ namespace SVL.Migration.Tests;
 public sealed class InstanceLaunchSettingsTests
 {
     [TestMethod]
+    public async Task ModRescuePanel_UsesScannedContentPacksAndClearsStaleActions()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-rescue-ui-");
+        try
+        {
+            var game = root.CreateSubdirectory("game");
+            var folder = game.CreateSubdirectory("Mods/Pack");
+            File.WriteAllText(Path.Combine(folder.FullName, "manifest.json"),
+                """{"Name":"Pack","UniqueID":"test.pack","Version":"1.0","ContentPackFor":{"UniqueID":"Test.Framework"},"Dependencies":[{"UniqueID":"Optional.Lib","IsRequired":false}]}""");
+            var session = HeadlessUnitTestSession.GetOrStartForAssembly(typeof(AvaloniaUiSmokeTests).Assembly);
+            await session.Dispatch<bool>(async () =>
+            {
+                var store = new AppUserSettingsStore(root.CreateSubdirectory("config").FullName);
+                store.Save(new AppUserSettings { PreferredInstancePath = game.FullName });
+                var vm = CreateViewModel(store, root.CreateSubdirectory("data").FullName);
+                vm.IsSmapiInstance = true;
+                var view = new SVL.Avalonia.Views.VersionSettingsPageView { DataContext = vm };
+                var window = new Window { Width = 900, Height = 390, Content = view };
+                try
+                {
+                    window.Show();
+                    vm.SwitchToModManage();
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    while (vm.IsScanningMods) await Task.Delay(10, timeout.Token);
+                    window.UpdateLayout();
+                    var button = view.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "故障自救"));
+                    Assert.IsTrue(button.IsEffectivelyVisible);
+                    Assert.AreSame(vm.InspectModsCommand, button.Command);
+                    await vm.InspectModsCommand.ExecuteAsync(null);
+                    window.UpdateLayout();
+                    Assert.AreEqual(1, vm.RescueRows.Count, vm.RescueSummary);
+                    var row = vm.RescueRows.Single();
+                    Assert.AreEqual("搜索前置", row.ActionLabel);
+                    var action = view.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, row.ActionLabel));
+                    Assert.AreSame(row.Action, action.Command);
+                    var query = "";
+                    vm.RescueSearchRequested += s => query = s;
+                    await row.Action.ExecuteAsync(null);
+                    Assert.AreEqual("Framework", query);
+                    query = "";
+                    File.WriteAllText(Path.Combine(game.CreateSubdirectory("Mods/Broken").FullName, "manifest.json"), "{broken");
+                    File.WriteAllText(Path.Combine(game.CreateSubdirectory("Mods/Modpack").FullName, "manifest.json"),
+                        """{"name":"Some Pack","manifestType":"minecraftModpack","files":[]}""");
+                    await vm.ReloadModsCommand.ExecuteAsync(null);
+                    Assert.IsFalse(vm.RescueOpen);
+                    await row.Action.ExecuteAsync(null);
+                    Assert.AreEqual("", query);
+                    await vm.InspectModsCommand.ExecuteAsync(null);
+                    Assert.AreEqual(2, vm.RescueRows.Count, vm.RescueSummary);
+                    Assert.IsTrue(vm.RescueRows.Any(r => r.Title.Contains("Broken") && !r.HasAction));
+                    vm.RescueFilter = 2;
+                    Assert.AreEqual(1, vm.RescueRows.Count);
+                    StringAssert.Contains(vm.RescueRows[0].Title, "Broken");
+                    vm.RescueFilter = 3;
+                    Assert.IsTrue(vm.EmptyRescueFilter);
+                    vm.RescueFilter = 0;
+                    Assert.AreEqual(2, vm.RescueRows.Count);
+                    window.Content = null;
+                    window.UpdateLayout();
+                    Assert.IsFalse(vm.RescueOpen);
+                    Assert.IsFalse(vm.TrialsAvailable);
+                }
+                finally { window.Close(); }
+                return true;
+            }, CancellationToken.None);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [TestMethod]
     public async Task FarmPanel_BindsPrivateTestFarmAndNewBackupWithoutGame()
     {
         var root = Directory.CreateTempSubdirectory("svl-farm-ui-");
