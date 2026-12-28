@@ -10,7 +10,7 @@
         MinHeight="340"
         Title="SVL Debug Console"
         Background="{DynamicResource WindowBackgroundBrush}">
-  <Grid RowDefinitions="Auto,Auto,Auto,*" Margin="10">
+  <Grid RowDefinitions="Auto,Auto,Auto,*,Auto" Margin="10">
     <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto" Margin="0,0,0,8">
       <TextBlock Text="Debug 日志输出" FontSize="16" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" />
       <Button Grid.Column="1" Content="导出" Command="{Binding ExportCommand}" Margin="0,0,8,0" />
@@ -43,5 +43,13 @@
         </ItemsControl>
       </ScrollViewer>
     </Border>
+    <StackPanel Grid.Row="4" Margin="0,8,0,0" Spacing="4">
+      <TextBlock Text="{Binding TerminalStatus}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />
+      <Grid ColumnDefinitions="*,Auto,Auto" IsEnabled="{Binding CanSend}">
+        <TextBox x:Name="CommandInput" Text="{Binding Input, Mode=TwoWay}" Watermark="SMAPI 指令，例如 help" MaxLength="512" />
+        <Button Grid.Column="1" Content="帮助" Command="{Binding SendSmapiCommand}" CommandParameter="help" Margin="8,0,0,0" />
+        <Button Grid.Column="2" Content="发送" Command="{Binding SendSmapiCommand}" Margin="8,0,0,0" />
+      </Grid>
+    </StackPanel>
   </Grid>
 </Window>

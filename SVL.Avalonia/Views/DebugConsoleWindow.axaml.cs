@@ -1,6 +1,9 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Threading;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using SVL.Avalonia.ViewModels;
 using SVL.Avalonia.Services;
 
 namespace SVL.Avalonia.Views;
@@ -25,6 +28,21 @@ public partial class DebugConsoleWindow : Window
     public DebugConsoleWindow()
     {
         InitializeComponent();
+        CommandInput.AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (DataContext is not DebugConsoleViewModel vm || !vm.CanSend || e.KeyModifiers != KeyModifiers.None) return;
+            if (e.Key == Key.Enter)
+            {
+                if (vm.SendSmapiCommand.CanExecute(null)) vm.SendSmapiCommand.Execute(null);
+            }
+            else if (e.Key is Key.Up or Key.Down)
+            {
+                vm.Recall(e.Key == Key.Up ? -1 : 1);
+                CommandInput.CaretIndex = vm.Input.Length;
+            }
+            else return;
+            e.Handled = true;
+        }, RoutingStrategies.Tunnel);
         RefreshThemeResources();
         LogScrollViewer.ScrollChanged += (_, e) =>
         {

@@ -41,10 +41,19 @@ public partial class DebugConsoleViewModel : ObservableObject, IDisposable
     {
         _consoleService = consoleService;
         _consoleService.Changed += RefreshSnapshot;
+        SmapiTerminal.Instance.Changed += SessionChanged;
+        SessionChanged();
         RefreshSnapshot();
     }
 
-    public void Dispose() => _consoleService.Changed -= RefreshSnapshot;
+    public void Dispose()
+    {
+        _consoleService.Changed -= RefreshSnapshot;
+        SmapiTerminal.Instance.Changed -= SessionChanged;
+        _session = null;
+        _history.Clear();
+        PanelReset();
+    }
 
     partial void OnShowDebugChanged(bool value) => RefreshFiltered();
     partial void OnShowInfoChanged(bool value) => RefreshFiltered();

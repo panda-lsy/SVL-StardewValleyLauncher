@@ -8,7 +8,13 @@ public sealed class ExternalProcessService : IExternalProcessService, IProcessSt
 {
     private readonly Action<string, bool>? _smapiLog;
 
-    public ExternalProcessService(Action<string, bool>? smapiLog = null) => _smapiLog = smapiLog;
+    private readonly Action<Process>? _onSmapiStarted;
+
+    public ExternalProcessService(Action<string, bool>? smapiLog = null, Action<Process>? onSmapiStarted = null)
+    {
+        _smapiLog = smapiLog;
+        _onSmapiStarted = onSmapiStarted;
+    }
 
     public bool TryOpenUrl(string url)
     {
@@ -89,8 +95,16 @@ public sealed class ExternalProcessService : IExternalProcessService, IProcessSt
             };
             if (smapi)
             {
-                process.StartInfo.StandardOutputEncoding = Encoding.UTF8;
-                process.StartInfo.StandardErrorEncoding = Encoding.UTF8;
+                // SMAPI's managed LogManager sets both Console streams to UTF-16LE.
+                // A BOM here would become part of the first command. Native wrappers
+                // without the managed payload retain the existing UTF-8 contract.
+                Encoding encoding = File.Exists(Path.ChangeExtension(fileName, ".dll")) ||
+                    File.Exists(Path.Combine(process.StartInfo.WorkingDirectory, "StardewModdingAPI.dll"))
+                    ? new UnicodeEncoding(bigEndian: false, byteOrderMark: false)
+                    : new UTF8Encoding(false);
+                process.StartInfo.StandardInputEncoding = encoding;
+                process.StartInfo.StandardOutputEncoding = encoding;
+                process.StartInfo.StandardErrorEncoding = encoding;
                 process.OutputDataReceived += (_, e) => Forward(e.Data, false);
                 process.ErrorDataReceived += (_, e) => Forward(e.Data, true);
             }
@@ -103,6 +117,8 @@ public sealed class ExternalProcessService : IExternalProcessService, IProcessSt
             {
                 process.BeginOutputReadLine();
                 process.BeginErrorReadLine();
+                try { _onSmapiStarted?.Invoke(process); }
+                catch (Exception e) { Forward("控制台输入未连接。" + e.Message, true); }
             }
             return process;
         }
