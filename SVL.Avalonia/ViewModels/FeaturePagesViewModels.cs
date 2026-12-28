@@ -5727,6 +5727,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
     partial void OnIsModManageSectionChanged(bool value)
     {
+        if (!value) CloseRescue();
         OnPropertyChanged(nameof(ShowModScan));
         OnPropertyChanged(nameof(IsGeneralSection));
         OnPropertyChanged(nameof(ShowSelectionActionsBar));
@@ -5845,6 +5846,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
     partial void OnCurrentModManageTabChanged(ModManagePrimaryTab value)
     {
+        CloseRescue();
         CurrentPageIndex = 1;
         ClearSelection();
         InvalidateModConflictResults();
@@ -5975,6 +5977,8 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
     private void HandleModItemPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (RescueOpen && e.PropertyName is nameof(ModManageItem.IsEnabled) or nameof(ModManageItem.FullPath))
+            CloseRescue();
         if (string.Equals(e.PropertyName, nameof(ModManageItem.IsEnabled), StringComparison.Ordinal))
         {
             InvalidateModConflictResults();
@@ -7971,6 +7975,8 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
     private async Task ReloadModsCoreAsync(int generation)
     {
+        CloseRescue();
+        _scannedModsRoot = null;
         InvalidateModConflictResults();
 
         foreach (var existingItem in Mods)
@@ -8042,14 +8048,19 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             return;
         }
 
+        var applyTimer = System.Diagnostics.Stopwatch.StartNew();
         foreach (var item in scanResult.Items)
         {
             AttachModItem(item);
             Mods.Add(item);
         }
 
+        var beforeHierarchy = applyTimer.ElapsedMilliseconds;
         BuildModHierarchyWithScannedCredentials(modsPath, scanResult.SourceCredentialsByPath);
+        var hierarchyMs = applyTimer.ElapsedMilliseconds - beforeHierarchy;
         BuildDisplayDependenciesForMods(scanResult.DependencyEntriesByPath);
+        _scannedModsRoot = modsPath;
+        _unreadableMods = scanResult.Unreadable;
 
         LoadAndApplyTags(modsPath);
         foreach (var backupItem in scanResult.BackupItems)
@@ -8068,19 +8079,41 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             ? "当前实例 Mods 目录为空"
             : $"已加载 {Mods.Count} 个 Mod（启用 {Mods.Count(item => item.IsEnabled)} / 禁用 {Mods.Count(item => !item.IsEnabled)}）";
         RefreshModManageHint();
+        if (OperatingSystem.IsAndroid())
+            DebugConsoleService.Instance.Append($"SVL.ModListReady count={Mods.Count} parents={Mods.Count(m => m.IsCompositeParent)} " +
+                $"children={Mods.Count(m => m.IsChildMod)} hierarchyMs={hierarchyMs} applyMs={applyTimer.ElapsedMilliseconds}");
     }
 
     private static ModScanResult ScanModDirectories(string modsPath)
     {
         // 兼容旧版已安装数据：修复凭证、递归扫描目录以及读取 JSON 均在后台执行，
         // 避免切入 Mod 管理页时阻塞 Avalonia UI 线程。
-        ModpackInstallService.RepairCompositeSourceCredentials(modsPath);
+        var scanTimer = System.Diagnostics.Stopwatch.StartNew();
+        var index = ModpackInstallService.ScanAndRepairSources(modsPath);
+        var sourceMs = scanTimer.ElapsedMilliseconds;
 
         var items = new List<ModManageItem>();
         var dependencyEntriesByPath = new Dictionary<string, List<(string UniqueId, string MinimumVersion, bool IsRequired, string Note)>>(StringComparer.OrdinalIgnoreCase);
         var sourceCredentialsByPath = new Dictionary<string, LocalSourceMetadata?>(StringComparer.OrdinalIgnoreCase);
 
-        var modDirectories = EnumerateCandidateModDirectories(modsPath)
+        var metadata = new Dictionary<string, LocalSourceMetadata?>(OperatingSystem.IsWindows()
+            ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        LocalSourceMetadata? ReadSource(string path)
+        {
+            path = Path.TrimEndingDirectorySeparator(path);
+            if (metadata.TryGetValue(path, out var cached))
+                return cached;
+
+            if (!index.TryGet(path, out var folder) || folder == null)
+                return metadata[path] = TryReadSourceCredential(path);
+
+            var source = folder.SourceText is { } text ? ParseSvlSourceMetadata(text) : null;
+            return metadata[path] = source ?? (folder.HasLegacy ? TryReadLegacyDotSource(path) : null);
+        }
+
+        var unreadable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var visible = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var modDirectories = IndexedModCandidates(index, ReadSource, visible, unreadable)
             .Select(path => new
             {
                 Path = path,
@@ -8091,6 +8124,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             .ThenBy(item => NormalizeFolderName(item.FolderName!), StringComparer.OrdinalIgnoreCase)
             .ToList();
 
+        var candidatesMs = scanTimer.ElapsedMilliseconds;
         foreach (var directory in modDirectories)
         {
             var modDirectory = directory.Path;
@@ -8098,7 +8132,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             var isEnabled = !IsDisabledFolderName(folderName);
             var actualName = NormalizeFolderName(folderName);
 
-            var manifestPath = FindManifestPath(modDirectory);
+            var manifestPath = visible.Contains(modDirectory) ? index[modDirectory].ManifestPath : null;
             var displayName = actualName;
             var version = "未知版本";
             var author = string.Empty;
@@ -8110,30 +8144,29 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             var nexusModsProjectId = string.Empty;
             var gitHubRepository = string.Empty;
             var localizationUpdatedAt = string.Empty;
+            string rescueEntry = "", rescueMinimum = "", rescueVersion = "";
             var dependencies = new List<(string UniqueId, string MinimumVersion, bool IsRequired, string Note)>();
 
-            if (!string.IsNullOrWhiteSpace(manifestPath) && File.Exists(manifestPath))
+            if (manifestPath != null && index[modDirectory].Manifest is { } manifestRoot)
             {
                 try
                 {
-                    using var doc = TryReadManifestDocument(manifestPath);
-                    if (doc != null)
-                    {
-                        var manifestRoot = doc.RootElement;
-                        displayName = FirstNonEmpty(GetJsonStringFlexibleByCandidates(manifestRoot, "Name"), displayName);
-                        uniqueId = FirstNonEmpty(GetJsonStringFlexibleByCandidates(manifestRoot, "UniqueID", "UniqueId"), uniqueId);
-                        version = FirstNonEmpty(GetManifestVersion(manifestRoot), version);
-                        author = FirstNonEmpty(GetJsonStringFlexibleByCandidates(manifestRoot, "Author"), author);
-                        description = FirstNonEmpty(GetJsonStringFlexibleByCandidates(manifestRoot, "Description"), description);
+                    displayName = FirstNonEmpty(GetJsonStringFlexibleByCandidates(manifestRoot, "Name"), displayName);
+                    uniqueId = FirstNonEmpty(GetJsonStringFlexibleByCandidates(manifestRoot, "UniqueID", "UniqueId"), uniqueId);
+                    version = FirstNonEmpty(GetManifestVersion(manifestRoot), version);
+                    author = FirstNonEmpty(GetJsonStringFlexibleByCandidates(manifestRoot, "Author"), author);
+                    description = FirstNonEmpty(GetJsonStringFlexibleByCandidates(manifestRoot, "Description"), description);
 
-                        ParseModDependencies(manifestRoot, dependencies);
-                        TryResolveSourceFromUpdateKeys(
-                            manifestRoot,
-                            ref curseforgeProjectId,
-                            ref nexusModsProjectId,
-                            ref gitHubRepository,
-                            ref updateSource);
-                    }
+                    rescueEntry = GetJsonStringByCandidates(manifestRoot, "EntryDll");
+                    rescueMinimum = GetJsonStringByCandidates(manifestRoot, "MinimumApiVersion");
+                    rescueVersion = version;
+                    ParseModDependencies(manifestRoot, dependencies);
+                    TryResolveSourceFromUpdateKeys(
+                        manifestRoot,
+                        ref curseforgeProjectId,
+                        ref nexusModsProjectId,
+                        ref gitHubRepository,
+                        ref updateSource);
                 }
                 catch
                 {
@@ -8141,10 +8174,10 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
                 }
             }
 
-            var sourceCredential = TryReadSourceCredential(modDirectory);
+            var sourceCredential = ReadSource(modDirectory);
             var isCompositeParent = sourceCredential?.IsParentMod == true;
             var isInheritedModpackSource = !isCompositeParent &&
-                                           IsInheritedModpackSource(modDirectory, sourceCredential);
+                                           IsInheritedFromSource(modDirectory, sourceCredential, ReadSource);
             var parentReference = sourceCredential?.ParentMod;
             var sourceDisplayName = displayName;
             var sourceDescription = description;
@@ -8181,6 +8214,10 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             {
                 DisplayName = displayName,
                 Version = version,
+                RescueHasManifest = !string.IsNullOrWhiteSpace(manifestPath),
+                RescueEntryDll = rescueEntry,
+                RescueMinimumApi = rescueMinimum,
+                RescueVersion = rescueVersion,
                 Author = author,
                 Description = description,
                 DirectoryName = actualName,
@@ -8231,7 +8268,12 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         }
 
         var backupItems = ScanBackupItems(modsPath);
-        return new ModScanResult(items, dependencyEntriesByPath, sourceCredentialsByPath, backupItems);
+        if (OperatingSystem.IsAndroid())
+            DebugConsoleService.Instance.Append($"SVL.ModListScan count={items.Count} sourceMs={sourceMs} " +
+                $"candidatesMs={candidatesMs - sourceMs} detailsMs={scanTimer.ElapsedMilliseconds - candidatesMs} " +
+                $"totalMs={scanTimer.ElapsedMilliseconds} dirs={index.Count} manifests={index.ManifestCount} " +
+                $"sources={metadata.Count} reloaded={index.RepairedFiles}");
+        return new ModScanResult(items, dependencyEntriesByPath, sourceCredentialsByPath, backupItems, unreadable.ToArray());
     }
 
     private void ReloadExportModItems()
@@ -9168,7 +9210,18 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
                 return null;
             }
 
-            var json = ReadTextFileWithBom(path);
+            return ParseSvlSourceMetadata(ReadTextFileWithBom(path));
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static LocalSourceMetadata? ParseSvlSourceMetadata(string json)
+    {
+        try
+        {
             var metadata = JsonSerializer.Deserialize<LocalSourceMetadata>(json, s_sourceJsonOptions);
             if (metadata == null)
             {
@@ -10110,7 +10163,13 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
     private static bool IsInheritedModpackSource(
         string modDirectory,
-        LocalSourceMetadata? credential)
+        LocalSourceMetadata? credential) =>
+        IsInheritedFromSource(modDirectory, credential, TryReadSourceCredential);
+
+    private static bool IsInheritedFromSource(
+        string modDirectory,
+        LocalSourceMetadata? credential,
+        Func<string, LocalSourceMetadata?> readSource)
     {
         if (credential == null)
         {
@@ -10126,7 +10185,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         {
             var parentCredential = TryReadReferencedParentSourceCredential(
                 modDirectory,
-                credential.ParentMod.RelativePath);
+                credential.ParentMod.RelativePath, readSource);
             return !HasDistinctIndependentSourceCredential(credential, parentCredential);
         }
 
@@ -10146,7 +10205,8 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
     private static LocalSourceMetadata? TryReadReferencedParentSourceCredential(
         string modDirectory,
-        string relativePath)
+        string relativePath,
+        Func<string, LocalSourceMetadata?> readSource)
     {
         if (string.IsNullOrWhiteSpace(modDirectory) || string.IsNullOrWhiteSpace(relativePath))
         {
@@ -10188,7 +10248,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
                 return null;
             }
 
-            return TryReadSourceCredential(parentPath);
+            return readSource(parentPath);
         }
         catch
         {
@@ -11193,7 +11253,46 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         return (clauses, keywords, excludedKeywords);
     }
 
-    private static IEnumerable<string> EnumerateCandidateModDirectories(string modsPath)
+    private static IEnumerable<string> EnumerateCandidateModDirectories(string modsPath) =>
+        ScanCandidateModDirectories(modsPath, null);
+
+    // Repair visits nested packs even below a valid root. The list instead stops at
+    // the first visible Mod in each branch, including old wrapper-only parents.
+    private static IEnumerable<string> IndexedModCandidates(
+        ModDirectoryIndex index,
+        Func<string, LocalSourceMetadata?> readSource,
+        HashSet<string> visible,
+        HashSet<string> unreadable)
+    {
+        var results = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var pending = new Stack<ModDirectoryIndex.Folder>();
+        foreach (var root in index.Roots)
+        {
+            if (IsTransientModDirectory(root.Path)) continue;
+            pending.Push(root);
+            while (pending.TryPop(out var folder))
+            {
+                if (folder.ManifestPath is { } path)
+                {
+                    if (folder.Manifest is { } manifest && IsVisibleManifest(path, manifest, folder.HasNestedManifest))
+                    {
+                        visible.Add(folder.Path);
+                        results.Add(folder.Path);
+                        continue;
+                    }
+                    RecordIndexedManifest(folder.Path, folder.Manifest, unreadable);
+                }
+
+                foreach (var child in folder.Children)
+                    pending.Push(child);
+            }
+            if (!visible.Contains(root.Path) && readSource(root.Path)?.IsParentMod == true)
+                results.Add(root.Path);
+        }
+        return results;
+    }
+
+    private static IEnumerable<string> ScanCandidateModDirectories(string modsPath, HashSet<string>? unreadable)
     {
         string[] topLevelDirectories;
         try
@@ -11214,7 +11313,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             List<string> manifestDirectories;
             try
             {
-                manifestDirectories = FindManifestDirectories(directory);
+                manifestDirectories = FindManifestDirectories(directory, unreadable);
             }
             catch
             {
@@ -11285,12 +11384,21 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         try
         {
             using var document = TryReadManifestDocument(manifestPath);
-            if (document == null || document.RootElement.ValueKind != JsonValueKind.Object)
-            {
-                return false;
-            }
+            return document != null && IsVisibleManifest(manifestPath, document.RootElement);
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
-            var root = document.RootElement;
+    private static bool IsVisibleManifest(string manifestPath, JsonElement root, bool? hasNested = null)
+    {
+        try
+        {
+            if (root.ValueKind != JsonValueKind.Object)
+                return false;
+
             if (string.IsNullOrWhiteSpace(GetJsonStringFlexibleByCandidates(root, "Name", "name")))
             {
                 return false;
@@ -11307,7 +11415,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
                 TryGetJsonPropertyIgnoreCase(root, "EntryDll", out _) ||
                 TryGetJsonPropertyIgnoreCase(root, "ContentPackFor", out _) ||
                 TryGetJsonPropertyIgnoreCase(root, "UpdateKeys", out _);
-            if (!hasPackageShape && !hasStrongModIdentity && HasNestedManifest(manifestPath))
+            if (!hasPackageShape && !hasStrongModIdentity && (hasNested ?? HasNestedManifest(manifestPath)))
             {
                 return false;
             }
@@ -11613,6 +11721,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             item.ParentModName = string.Empty;
         }
 
+        var references = new CompositeReferenceIndex(itemsByPath);
         // 子目录上的 parentMod 引用是最可靠的关系来源。
         foreach (var child in Mods.ToList())
         {
@@ -11628,7 +11737,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
                 credential.ParentMod.RelativePath,
                 credential.ParentMod.Name,
                 credential.ParentMod.Id,
-                itemsByPath);
+                references);
             if (string.IsNullOrWhiteSpace(parentPath))
             {
                 continue;
@@ -11672,7 +11781,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
                     childReference.RelativePath,
                     childReference.Name,
                     childReference.UniqueId,
-                    itemsByPath,
+                    references,
                     parent.FullPath);
                 if (string.IsNullOrWhiteSpace(childPath) ||
                     !itemsByPath.TryGetValue(NormalizeModPathKey(childPath), out var child))
@@ -11850,12 +11959,50 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         return IsPathUnderDirectoryOrEqual(candidate, root) ? candidate : null;
     }
 
+    // Build only on a stale reference. Keep the original list order when an ID and
+    // a name match different Mods, including synthesized parents added mid-pass.
+    private sealed class CompositeReferenceIndex(IReadOnlyDictionary<string, ModManageItem> items)
+    {
+        private readonly Dictionary<string, List<(int Order, ModManageItem Item)>> _byAlias =
+            new(StringComparer.OrdinalIgnoreCase);
+        private int _indexed;
+        private string[]? _roots;
+
+        internal IReadOnlyDictionary<string, ModManageItem> Items => items;
+
+        internal IEnumerable<ModManageItem> Candidates(string id, string name)
+        {
+            if (_indexed < items.Count)
+            {
+                foreach (var item in items.Values.Skip(_indexed))
+                {
+                    foreach (var key in new[] { item.UniqueId, item.DirectoryName, item.DisplayName, item.FolderName })
+                    {
+                        if (string.IsNullOrWhiteSpace(key)) continue;
+                        if (!_byAlias.TryGetValue(key, out var matches))
+                            _byAlias[key] = matches = [];
+                        if (matches.Count == 0 || matches[^1].Order != _indexed)
+                            matches.Add((_indexed, item));
+                    }
+                    _indexed++;
+                }
+            }
+
+            var ids = _byAlias.GetValueOrDefault(id);
+            var names = _byAlias.GetValueOrDefault(name);
+            return (ids ?? []).Concat(names ?? []).DistinctBy(pair => pair.Order)
+                .OrderBy(pair => pair.Order).Select(pair => pair.Item);
+        }
+
+        internal string[] Roots(string modsPath) => _roots ??= Directory.GetDirectories(modsPath);
+    }
+
     private static string? ResolveCompositeReferencePathWithIdentity(
         string modsPath,
         string relativePath,
         string? expectedName,
         string? expectedUniqueId,
-        IReadOnlyDictionary<string, ModManageItem> knownItems,
+        CompositeReferenceIndex references,
         string? requiredParentPath = null)
     {
         var candidate = ResolveCompositeReferencePath(modsPath, relativePath);
@@ -11869,7 +12016,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
                 candidate,
                 expectedName,
                 expectedUniqueId,
-                knownItems))
+                references.Items))
         {
             return candidate;
         }
@@ -11878,7 +12025,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         // 加载的 manifest 项中按 UniqueID，再按 Name 找回真实磁盘目录。
         var expectedId = (expectedUniqueId ?? string.Empty).Trim();
         var expectedDisplayName = (expectedName ?? string.Empty).Trim();
-        foreach (var item in knownItems.Values)
+        foreach (var item in references.Candidates(expectedId, expectedDisplayName))
         {
             if (string.IsNullOrWhiteSpace(item.FullPath) ||
                 !Directory.Exists(item.FullPath) ||
@@ -11914,7 +12061,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         {
             try
             {
-                var directory = Directory.GetDirectories(modsPath)
+                var directory = references.Roots(modsPath)
                     .FirstOrDefault(path =>
                         string.Equals(
                             Path.GetFileName(path),
@@ -12016,7 +12163,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             : Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
     }
 
-    private static List<string> FindManifestDirectories(string rootDirectory)
+    private static List<string> FindManifestDirectories(string rootDirectory, HashSet<string>? unreadable)
     {
         var manifestDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (string.IsNullOrWhiteSpace(rootDirectory) || !Directory.Exists(rootDirectory))
@@ -12063,6 +12210,8 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
                 manifestDirectories.Add(current);
                 continue;
             }
+            if (unreadable != null)
+                RecordUnrecognizedManifest(Path.Combine(current, "manifest.json"), unreadable);
 
             string[] subDirectories;
             try
@@ -16324,7 +16473,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         List<ModManageItem> Items,
         Dictionary<string, List<(string UniqueId, string MinimumVersion, bool IsRequired, string Note)>> DependencyEntriesByPath,
         Dictionary<string, LocalSourceMetadata?> SourceCredentialsByPath,
-        List<ModManageItem> BackupItems);
+        List<ModManageItem> BackupItems, string[] Unreadable);
 
     private sealed class LocalSourceMetadata
     {

@@ -48,6 +48,7 @@ public partial class VersionSettingsPageView : UserControl
 
     private void UnbindVm()
     {
+        _boundVm?.LeaveRescue();
         _boundVm?.LeaveFarmSync();
         if (_boundVm is not null)
             _boundVm.PropertyChanged -= OnVmPropertyChanged;

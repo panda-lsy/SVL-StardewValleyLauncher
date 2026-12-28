@@ -327,6 +327,13 @@ public partial class MainWindowViewModel : ObservableObject
         VersionSettingsPage.OpenDetailsRequested += HandleOpenDetailsFromModManage;
         VersionSettingsPage.BatchUpdateModsRequested += HandleBatchUpdateModsRequested;
         VersionSettingsPage.ModUpdateRequested += HandleModUpdateRequested;
+        VersionSettingsPage.RescueSearchRequested += keyword =>
+        {
+            DownloadPage.RefreshGamePathState();
+            DownloadPage.SelectedCategory = Models.DownloadCategory.Mods;
+            DownloadPage.ModSearchText = keyword;
+            NavigateToPage("下载", DownloadPage, pushCurrentToBackStack: true);
+        };
         InstanceSettingsPage = new InstanceSettingsPageViewModel(_settingsStore, dialogService);
         LaunchPage.NavigateToInstancesRequested += HandleNavigateToInstances;
         LaunchPage.NavigateToVersionSettingsRequested += HandleNavigateToVersionSettings;
