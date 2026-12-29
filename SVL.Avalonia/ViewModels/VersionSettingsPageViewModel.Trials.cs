@@ -39,14 +39,14 @@ public sealed partial class VersionSettingsPageViewModel
             TrialCanRetry = _round is { Finished: false };
             TrialCanJudge = TrialCanRetry && !_round!.Safe;
             TrialStatus = _round == null
-                ? $"安全模式不加载 Mod。二分排障按必需前置分为 {plan.Size} 组，建议先确认空载正常。"
+                ? $"安全模式不加载 Mod。二分排障按配套组件和必需前置分为 {plan.Size} 组，建议先确认空载正常。"
                 : plan.Describe(_round);
         }
         catch (Exception)
         {
             TrialActive = true;
             TrialCanRetry = TrialCanJudge = false;
-            TrialStatus = "Mod 已变化或进度损坏，请结束排障后重新开始。";
+            TrialStatus = "Mod 或分组规则已变化，或进度已失效。请结束排障后重新开始。";
         }
     }
 
