@@ -33,4 +33,5 @@ public interface IPlatformDialogBridge
     Task<string?> PickSaveFilePathAsync(string title, string suggestedFileName,
         IReadOnlyList<FilePickerFileType>? types = null) => Task.FromResult<string?>(null);
     Task<string> CompleteSaveFilePathAsync(string localPath) => Task.FromResult(localPath);
+    void ReleasePickedFile(string path) { }
 }

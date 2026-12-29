@@ -5288,7 +5288,8 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
     public bool CanToggleCurrentPageSelection => FilteredMods.Count > 0;
 
-    public bool ShowSelectionActionsBar => IsModManageSection && ShowSelectionActions;
+    public bool ShowSelectionActionsBar => IsModManageSection && ShowSelectionActions &&
+        !(OperatingSystem.IsAndroid() && ProfilesOpen && IsModsTab);
 
     public string CurrentInstanceFolderPath => ResolveCurrentInstancePath();
 
@@ -5977,7 +5978,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
     private void HandleModItemPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (RescueOpen && e.PropertyName is nameof(ModManageItem.IsEnabled) or nameof(ModManageItem.FullPath))
+        if ((RescueOpen || ProfilesOpen) && e.PropertyName is nameof(ModManageItem.IsEnabled) or nameof(ModManageItem.FullPath))
             CloseRescue();
         if (string.Equals(e.PropertyName, nameof(ModManageItem.IsEnabled), StringComparison.Ordinal))
         {

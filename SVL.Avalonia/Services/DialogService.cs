@@ -1101,6 +1101,8 @@ public sealed class DialogService
         return await PickSaveFilePathAsync(owner, title, suggestedFileName, fileTypes);
     }
 
+    internal void ReleasePickedFile(string path) => PlatformDialogBridge?.ReleasePickedFile(path);
+
     /// <summary>Finalize an Android SAF destination after the caller has written its local staging file.</summary>
     public Task<string> CompleteSaveFilePathAsync(string localPath) =>
         PlatformDialogBridge is { } bridge

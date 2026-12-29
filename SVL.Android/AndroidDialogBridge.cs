@@ -421,10 +421,13 @@ internal sealed class AndroidDialogBridge(
                     FileShare.None, 131072, useAsync: true);
                 var buffer = new byte[131072];
                 long total = 0;
+                bool profile = types?.Contains(global::SVL.Avalonia.ViewModels.VersionSettingsPageViewModel.ProfileJsonType) == true;
                 int count;
                 while ((count = await source.ReadAsync(buffer)) > 0)
                 {
                     total += count;
+                    if (profile && total > 16L * 1024 * 1024)
+                        throw new InvalidDataException("配置方案文件超过 16 MiB。");
                     if (total > 4L * 1024 * 1024 * 1024)
                         throw new InvalidDataException("所选文件超过 4 GiB。");
                     await destination.WriteAsync(buffer.AsMemory(0, count));
@@ -437,6 +440,17 @@ internal sealed class AndroidDialogBridge(
                 throw;
             }
         }
+    }
+
+    public void ReleasePickedFile(string path)
+    {
+        // Only a staged SAF copy belongs to us. Never delete the picker's original.
+        var cache = global::Android.App.Application.Context.CacheDir?.AbsolutePath;
+        var folder = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (cache == null || folder == null || Path.GetDirectoryName(folder) != Path.Combine(cache, "selected-files")
+            || !Guid.TryParseExact(Path.GetFileName(folder), "N", out _)) return;
+        try { File.Delete(path); Directory.Delete(folder); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     public async Task<string?> PickSaveFilePathAsync(

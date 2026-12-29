@@ -104,6 +104,7 @@ public sealed partial class VersionSettingsPageViewModel
     [RelayCommand]
     private void CloseRescue()
     {
+        CloseProfiles();
         ResetTrialView();
         _rescueGeneration++;
         RescueOpen = RescueBusy = HasMoreRescueRows = false;
