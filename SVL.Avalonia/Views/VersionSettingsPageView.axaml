@@ -707,6 +707,8 @@
                     <Button Classes="toolbarAction" Content="配置方案" Command="{Binding OpenProfilesCommand}" IsEnabled="{Binding !IsScanningMods}" />
                     <Button Classes="toolbarAction" Content="依赖分析" Command="{Binding AnalyzeDependenciesCommand}" IsEnabled="{Binding !IsScanningMods}" />
                     <Button Classes="toolbarAction" Content="回滚上次安装" Command="{Binding RollbackLastInstallCommand}" IsEnabled="{Binding !IsScanningMods}" />
+                    <Button Classes="toolbarAction" Content="整合包增量更新" Command="{Binding PreviewPackUpdateCommand}" IsEnabled="{Binding !IsScanningMods}" />
+                    <Button Classes="toolbarAction" Content="取消增量更新" Command="{Binding CancelPackUpdateCommand}" IsVisible="{Binding IsPackUpdating, FallbackValue=False}" />
                     <Button Classes="toolbarAction" Content="故障自救" Command="{Binding InspectModsCommand}" IsEnabled="{Binding !IsScanningMods}" />
                     <Button Classes="toolbarAction" Content="检测冲突" Command="{Binding DetectModConflictsCommand}" IsEnabled="{Binding CanDetectModConflicts}" />
                     <Button Classes="toolbarAction" Content="检测汉化" Command="{Binding CheckAllModsLocalizationCommand}" IsEnabled="{Binding IsCheckingLocalization, Converter={x:Static BoolConverters.Not}}" />
