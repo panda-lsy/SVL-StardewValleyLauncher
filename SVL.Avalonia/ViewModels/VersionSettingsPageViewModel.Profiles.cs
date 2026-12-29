@@ -18,7 +18,13 @@ public sealed partial class VersionSettingsPageViewModel
     [ObservableProperty] private bool _includeProfileConfigs;
     public static readonly FilePickerFileType ProfileJsonType = new("SVL 配置方案 JSON")
         { Patterns = ["*.json"], MimeTypes = ["application/json", "text/json"] };
-    partial void OnProfileIndexChanged(int value) => IncludeProfileConfigs = false;
+    partial void OnProfileIndexChanged(int value)
+    {
+        IncludeProfileConfigs = false;
+        ProfileDiffText = "";
+        if (CompareProfileIndex == value && value >= 0)
+            CompareProfileIndex = Array.FindIndex(_profiles, p => p != _profiles.ElementAtOrDefault(value));
+    }
     [ObservableProperty] private string _profileName = "";
     [ObservableProperty] private string _profileStatus = "";
     [ObservableProperty] private string[] _profileChoices = [];
@@ -33,6 +39,8 @@ public sealed partial class VersionSettingsPageViewModel
         _profileOperation = null;
         ProfileBusy = ProfilesOpen = false;
         ProfileChoices = [];
+        ProfileDiffText = "";
+        CompareProfileIndex = -1;
         _profiles = [];
         ProfileIndex = -1;
         IncludeProfileConfigs = false;
@@ -77,6 +85,17 @@ public sealed partial class VersionSettingsPageViewModel
                 throw new IOException("请先选择一个方案。");
             var name = ProfileName;
             var mods = Mods.Where(m => m.RescueHasManifest).Select(DescribeRescueMod).ToArray();
+            ProfileDiffText = "";
+            if (action == "compare")
+            {
+                await CompareProfilesAsync(store, current!, mods, operation.Token, Current);
+                return;
+            }
+            if (action is "repair" or "zip")
+            {
+                await RepairProfileAsync(store, current!, mods, action == "zip", operation.Token, Current);
+                return;
+            }
             if (action == "export")
             {
                 bool include = IncludeProfileConfigs;
@@ -109,7 +128,7 @@ public sealed partial class VersionSettingsPageViewModel
                 }
                 ProfileStatus = $"「{current.Name}」副本占用 {space.Bytes / 1048576d:N2} MiB · {space.Files:N0} 个文件。";
                 if (!await _dialogService.ShowConfirmAsync("清理方案副本",
-                    $"{ProfileStatus}\n保留方案和 {space.Configs} 份 config.json。副本中的其他文件和自定义修改将被删除，下次启动从原 Mod 重建。原 Mod 和存档不变。") || !Current()) return;
+                    $"{ProfileStatus}\n保留方案和 {space.Configs} 份 config.json。副本中的其他文件和自定义修改将被删除，下次启动从原 Mod 和保留的补齐文件重建。原 Mod 和存档不变。") || !Current()) return;
                 ProfileStatus = "正在保留配置并清理副本…";
                 await Task.Run(() =>
                 {
@@ -131,7 +150,7 @@ public sealed partial class VersionSettingsPageViewModel
                 }
                 finally { _dialogService.ReleasePickedFile(path); }
                 if (!Current() || !await _dialogService.ShowConfirmAsync("导入配置方案",
-                    $"「{import.Name}」包含 {import.Mods.Length} 个 Mod 和 {import.Configs?.Count ?? 0} 份独立配置。仅使用本机已启用的 Mod，自动补齐所需前置。同名方案将另存，原 Mod 不变。请仅导入可信文件。") || !Current()) return;
+                    $"「{import.Name}」包含 {import.Mods.Length} 个 Mod 和 {import.Configs?.Count ?? 0} 份独立配置。优先使用本机已启用的 Mod。缺失项可在导入后点「自动补齐」。同名方案将另存，原 Mod 不变。请仅导入可信文件。") || !Current()) return;
             }
             var checkedPaths = Mods.Where(m => m.IsSelected).Select(m => m.FullPath).ToHashSet(StringComparer.Ordinal);
             var selected = Mods.Where(m => m.RescueHasManifest && (m.IsSelected ||
@@ -139,7 +158,10 @@ public sealed partial class VersionSettingsPageViewModel
                 .Select(m => m.UniqueId.Trim()).ToArray();
             if (action == "select")
             {
-                var chosen = store.Select(mods, current!.Ids).Select(m => m.Path).ToHashSet(StringComparer.Ordinal);
+                var installed = mods.Select(m => m.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (current!.Ids.Any(id => !installed.Contains(id)))
+                    throw new IOException("清单含实例中没有的 Mod。已在方案内补齐的项目只能随方案启动，无法在原列表勾选。");
+                var chosen = store.Select(mods, current.Ids).Select(m => m.Path).ToHashSet(StringComparer.Ordinal);
                 foreach (var mod in Mods) mod.IsSelected = chosen.Contains(mod.FullPath);
                 ProfileStatus = $"已勾选 {chosen.Count} 个目录，可调整后另存为新方案。";
                 return;
@@ -174,21 +196,26 @@ public sealed partial class VersionSettingsPageViewModel
                     "checked" => store.Create(name, mods, selected, operation.Token),
                     "rename" => store.Edit(current!.Key, name, token: operation.Token),
                     "archive" => store.Edit(current!.Key, archive: !current.Archived, token: operation.Token),
-                    "import" => store.Import(import!, mods, operation.Token),
+                    "import" => store.Import(import!, mods, operation.Token, allowPending: true),
                     "list" => null,
                     _ => throw new InvalidOperationException()
                 };
                 return (Rows: store.Read().OrderBy(p => p.Archived).ToArray(), Saved: saved);
             }, operation.Token);
             if (!Current()) return;
-            _profiles = result.Rows;
-            ProfileChoices = _profiles.Select(p => $"{(p.Archived ? "[已归档] " : "")}{p.Name} · {p.Ids.Length} 个 Mod").ToArray();
-            ProfileIndex = result.Saved == null ? (_profiles.Length == 0 ? -1 : 0) :
-                Array.FindIndex(_profiles, p => p.Key == result.Saved.Key);
+            ShowProfiles(result.Rows, result.Saved?.Key);
             ProfileName = "";
             ProfileStatus = result.Saved == null
-                ? "仅使用已启用的 Mod，自动加入配套组件与必需前置。"
+                ? "新方案从已启用的 Mod 创建。导入的缺失项可从本机缓存或 ZIP 补齐。"
                 : $"已{(result.Saved.Archived ? "归档" : "保存")}「{result.Saved.Name}」 · {result.Saved.Ids.Length} 个 Mod";
+            if (import != null && result.Saved != null)
+            {
+                var active = mods.Where(m => m.Enabled && !ModRescue.HasDisabledParent(root, m.Path))
+                    .Select(m => m.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var missing = result.Saved.Ids.Where(id => !active.Contains(id)).ToArray();
+                if (missing.Length > 0)
+                    ProfileStatus += $" · 缺失或停用 {missing.Length} 项，请先自动补齐：{string.Join("、", missing.Take(5))}";
+            }
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested) { }
         catch (Exception ex)

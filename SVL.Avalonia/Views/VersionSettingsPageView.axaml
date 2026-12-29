@@ -347,6 +347,19 @@
                     </ComboBox.ItemTemplate>
                   </ComboBox>
                   <TextBlock Text="{Binding CurrentFarm.Description}" TextWrapping="Wrap" />
+                  <StackPanel Spacing="6" IsVisible="{Binding ShowFarmProfiles}" IsEnabled="{Binding !FarmBusy}">
+                    <TextBlock Text="{Binding FarmBindingText}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                    <Grid ColumnDefinitions="*,Auto">
+                      <ComboBox ItemsSource="{Binding FarmProfileLabels}" SelectedIndex="{Binding FarmProfileIndex, Mode=TwoWay}"
+                                HorizontalAlignment="Stretch" Margin="0,0,6,0" />
+                      <Button Grid.Column="1" Content="绑定方案" Command="{Binding FarmProfileCommand}" CommandParameter="bind" />
+                    </Grid>
+                    <WrapPanel IsVisible="{Binding HasFarmBinding}">
+                      <Button Content="首页使用绑定方案" Command="{Binding FarmProfileCommand}" CommandParameter="use" Margin="0,0,6,4" />
+                      <Button Content="解除绑定" Command="{Binding FarmProfileCommand}" CommandParameter="unbind" Margin="0,0,0,4" />
+                    </WrapPanel>
+                    <TextBlock Classes="muted" Text="仅在本机此实例生效。绑定不会修改存档或自动读档，归档方案会解除绑定。" TextWrapping="Wrap" />
+                  </StackPanel>
                   <WrapPanel>
                     <Button Content="立即备份" Command="{Binding BackupFarmCommand}" IsEnabled="{Binding CurrentFarm.Valid}" Margin="0,0,6,4" />
                     <Button Content="导出存档" Command="{Binding ExportFarmCommand}" IsEnabled="{Binding CurrentFarm.Valid}" Margin="0,0,6,4" />
@@ -765,10 +778,20 @@
                     <WrapPanel>
                       <Button Classes="toolbarAction" Content="导入方案" Command="{Binding OperateProfileCommand}" CommandParameter="import" />
                       <Button Classes="toolbarAction" Content="导出方案" Command="{Binding OperateProfileCommand}" CommandParameter="export" />
+                      <Button Classes="toolbarAction" Content="自动补齐" Command="{Binding OperateProfileCommand}" CommandParameter="repair" />
+                      <Button Classes="toolbarAction" Content="从 ZIP 补齐" Command="{Binding OperateProfileCommand}" CommandParameter="zip" />
                       <Button Classes="toolbarAction" Content="清理副本" Command="{Binding OperateProfileCommand}" CommandParameter="clean" />
                       <CheckBox Content="导出时附带 config.json" IsChecked="{Binding IncludeProfileConfigs}" VerticalAlignment="Center" Margin="6,0" />
                     </WrapPanel>
+                    <Grid ColumnDefinitions="*,Auto">
+                      <ComboBox ItemsSource="{Binding ProfileChoices}" SelectedIndex="{Binding CompareProfileIndex, Mode=TwoWay}"
+                                PlaceholderText="选择对比方案" HorizontalAlignment="Stretch" Margin="0,0,6,0" />
+                      <Button Grid.Column="1" Content="对比差异" Command="{Binding OperateProfileCommand}" CommandParameter="compare" />
+                    </Grid>
                   </StackPanel>
+                  <ScrollViewer MaxHeight="180" IsVisible="{Binding HasProfileDiff}" HorizontalScrollBarVisibility="Disabled">
+                    <TextBlock Text="{Binding ProfileDiffText}" TextWrapping="Wrap" />
+                  </ScrollViewer>
                   <TextBlock Text="{Binding ProfileStatus}" TextWrapping="Wrap" />
                   <TextBlock Classes="muted" Text="首次启动会复制所选 Mod。不同方案的配置相互独立，共用本实例存档。归档会保留副本。" TextWrapping="Wrap" />
                 </StackPanel>

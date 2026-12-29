@@ -340,6 +340,11 @@ public partial class MainWindowViewModel : ObservableObject
         LaunchPage.NavigateToModManageRequested += HandleNavigateToModManage;
         VersionSettingsPage.InstanceContextChanged += HandleInstanceContextChanged;
         VersionSettingsPage.SmapiInstallTaskCreated += HandleSmapiInstallTaskCreated;
+        VersionSettingsPage.RequestBoundProfile += async (root, key, slot) =>
+        {
+            NavigateToPage("启动", LaunchPage, clearBackStack: true);
+            await LaunchPage.ChooseBoundProfileAsync(root, key, slot);
+        };
         VersionSettingsPage.RequestReturnToLaunch += () => NavigateToPage("启动", LaunchPage, clearBackStack: true);
         InstancesPage.InstanceActivated += HandleInstanceActivated;
         InstancesPage.InstanceMetadataChanged += () => LaunchPage.RefreshFromSettingsAndEnvironment();
@@ -1230,6 +1235,8 @@ public partial class MainWindowViewModel : ObservableObject
         }
 
         var watch = System.Diagnostics.Stopwatch.StartNew();
+        if (ReferenceEquals(viewModel, LaunchPage)) LaunchPage.RefreshHomeProfiles();
+        else if (ReferenceEquals(CurrentPageViewModel, LaunchPage)) LaunchPage.CancelProfilePreparation();
         CurrentPage = page;
         CurrentPageViewModel = viewModel;
         if (OperatingSystem.IsAndroid()) MobileNavigationTrace.Stage("navigation-switch", watch.Elapsed.TotalMilliseconds);
