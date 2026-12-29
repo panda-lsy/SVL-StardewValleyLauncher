@@ -7990,9 +7990,11 @@ public partial class DownloadPageViewModel : ObservableObject
         }
 
         // 普通 Mod 同样要区分“下载完成”和“安装完成”。
+        var confirmedReplacements = new Dictionary<string, string>();
+        var confirmedRoot = GetCurrentModsPath();
         if (task.SkipConflictPrompt)
         {
-            var backupResult = await BackupExistingModsBeforeInstallAsync(task);
+            var backupResult = await BackupExistingModsBeforeInstallAsync(task, confirmedReplacements);
             if (!backupResult.Success)
             {
                 task.FailedDetails = backupResult.ErrorMessage;
@@ -8006,7 +8008,7 @@ public partial class DownloadPageViewModel : ObservableObject
                 return;
             }
         }
-        else if (!await ConfirmModOverwriteBeforeInstallAsync(task))
+        else if (!await ConfirmModOverwriteBeforeInstallAsync(task, confirmedReplacements))
         {
             task.SetState(DownloadTaskState.Cancelled, "已取消覆盖安装");
             task.CanRetry = false;
@@ -8018,25 +8020,41 @@ public partial class DownloadPageViewModel : ObservableObject
             return;
         }
 
-        task.Progress = 0;
-        task.SetState(DownloadTaskState.Installing, "安装中");
-        TaskStateChanged?.Invoke(task);
-        EmitLog($"下载完成，进入安装阶段: {task.OutputFilePath}");
+        using var modInstallCts = new CancellationTokenSource();
+        _runningTaskCancellationSources[task] = modInstallCts;
+        DownloadInstallResult installResult;
+        try
+        {
+            task.CanCancel = true;
+            task.Progress = 0;
+            task.SetState(DownloadTaskState.Installing, "安装中");
+            TaskStateChanged?.Invoke(task);
+            EmitLog($"下载完成，进入安装阶段: {task.OutputFilePath}");
 
-        var installResult = await _downloadInstallService.InstallAsync(
-            task.OutputFilePath,
-            task.Name,
-            sourcePlatform: task.SourcePlatform,
-            sourceProjectId: task.SourceModId,
-            sourceFileId: task.SourceFileId,
-            sourceDownloadUrl: task.SourceUrl,
-            sourceFileName: Path.GetFileName(task.OutputFilePath),
-            sourceRepository: task.SourceRepository);
+            installResult = await _downloadInstallService.InstallAsync(
+                task.OutputFilePath,
+                task.Name,
+                cancellationToken: modInstallCts.Token,
+                sourcePlatform: task.SourcePlatform,
+                sourceProjectId: task.SourceModId,
+                sourceFileId: task.SourceFileId,
+                sourceDownloadUrl: task.SourceUrl,
+                sourceFileName: Path.GetFileName(task.OutputFilePath),
+                sourceRepository: task.SourceRepository,
+                confirmedReplacements: confirmedReplacements.Keys.ToArray(),
+                confirmedModsPath: confirmedRoot, approvedSnapshots: confirmedReplacements);
+        }
+        finally
+        {
+            task.CanCancel = false;
+            _runningTaskCancellationSources.TryRemove(task, out _);
+        }
         if (!installResult.IsSuccess)
         {
             task.SetState(installResult.IsCancelled ? DownloadTaskState.Cancelled : DownloadTaskState.Failed, installResult.IsCancelled ? "安装已取消" : "安装失败（可重试）");
             task.CanRetry = true;
-            Status = $"任务失败: {task.Name}";
+            task.FailedDetails = installResult.Message;
+            Status = installResult.IsCancelled ? $"安装已取消: {task.Name}" : installResult.Message;
             TaskStateChanged?.Invoke(task);
             SaveTaskState();
             EmitLog($"安装失败: {task.Name}, 错误: {installResult.Message}");
@@ -8927,13 +8945,24 @@ public partial class DownloadPageViewModel : ObservableObject
         }
     }
 
-    private async Task<bool> ConfirmModOverwriteBeforeInstallAsync(DownloadTaskItem task)
+    private async Task<bool> ConfirmModOverwriteBeforeInstallAsync(DownloadTaskItem task, Dictionary<string, string> confirmed)
     {
         var modsPath = GetCurrentModsPath();
         var existingPaths = await GetExistingModPathsForInstallAsync(task, modsPath);
         if (existingPaths.Count == 0)
         {
             return true;
+        }
+
+        try
+        {
+            var preview = await Task.Run(() => ModInstallTransaction.CaptureApproval(existingPaths));
+            foreach (var pair in preview) confirmed.Add(pair.Key, pair.Value);
+        }
+        catch (Exception e)
+        {
+            await ShowMessageOnUiThreadAsync("无法确认覆盖", e.Message);
+            return false;
         }
 
         var summary = $"检测到 {existingPaths.Count} 个现有 Mod 将被覆盖：\n" +
@@ -8957,7 +8986,7 @@ public partial class DownloadPageViewModel : ObservableObject
             modsPath,
             existingPaths,
             replacementFolderNames,
-            task.Name);
+            task.Name, snapshotOnly: true);
         if (!backupResult.Success)
         {
             var failedName = backupResult.FailedPath == null
@@ -8993,7 +9022,7 @@ public partial class DownloadPageViewModel : ObservableObject
     }
 
     private async Task<(bool Success, string ErrorMessage, string? FailedPath, string? BackupPath)> BackupExistingModsBeforeInstallAsync(
-        DownloadTaskItem task)
+        DownloadTaskItem task, Dictionary<string, string> confirmed)
     {
         var modsPath = GetCurrentModsPath();
         var existingPaths = await GetExistingModPathsForInstallAsync(task, modsPath);
@@ -9002,12 +9031,19 @@ public partial class DownloadPageViewModel : ObservableObject
             return (true, string.Empty, null, null);
         }
 
+        try
+        {
+            var preview = await Task.Run(() => ModInstallTransaction.CaptureApproval(existingPaths));
+            foreach (var pair in preview) confirmed.Add(pair.Key, pair.Value);
+        }
+        catch (Exception e) { return (false, e.Message, existingPaths[0], null); }
+
         var replacementFolderNames = await GetReplacementFolderNamesForUpdateAsync(task, existingPaths);
         var result = await BackupExistingModPathsAsync(
             modsPath,
             existingPaths,
             replacementFolderNames,
-            task.Name);
+            task.Name, snapshotOnly: true);
         if (result.Success)
         {
             task.BackupPath = result.BackupPath ?? string.Empty;
@@ -9020,7 +9056,8 @@ public partial class DownloadPageViewModel : ObservableObject
         string? modsPath,
         IReadOnlyList<string> existingPaths,
         IReadOnlyList<string>? replacementFolderNames = null,
-        string? sourceArchiveName = null)
+        string? sourceArchiveName = null,
+        bool snapshotOnly = false)
     {
         if (string.IsNullOrWhiteSpace(modsPath))
         {
@@ -9037,7 +9074,7 @@ public partial class DownloadPageViewModel : ObservableObject
                     existingPath,
                     replacementFolderNames,
                     sourceArchiveName,
-                    out var backupPath);
+                    out var backupPath, snapshotOnly);
                 return (success, backupPath);
             });
             if (!backupResult.success)

@@ -733,6 +733,8 @@
                             IsVisible="{Binding HasUpdatableMods}"
                             IsEnabled="{Binding IsCheckingModUpdates, Converter={x:Static BoolConverters.Not}}" />
                     <Button Classes="toolbarAction" Content="配置方案" Command="{Binding OpenProfilesCommand}" IsEnabled="{Binding !IsScanningMods}" />
+                    <Button Classes="toolbarAction" Content="依赖分析" Command="{Binding AnalyzeDependenciesCommand}" IsEnabled="{Binding !IsScanningMods}" />
+                    <Button Classes="toolbarAction" Content="回滚上次安装" Command="{Binding RollbackLastInstallCommand}" IsEnabled="{Binding !IsScanningMods}" />
                     <Button Classes="toolbarAction" Content="故障自救" Command="{Binding InspectModsCommand}" IsEnabled="{Binding !IsScanningMods}" />
                     <Button Classes="toolbarAction" Content="检测冲突" Command="{Binding DetectModConflictsCommand}" IsEnabled="{Binding CanDetectModConflicts}" />
                     <Button Classes="toolbarAction" Content="检测汉化" Command="{Binding CheckAllModsLocalizationCommand}" IsEnabled="{Binding IsCheckingLocalization, Converter={x:Static BoolConverters.Not}}" />
@@ -814,6 +816,15 @@
                     </ComboBox>
                   </Grid>
                   <TextBlock Text="该分类暂无问题。" IsVisible="{Binding EmptyRescueFilter}" />
+                  <Expander Header="{Binding DependencySummary}" IsExpanded="{Binding ShowDependencyMap, Mode=TwoWay}"
+                            IsVisible="{Binding !RescueBusy}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                    <StackPanel Spacing="6">
+                      <TextBox Text="{Binding DependencyFilter}" Watermark="按名称或 UniqueID 筛选启用中的 Mod" />
+                      <ComboBox ItemsSource="{Binding DependencyChoices}" SelectedIndex="{Binding DependencyIndex, Mode=TwoWay}" HorizontalAlignment="Stretch" />
+                      <TextBlock Text="{Binding DependencyDescription}" TextWrapping="Wrap" />
+                      <TextBlock Classes="muted" Text="仅分析必需前置和内容包宿主。社区标注的不兼容与功能重复请用「检测冲突」。" TextWrapping="Wrap" />
+                    </StackPanel>
+                  </Expander>
                   <TextBlock Text="{Binding RescueLogStatus}" FontSize="12" Opacity="0.8" TextWrapping="Wrap" />
                   <StackPanel Spacing="5" IsVisible="{Binding TrialsAvailable}">
                     <TextBlock Text="{Binding TrialStatus}" TextWrapping="Wrap" />
