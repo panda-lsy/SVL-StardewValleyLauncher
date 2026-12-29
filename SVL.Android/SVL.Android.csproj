@@ -46,6 +46,8 @@
                       GeneratePathProperty="true" ExcludeAssets="compile;runtime" />
     <!-- MIT 许可的元数据/IL 重写工具；仅对用户自己导入的 DLL 在应用私有缓存中做兼容修补。 -->
     <PackageReference Include="Mono.Cecil" Version="0.11.6" GeneratePathProperty="true" />
+    <PackageReference Include="NVorbis" Version="0.10.5" GeneratePathProperty="true" />
+    <AndroidAsset Include="$(PkgNVorbis)/LICENSE" Link="Assets/licenses/NVorbis.txt" />
     <!-- LGPL-2.1: SteamKit2，使用官方 Steam Guard QR 授权会话，不复用 GPL DepotDownloader 的源代码。 -->
     <PackageReference Include="SteamKit2" Version="3.5.0" />
     <PackageReference Include="ZXing.Net" Version="0.16.11" />

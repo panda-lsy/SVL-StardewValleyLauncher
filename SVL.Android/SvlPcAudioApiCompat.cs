@@ -22,19 +22,12 @@ public sealed class SvlPcAudioCategory
 /// </summary>
 public static class SvlPcAudioApiCompat
 {
-    private sealed class CategoryRegistry
-    {
-        public Dictionary<string, int> Ids { get; } =
-            new(StringComparer.OrdinalIgnoreCase);
-    }
-
     private sealed class CueState
     {
         public float Pitch;
         public float Volume = 1f;
     }
 
-    private static readonly ConditionalWeakTable<AudioEngine, CategoryRegistry> Categories = new();
     private static readonly ConditionalWeakTable<Cue, CueState> CueStates = new();
     private static int _oggFallbackLogged;
 
@@ -49,13 +42,14 @@ public static class SvlPcAudioApiCompat
     }
 
     /// <summary>
-    /// PC MonoGame 的 OggStreamSoundEffect 在 Android MonoGame 3.8.5.1 中不存在；
-    /// 先以静音占位避免 custom OST 整合包（如 Blissful_OST）启动崩溃。
+    /// 保留 PC 版 SoundEffect 签名，实际流在 XACT 请求音轨时打开。
     /// </summary>
     public static SoundEffect CreateOggStreamSoundEffect(string filePath)
     {
-        LogOggFallbackOnce("自定义 OGG 流式音频暂以静音占位加载（Android MonoGame 不含 OggStreamSoundEffect）。");
-        return CreateSilentFallbackSoundEffect();
+        var handle = CreateSilentFallbackSoundEffect();
+        try { SvlPcVorbis.Bind(handle, filePath); }
+        catch (Exception e) { LogOggFallbackOnce($"自定义 OGG 无法注册，保留原音轨（{e.GetType().Name}）。"); }
+        return handle;
     }
 
     /// <summary>
@@ -89,16 +83,7 @@ public static class SvlPcAudioApiCompat
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         _ = engine.GetCategory(name);
-        var ids = Categories.GetOrCreateValue(engine).Ids;
-        lock (ids)
-        {
-            if (!ids.TryGetValue(name, out var id))
-            {
-                id = ids.Count;
-                ids.Add(name, id);
-            }
-            return id;
-        }
+        return engine._categoryLookup[name];
     }
 
     public static float GetPitch(Cue cue)

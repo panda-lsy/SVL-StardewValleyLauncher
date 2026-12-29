@@ -5,8 +5,7 @@ namespace SVL.Android;
 
 /// <summary>
 /// PC Stardew 对 SoundBank.AddCue/Exists/GetCueDefinition 的扩展兼容。
-/// 对已有原生 Cue 使用 Android MonoGame 官方 SoundBank，用户动态 Cue 的注册
-/// 会暂存在私有表中；完整动态 Cue 播放需要后续连到 ISoundBank.GetCue/PlayCue。
+/// 保留 CueDefinition，并将流式 OGG 交给实际的 XACT 音轨表。
 /// </summary>
 public static class SvlPcSoundBankCompat
 {
@@ -26,6 +25,7 @@ public static class SvlPcSoundBankCompat
             throw new ArgumentException("自定义音效的 Cue 名称不得为空。", nameof(definition));
         var cues = Registries.GetOrCreateValue(soundBank).Entries;
         lock (cues) cues[definition.name] = definition;
+        SvlPcVorbis.Register(soundBank, definition);
     }
 
     public static bool Exists(SoundBank soundBank, string name)

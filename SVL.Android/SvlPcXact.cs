@@ -52,6 +52,7 @@ public static class SvlPcXact
         {
             _root = null;
             _warmup = null;
+            SvlPcVorbis.Reset();
         }
     }
 
@@ -142,6 +143,7 @@ public static class SvlPcXact
             streaming = true; // XACT owns the instance and disposes it after stop/completion.
             try
             {
+                if (trackIndex < 0) return SvlPcVorbis.Open(trackIndex);
                 var track = bank.Tracks[trackIndex];
                 var file = Path.GetFileName(path);
                 var instance = new TrackStream(track, path, file, trackIndex);

@@ -56,6 +56,25 @@
             open.IsVirtual = true;
             open.IsNewSlot = true;
             module.GetType(audio + "DynamicSoundEffectInstance").IsSealed = false;
+            // The desktop host registers streamed replacements in the same XACT
+            // dictionaries as stock cues. Only expose the pinned build-local ABI.
+            var cueSound = module.GetType(audio + "XactSound");
+            cueSound.IsPublic = true;
+            cueSound.Methods.Single(m => m.IsConstructor && m.Parameters.Count == 3 &&
+                m.Parameters[0].ParameterType.FullName == audio + "SoundBank" &&
+                m.Parameters.Skip(1).All(p => p.ParameterType.FullName == "System.Int32")).IsPublic = true;
+            foreach (var name in new[] { "_categoryID", "_volume", "_useReverb" })
+            {
+                var property = cueSound.Fields.Single(f => f.Name == name);
+                property.IsPublic = true;
+                property.IsInitOnly = false;
+            }
+            foreach (var name in new[] { "_sounds", "_probabilities", "_audioengine" })
+                module.GetType(audio + "SoundBank").Fields.Single(f => f.Name == name).IsPublic = true;
+            module.GetType(audio + "AudioEngine").Fields.Single(f => f.Name == "_categoryLookup").IsPublic = true;
+            module.GetType(audio + "AudioEngine").Properties.Single(p => p.Name == "Categories").GetMethod.IsPublic = true;
+            module.GetType(audio + "AudioCategory").Methods.Single(m => m.Name == "AddSound" &&
+                m.Parameters.Count == 1 && m.Parameters[0].ParameterType.FullName == cueSound.FullName).IsPublic = true;
             // Keep the PC bridge on the same DSP settings that AudioEngine.Update consumes.
             var reverb = module.GetType(audio + "ReverbSettings");
             reverb.IsPublic = true;
