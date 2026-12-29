@@ -22,6 +22,51 @@ public sealed class ModProfilesTests
     }
 
     [TestMethod]
+    public void DefaultFollowsInstanceAndIdentityAndIsNotExported()
+    {
+        var mods = new[] { Make("Music"), Make("Other") };
+        var store = Store;
+        var first = store.Create("First", mods, ["Music"]);
+        var second = store.Create("Second", mods, ["Other"]);
+        store.SetDefault(first.Key);
+        Assert.AreEqual("Rename", store.Edit(first.Key, "Rename").Name);
+        Assert.AreEqual(first.Key, Store.Read().Single(p => p.IsDefault).Key);
+        var file = Path.Combine(_dir.FullName, "profile.json");
+        store.Export(first.Key, file, mods, false, default);
+        Assert.IsFalse(File.ReadAllText(file).Contains("IsDefault"));
+        Assert.IsFalse(store.Import(ModProfiles.ReadExchange(file), mods, default).IsDefault);
+        store.SetDefault(second.Key);
+        Assert.AreEqual(second.Key, Store.Read().Single(p => p.IsDefault).Key);
+        store.Edit(second.Key, archive: true);
+        Assert.IsFalse(Store.Read().Any(p => p.IsDefault));
+        Assert.ThrowsException<IOException>(() => store.SetDefault(second.Key));
+        store.Edit(second.Key, archive: false);
+        Assert.IsFalse(Store.Read().Any(p => p.IsDefault));
+        store.SetDefault(first.Key);
+        store.SetDefault(null);
+        Assert.IsFalse(Store.Read().Any(p => p.IsDefault));
+    }
+
+    [TestMethod]
+    public void LaunchScanDoesNotRepairOrRewriteOriginalSources()
+    {
+        var code = Make("Code");
+        var pack = Make("Pack");
+        File.WriteAllText(Path.Combine(pack.Path, "manifest.json"),
+            """{"Name":"Pack","UniqueID":"Pack","Version":"2.0","ContentPackFor":{"UniqueID":"Code"}}""");
+        File.WriteAllText(Path.Combine(code.Path, "manifest.json"),
+            """{"Name":"Code","UniqueID":"Code","Version":"2.0","EntryDll":"Code.dll"}""");
+        string[] Snapshot() => Directory.EnumerateFiles(Root, "*", SearchOption.AllDirectories)
+            .Select(f => f + File.GetLastWriteTimeUtc(f).Ticks + File.ReadAllText(f)).OrderBy(f => f).ToArray();
+        var before = Snapshot();
+        var rows = SVL.Avalonia.ViewModels.VersionSettingsPageViewModel.ScanForHomeProfile(Root, default);
+        CollectionAssert.AreEquivalent(new[] { "Pack", "Code" }, Store.Select(rows, ["Pack"]).Select(m => m.Id).ToArray());
+        Assert.ThrowsException<OperationCanceledException>(() =>
+            SVL.Avalonia.ViewModels.VersionSettingsPageViewModel.ScanForHomeProfile(Root, new CancellationToken(true)));
+        CollectionAssert.AreEqual(before, Snapshot());
+    }
+
+    [TestMethod]
     public void SavedSelectionFollowsRequirementsAndCompanionsOnly()
     {
         var code = Make("Code", "Base");

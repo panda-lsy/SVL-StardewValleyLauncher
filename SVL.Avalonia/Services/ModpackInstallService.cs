@@ -6552,10 +6552,15 @@ public sealed class ModpackInstallService
     internal static void RepairCompositeSourceCredentials(string modsPath)
         => ScanAndRepairSources(modsPath);
 
-    internal static ModDirectoryIndex ScanAndRepairSources(string modsPath)
+    internal static ModDirectoryIndex IndexModSources(string modsPath)
     {
         var roots = EnumerateTopLevelDirectoriesSafe(modsPath).ToList();
-        var index = new ModDirectoryIndex(roots, OperatingSystem.IsAndroid() && roots.Count >= 32, ManifestJsonOptions);
+        return new ModDirectoryIndex(roots, OperatingSystem.IsAndroid() && roots.Count >= 32, ManifestJsonOptions);
+    }
+
+    internal static ModDirectoryIndex ScanAndRepairSources(string modsPath)
+    {
+        var index = IndexModSources(modsPath);
         try
         {
             var installedDirectories = InstalledIn(index);

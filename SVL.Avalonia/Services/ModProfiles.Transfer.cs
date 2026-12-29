@@ -76,16 +76,14 @@ internal sealed partial class ModProfiles
         catch (JsonException) { throw new InvalidDataException("无法解析方案文件，请选择 SVL 导出的 JSON。"); }
     }
 
-    internal ModProfile Import(ModProfileFile file, RescueMod[] mods, CancellationToken token)
+    internal ModProfile Import(ModProfileFile file, RescueMod[] mods, CancellationToken token, bool allowPending = false)
     {
         token.ThrowIfCancellationRequested();
         Validate(file);
-        var installed = mods.Where(m => m.Enabled && !ModRescue.HasDisabledParent(_root, m.Path))
-            .Select(m => m.Id).ToHashSet(Ids);
-        var missing = file.Mods.Where(id => !installed.Contains(id)).ToArray();
-        if (missing.Length != 0)
-            throw new IOException($"有 {missing.Length} 个 Mod 未安装或未启用：{string.Join("、", missing.Take(5))}。请补齐并刷新后再导入。");
-        var selection = Select(mods, file.Mods);
+        var missing = new HashSet<string>(Ids);
+        var selection = Resolve(mods, file.Mods, null, missing);
+        if (missing.Count != 0 && !allowPending)
+            throw new IOException($"有 {missing.Count} 个 Mod 未安装或未启用：{string.Join("、", missing.Take(5))}。请补齐并刷新后再导入。");
         token.ThrowIfCancellationRequested();
         using var writer = LockCatalog();
         var rows = Read();
@@ -99,7 +97,7 @@ internal sealed partial class ModProfiles
             if (char.IsHighSurrogate(prefix[end - 1])) end--;
             name = prefix[..end] + suffix;
         }
-        var profile = new ModProfile(Guid.NewGuid(), NameOf(name, rows), selection.Select(m => m.Id).ToArray());
+        var profile = new ModProfile(Guid.NewGuid(), NameOf(name, rows), missing.Count > 0 ? file.Mods.Concat(missing).Distinct(Ids).ToArray() : selection.Select(m => m.Id).ToArray());
         var configs = ValidateConfigs(file.Configs, profile.Ids);
         token.ThrowIfCancellationRequested();
         if (configs.Count != 0) Save(ConfigFile(profile.Key), configs, MaxFile);
@@ -133,7 +131,7 @@ internal sealed partial class ModProfiles
         {
             token.ThrowIfCancellationRequested();
             if (!configs.TryGetValue(mod.Id, out var bytes)) continue;
-            var folder = ModFolder(Path.Combine(stage, "Mods"), mod.Path);
+            var folder = ModFolder(Path.Combine(stage, "Mods"), mod.Path, Addons(key));
             var target = ConfigPath(folder) ?? Path.Combine(folder, "config.json");
             // Always replace with a new inode. Never open an existing file for writing.
             var temp = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".tmp");
@@ -143,9 +141,9 @@ internal sealed partial class ModProfiles
         }
     }
 
-    private string ModFolder(string root, string origin)
+    private string ModFolder(string root, string origin, string? extra = null)
     {
-        var relative = Path.GetRelativePath(_root, origin);
+        var relative = Path.GetRelativePath(ModTrial.SourceRoot(_root, extra, origin), origin);
         if (Path.IsPathRooted(relative) || relative.Split(Path.DirectorySeparatorChar).Any(s => s is "." or ".." or ""))
             throw new IOException("无效的 Mod 目录。");
         Plain(root);
@@ -202,10 +200,11 @@ internal sealed partial class ModProfiles
 
     private IEnumerable<(string Id, string Path)> OriginalConfigs(ModProfile profile, RescueMod[] mods, CancellationToken token)
     {
-        foreach (var mod in Select(mods, profile.Ids))
+        var extra = Addons(profile.Key);
+        foreach (var mod in Resolve(WithAddons(extra, mods, token), profile.Ids, extra, null))
         {
             token.ThrowIfCancellationRequested();
-            if (ConfigPath(ModFolder(_root, mod.Path)) is { } path) yield return (mod.Id, path);
+            if (ConfigPath(ModFolder(ModTrial.SourceRoot(_root, extra, mod.Path), mod.Path, extra)) is { } path) yield return (mod.Id, path);
         }
     }
 

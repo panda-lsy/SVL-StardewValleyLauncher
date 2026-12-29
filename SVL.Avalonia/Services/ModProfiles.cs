@@ -7,7 +7,11 @@ using System.Threading;
 
 namespace SVL.Avalonia.Services;
 
-internal sealed record ModProfile(Guid Key, string Name, string[] Ids, bool Archived = false);
+internal sealed record ModProfile(Guid Key, string Name, string[] Ids, bool Archived = false)
+{
+    public bool IsDefault { get; init; }
+    public string[] BoundSlots { get; init; } = [];
+}
 
 // Names and mod IDs are data only. No profile-supplied string is ever used as a path.
 internal sealed partial class ModProfiles
@@ -75,10 +79,29 @@ internal sealed partial class ModProfiles
         var rows = Load<ModProfile[]>(Catalog);
         if (rows.Any(p => p == null || p.Key == Guid.Empty || string.IsNullOrWhiteSpace(p.Name)
             || p.Ids is not { Length: > 0 } || p.Ids.Any(string.IsNullOrWhiteSpace))
+            || rows.Any(p => p.BoundSlots == null || p.BoundSlots.Any(string.IsNullOrWhiteSpace)
+                || p.Archived && p.BoundSlots.Length != 0)
+            || rows.SelectMany(p => p.BoundSlots).Distinct(StringComparer.Ordinal).Count() != rows.Sum(p => p.BoundSlots.Length)
+            || rows.Count(p => p.IsDefault) > 1 || rows.Any(p => p.IsDefault && p.Archived)
             || rows.Select(p => p.Key).Distinct().Count() != rows.Length)
             throw new InvalidDataException("方案索引损坏，已保留原文件。");
         return rows;
     }
+
+    // The default belongs to this instance, never to an exported profile.
+    internal ModProfile[] SetDefault(Guid? key)
+    {
+        using var writer = LockCatalog();
+        var rows = Read();
+        if (key.HasValue && !rows.Any(row => row.Key == key && !row.Archived))
+            throw new IOException("方案已归档或不存在，请刷新后重新选择。");
+        for (var i = 0; i < rows.Length; i++)
+            rows[i] = rows[i] with { IsDefault = rows[i].Key == key };
+        Save(Catalog, rows);
+        return rows;
+    }
+
+    internal bool HasCatalog => File.Exists(Catalog);
 
     private static string NameOf(string name, IEnumerable<ModProfile> profiles)
     {
@@ -125,7 +148,9 @@ internal sealed partial class ModProfiles
         rows[i] = current with
         {
             Name = name == null ? current.Name : NameOf(name, rows.Where(p => p.Key != key)),
-            Archived = archive ?? current.Archived
+            Archived = archive ?? current.Archived,
+            IsDefault = current.IsDefault && archive != true,
+            BoundSlots = archive == true ? [] : current.BoundSlots
         };
         token.ThrowIfCancellationRequested();
         Save(Catalog, rows);
@@ -135,8 +160,11 @@ internal sealed partial class ModProfiles
     // Follow required edges only. Reuse the same indivisible groups as rescue, but
     // never include unrelated groups just because they occur earlier in the order.
     internal RescueMod[] Select(RescueMod[] mods, IEnumerable<string> requested)
+        => Resolve(mods, requested, null, null);
+
+    private RescueMod[] Resolve(RescueMod[] mods, IEnumerable<string> requested, string? extra, HashSet<string>? missing)
     {
-        var active = mods.Where(m => m.Enabled && !ModRescue.HasDisabledParent(_root, m.Path))
+        var active = mods.Where(m => m.Enabled && !ModRescue.HasDisabledParent(ModTrial.SourceRoot(_root, extra, m.Path), m.Path))
             .OrderBy(m => m.Path, StringComparer.Ordinal).ToArray();
         var groups = ModTrialGroups.Order(active, OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         var providers = active.ToLookup(m => m.Id, Ids);
@@ -146,7 +174,9 @@ internal sealed partial class ModProfiles
         while (needed.TryDequeue(out var id))
         {
             if (string.IsNullOrWhiteSpace(id)) throw new IOException("所选 Mod 缺少 UniqueID。");
-            var group = units[id].FirstOrDefault().group ?? throw new IOException($"未安装或未启用 {id}，请检查后刷新。");
+            var group = units[id].FirstOrDefault().group;
+            if (group == null && missing != null) { missing.Add(id); continue; }
+            if (group == null) throw new IOException($"未安装或未启用 {id}，请检查后刷新。");
             if (!chosen.Add(group)) continue;
             foreach (var mod in group)
             {
@@ -155,6 +185,7 @@ internal sealed partial class ModProfiles
                 foreach (var dep in mod.Requires) needed.Enqueue(dep.Id);
             }
         }
+        if (missing is { Count: > 0 }) return [];
         if (chosen.Count == 0) throw new IOException("请选择已启用的 Mod。");
         var selected = groups.Where(chosen.Contains).ToArray();
         ModTrialGroups.CheckSelection(selected, selected.Length);
@@ -163,14 +194,17 @@ internal sealed partial class ModProfiles
 
     internal Guid Prepare(Guid key, RescueMod[] mods, CancellationToken token, Action<int,int>? progress = null)
     {
+        using var writer = LockCatalog();
         var profile = Read().SingleOrDefault(p => p.Key == key && !p.Archived)
             ?? throw new IOException("请先选择未归档的方案。");
-        var selection = Select(mods, profile.Ids);
+        var extra = Addons(key);
+        mods = WithAddons(extra, mods, token);
+        var selection = Resolve(mods, profile.Ids, extra, null);
         if (selection.Length != profile.Ids.Length || !selection.Select(m => m.Id).ToHashSet(Ids).SetEquals(profile.Ids))
             throw new IOException("配套组件或前置已变化，请重新保存方案。");
         var paths = selection.Select(m => m.Path).ToHashSet(StringComparer.Ordinal);
         // Keep all manifests in the traversal exclusion set, including unselected nested mods.
-        var plan = new ModTrial(_root, mods.Select(m => paths.Contains(m.Path) ? m : m with { Enabled = false }).ToArray(), _storage);
+        var plan = new ModTrial(_root, mods.Select(m => paths.Contains(m.Path) ? m : m with { Enabled = false }).ToArray(), _storage, extra);
         var home = Path.Combine(_home, key.ToString("N"));
         token.ThrowIfCancellationRequested();
         if (!Directory.Exists(home))
@@ -204,7 +238,7 @@ internal sealed partial class ModProfiles
         foreach (var mod in selection)
         {
             token.ThrowIfCancellationRequested();
-            var relative = Path.GetRelativePath(_root, mod.Path);
+            var relative = Path.GetRelativePath(ModTrial.SourceRoot(_root, extra, mod.Path), mod.Path);
             var dest = Path.Combine(privateMods, relative);
             Plain(dest);
             if (!Directory.EnumerateFiles(dest).Any(p => Ids.Equals(Path.GetFileName(p), "manifest.json")))
