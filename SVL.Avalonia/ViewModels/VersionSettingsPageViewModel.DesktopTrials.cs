@@ -17,7 +17,7 @@ public sealed partial class VersionSettingsPageViewModel
         try
         {
             cancellation.ThrowIfCancellationRequested();
-            var mods = ModTrial.Resolve(root, run);
+            var mods = ModTrial.ResolveLaunch(root, run, out _);
             if (mods.Contains('"')) throw new IOException("排障目录包含无效字符。");
             var service = new ExternalProcessService(DebugConsoleService.Instance.AppendSmapi, SmapiTerminal.Instance.Attach);
             var process = service.TryStartProcess(exe, $"--mods-path \"{mods}\"", folder)

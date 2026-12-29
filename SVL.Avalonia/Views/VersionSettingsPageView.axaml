@@ -691,6 +691,7 @@
                             Command="{Binding BatchUpdateModsCommand}"
                             IsVisible="{Binding HasUpdatableMods}"
                             IsEnabled="{Binding IsCheckingModUpdates, Converter={x:Static BoolConverters.Not}}" />
+                    <Button Classes="toolbarAction" Content="配置方案" Command="{Binding OpenProfilesCommand}" IsEnabled="{Binding !IsScanningMods}" />
                     <Button Classes="toolbarAction" Content="故障自救" Command="{Binding InspectModsCommand}" IsEnabled="{Binding !IsScanningMods}" />
                     <Button Classes="toolbarAction" Content="检测冲突" Command="{Binding DetectModConflictsCommand}" IsEnabled="{Binding CanDetectModConflicts}" />
                     <Button Classes="toolbarAction" Content="检测汉化" Command="{Binding CheckAllModsLocalizationCommand}" IsEnabled="{Binding IsCheckingLocalization, Converter={x:Static BoolConverters.Not}}" />
@@ -707,6 +708,37 @@
                     <Button Classes="toolbarAction" Content="全选" Command="{Binding ToggleAllSelectionCommand}" />
                     <Button Classes="toolbarAction" Content="刷新" Command="{Binding ReloadModsCommand}" />
                   </WrapPanel>
+                </StackPanel>
+              </Border>
+
+              <Border Classes="hintCard" Padding="14,12" IsVisible="{Binding ProfilesOpen}">
+                <StackPanel Spacing="8">
+                  <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Classes="sectionTitle" Text="Mod 配置方案" VerticalAlignment="Center" />
+                    <Button Grid.Column="1" Content="收起" Command="{Binding CloseProfilesCommand}" />
+                  </Grid>
+                  <StackPanel Spacing="8" IsEnabled="{Binding !ProfileBusy}">
+                    <TextBox Text="{Binding ProfileName}" MaxLength="48" Watermark="填写新方案名称，或为现有方案改名" />
+                    <WrapPanel>
+                      <Button Classes="toolbarAction" Content="保存勾选" Command="{Binding OperateProfileCommand}" CommandParameter="checked" />
+                      <Button Classes="toolbarAction" Content="保存当前启用" Command="{Binding OperateProfileCommand}" CommandParameter="capture" />
+                    </WrapPanel>
+                    <ComboBox ItemsSource="{Binding ProfileChoices}" SelectedIndex="{Binding ProfileIndex, Mode=TwoWay}" HorizontalAlignment="Stretch" PlaceholderText="暂无方案，请先保存" />
+                    <WrapPanel>
+                      <Button Classes="toolbarAction" Content="用方案启动" Command="{Binding OperateProfileCommand}" CommandParameter="launch" />
+                      <Button Classes="toolbarAction" Content="载入勾选" Command="{Binding OperateProfileCommand}" CommandParameter="select" />
+                      <Button Classes="toolbarAction" Content="重命名" Command="{Binding OperateProfileCommand}" CommandParameter="rename" />
+                      <Button Classes="toolbarAction" Content="归档 / 恢复" Command="{Binding OperateProfileCommand}" CommandParameter="archive" />
+                    </WrapPanel>
+                    <WrapPanel>
+                      <Button Classes="toolbarAction" Content="导入方案" Command="{Binding OperateProfileCommand}" CommandParameter="import" />
+                      <Button Classes="toolbarAction" Content="导出方案" Command="{Binding OperateProfileCommand}" CommandParameter="export" />
+                      <Button Classes="toolbarAction" Content="清理副本" Command="{Binding OperateProfileCommand}" CommandParameter="clean" />
+                      <CheckBox Content="导出时附带 config.json" IsChecked="{Binding IncludeProfileConfigs}" VerticalAlignment="Center" Margin="6,0" />
+                    </WrapPanel>
+                  </StackPanel>
+                  <TextBlock Text="{Binding ProfileStatus}" TextWrapping="Wrap" />
+                  <TextBlock Classes="muted" Text="首次启动会复制所选 Mod。不同方案的配置相互独立，共用本实例存档。归档会保留副本。" TextWrapping="Wrap" />
                 </StackPanel>
               </Border>
 
