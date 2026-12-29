@@ -67,7 +67,7 @@ public sealed class ModpackInstallResult
 /// 整合包安装服务。承载 SVL 6 步流程和 Curseforge manifest 流程。
 /// 对齐旧架构 SvlModpackInstallTask（6 步）和 CurseforgeModpackDownloadTask（4 步安装）。
 /// </summary>
-public sealed class ModpackInstallService
+public sealed partial class ModpackInstallService
 {
     // Modpack 与 Collection 安装可能由统一下载队列并行触发，但两者会共用
     // %TEMP%/SVL/smapi/SMAPI-<version>.zip。这里必须按“版本”而不是按 Base

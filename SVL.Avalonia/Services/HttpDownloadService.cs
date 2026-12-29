@@ -19,6 +19,8 @@ public sealed class HttpDownloadService
 {
     private const int TransientDownloadRetryAttempts = 3;
 
+    // Incremental installs use their own staging area. Avoid another cache copy on this volume.
+    internal bool ProtectPackSpace { get; init; }
     private readonly AppUserSettingsStore _settingsStore;
     private readonly object _httpClientLock = new();
     private HttpClient? _httpClient;
@@ -87,7 +89,7 @@ public sealed class HttpDownloadService
         }
 
         // 缓存命中：直接复制本地缓存文件，免重复下载
-        if (settings.EnableDownloadCache)
+        if (settings.EnableDownloadCache && !ProtectPackSpace)
         {
             var cachePath = DownloadFileCache.GetCachePath(url);
             if (DownloadFileCache.TryHit(cachePath, out var cachedFile, out var cachedSize) &&
@@ -263,6 +265,8 @@ public sealed class HttpDownloadService
         CancellationToken cancellationToken)
     {
         var probe = await ProbeRangeSupportAsync(url, cancellationToken);
+        if (ProtectPackSpace)
+            ModpackInstallService.CheckPackSpace(Path.GetDirectoryName(targetPath)!, Math.Max(0,probe.TotalBytes));
 
         if (!probe.SupportsRange || probe.TotalBytes <= 0 || threadCount == 1)
         {
@@ -376,6 +380,7 @@ public sealed class HttpDownloadService
                 fileStream.SetLength(0);
             }
             fileStream.Position = downloaded;
+            long spaceCheckedThrough = downloaded;
 
             try
             {
@@ -401,6 +406,12 @@ public sealed class HttpDownloadService
                         break;
                     }
 
+                    if (ProtectPackSpace && fileStream.Position + read > spaceCheckedThrough)
+                    {
+                        const int window = 1024 * 1024;
+                        ModpackInstallService.CheckPackSpace(Path.GetDirectoryName(targetPath)!, window);
+                        spaceCheckedThrough = fileStream.Position + window;
+                    }
                     await fileStream.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
                     downloaded += read;
 
