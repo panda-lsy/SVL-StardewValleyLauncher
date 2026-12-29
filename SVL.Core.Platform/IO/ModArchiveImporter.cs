@@ -33,7 +33,7 @@ public static class ModArchiveImporter
     /// </summary>
     public static async Task<string> ImportZipToModsAsync(
         Stream source, string modsRoot, IProgress<string>? progress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, Action<string, string>? stage = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentException.ThrowIfNullOrWhiteSpace(modsRoot);
@@ -181,7 +181,8 @@ public static class ModArchiveImporter
                 await WritePackageRelationsAsync(unpacked, Path.GetFileName(destination),
                     manifestPrefix, components, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            Directory.Move(unpacked, destination);
+            if (stage == null) Directory.Move(unpacked, destination);
+            else stage(unpacked, destination);
             return destination;
         }
         finally
