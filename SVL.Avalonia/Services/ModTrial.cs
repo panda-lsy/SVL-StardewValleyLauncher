@@ -32,12 +32,21 @@ public sealed class ModTrial
     internal int Size => _groups.Length;
     internal string StateFile => Path.Combine(_home, "round.json");
 
-    internal ModTrial(string root, RescueMod[] mods, string? storage = null)
+    private readonly string? _extra;
+
+    // A profile can have a second, launcher-owned source. All other paths
+    // still go through the normal instance containment and link checks.
+    internal static string SourceRoot(string root, string? extra, string path)
+        => extra != null && Path.GetFullPath(path).StartsWith(extra + Path.DirectorySeparatorChar,
+            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ? extra : root;
+
+    internal ModTrial(string root, RescueMod[] mods, string? storage = null, string? extra = null)
     {
+        _extra = extra;
         _root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         _home = Home(_root, storage);
         _manifestDirs = mods.Select(m => Path.GetFullPath(m.Path)).ToHashSet(Paths);
-        var active = mods.Where(m => m.Enabled && !ModRescue.HasDisabledParent(_root, m.Path))
+        var active = mods.Where(m => m.Enabled && !ModRescue.HasDisabledParent(SourceRoot(_root, extra, m.Path), m.Path))
             .OrderBy(m => m.Path, StringComparer.Ordinal).ToArray();
         _active = active;
         _signature = Signature();
@@ -276,11 +285,12 @@ public sealed class ModTrial
             foreach (var mod in _groups[group - 1])
             {
                 token.ThrowIfCancellationRequested();
-                var relative = Path.GetRelativePath(_root, mod.Path);
+                var source = SourceRoot(_root, _extra, mod.Path);
+                if (source == _extra) CheckRegular(source);
+                var relative = Path.GetRelativePath(source, mod.Path);
                 var parts = relative.Split(Path.DirectorySeparatorChar);
                 if (Path.IsPathRooted(relative) || parts.Any(p => p is "." or ".."))
                     throw new IOException("Mod 路径超出实例范围。");
-                var source = _root;
                 CheckRegular(source);
                 string? candidate = null;
                 if (prior != null && cachedGroups.Contains(group))

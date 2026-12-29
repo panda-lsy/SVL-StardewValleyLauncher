@@ -7488,11 +7488,27 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         RefreshModManageHint();
     }
 
-    private static ModScanResult ScanModDirectories(string modsPath)
+    private static ModScanResult ScanModDirectories(string modsPath) =>
+        ScanModList(modsPath, repairSources: true, default);
+
+    // The launch path reads the same hierarchy and requirements, without repairing
+    // source files, attaching UI observers or mutating the Mod management collection.
+    internal static RescueMod[] ScanForHomeProfile(string root, System.Threading.CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var scan = ScanModList(root, repairSources: false, token);
+        token.ThrowIfCancellationRequested();
+        PopulateModHierarchy(root, scan.SourceCredentialsByPath, scan.Items, null);
+        PopulateDependencyLinks(scan.Items, scan.DependencyEntriesByPath);
+        token.ThrowIfCancellationRequested();
+        return scan.Items.Where(m => m.RescueHasManifest).Select(DescribeRescueMod).ToArray();
+    }
+
+    private static ModScanResult ScanModList(string modsPath, bool repairSources, System.Threading.CancellationToken token)
     {
         // 兼容旧版已安装数据：修复凭证、递归扫描目录以及读取 JSON 均在后台执行，
         // 避免切入 Mod 管理页时阻塞 Avalonia UI 线程。
-        ModpackInstallService.RepairCompositeSourceCredentials(modsPath);
+        if (repairSources) ModpackInstallService.RepairCompositeSourceCredentials(modsPath);
 
         var items = new List<ModManageItem>();
         var dependencyEntriesByPath = new Dictionary<string, List<(string UniqueId, string MinimumVersion, bool IsRequired, string Note)>>(StringComparer.OrdinalIgnoreCase);
@@ -7512,6 +7528,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
         foreach (var directory in modDirectories)
         {
+            token.ThrowIfCancellationRequested();
             var modDirectory = directory.Path;
             var folderName = directory.FolderName!;
             var isEnabled = !IsDisabledFolderName(folderName);
@@ -7657,7 +7674,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             items.Add(item);
         }
 
-        var backupItems = ScanBackupItems(modsPath);
+        var backupItems = repairSources ? ScanBackupItems(modsPath) : new List<ModManageItem>();
         return new ModScanResult(items, dependencyEntriesByPath, sourceCredentialsByPath, backupItems, unreadable.ToArray());
     }
 
@@ -8258,14 +8275,18 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
                host.EndsWith(".forgecdn.net", StringComparison.OrdinalIgnoreCase);
     }
 
-    private void BuildDisplayDependenciesForMods(IReadOnlyDictionary<string, List<(string UniqueId, string MinimumVersion, bool IsRequired, string Note)>> dependencyEntriesByPath)
+    private void BuildDisplayDependenciesForMods(IReadOnlyDictionary<string, List<(string UniqueId, string MinimumVersion, bool IsRequired, string Note)>> dependencyEntriesByPath) =>
+        PopulateDependencyLinks(Mods, dependencyEntriesByPath);
+
+    private static void PopulateDependencyLinks(IEnumerable<ModManageItem> items,
+        IReadOnlyDictionary<string, List<(string UniqueId, string MinimumVersion, bool IsRequired, string Note)>> dependencyEntriesByPath)
     {
-        var installedByUniqueId = Mods
+        var installedByUniqueId = items
             .Where(mod => !string.IsNullOrWhiteSpace(mod.UniqueId))
             .GroupBy(mod => mod.UniqueId, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
 
-        foreach (var mod in Mods)
+        foreach (var mod in items)
         {
             mod.DisplayDependencies.Clear();
 
@@ -11012,15 +11033,20 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
     private void BuildModHierarchyWithScannedCredentials(
         string modsPath,
-        IReadOnlyDictionary<string, LocalSourceMetadata?>? scannedCredentialsByPath)
+        IReadOnlyDictionary<string, LocalSourceMetadata?>? scannedCredentialsByPath) =>
+        PopulateModHierarchy(modsPath, scannedCredentialsByPath, Mods, AttachModItem);
+
+    private static void PopulateModHierarchy(string modsPath,
+        IReadOnlyDictionary<string, LocalSourceMetadata?>? scannedCredentialsByPath,
+        ICollection<ModManageItem> items, Action<ModManageItem>? attach)
     {
-        var itemsByPath = Mods
+        var itemsByPath = items
             .Where(item => !string.IsNullOrWhiteSpace(item.FullPath))
             .GroupBy(item => NormalizeModPathKey(item.FullPath), StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
 
         var credentialsByPath = new Dictionary<string, LocalSourceMetadata>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in Mods)
+        foreach (var item in items)
         {
             if (string.IsNullOrWhiteSpace(item.FullPath))
             {
@@ -11041,7 +11067,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             }
         }
 
-        foreach (var item in Mods)
+        foreach (var item in items)
         {
             item.ChildMods.Clear();
             item.IsChildMod = false;
@@ -11050,7 +11076,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         }
 
         // 子目录上的 parentMod 引用是最可靠的关系来源。
-        foreach (var child in Mods.ToList())
+        foreach (var child in items.ToList())
         {
             if (!credentialsByPath.TryGetValue(NormalizeModPathKey(child.FullPath), out var credential) ||
                 credential.ParentMod == null ||
@@ -11078,7 +11104,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
                 continue;
             }
 
-            var parent = GetOrCreateCompositeParent(
+            var parent = GetOrCreateCompositeParent(items, attach,
                 modsPath,
                 parentPath,
                 itemsByPath,
@@ -11087,7 +11113,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         }
 
         // 父目录上的 childMods 引用用于兼容旧版导出格式。
-        foreach (var parent in Mods.ToList())
+        foreach (var parent in items.ToList())
         {
             if (!credentialsByPath.TryGetValue(NormalizeModPathKey(parent.FullPath), out var credential) ||
                 credential.ChildMods == null ||
@@ -11128,7 +11154,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             }
         }
 
-        foreach (var parent in Mods.Where(item => item.IsCompositeParent && item.ChildMods.Count > 0))
+        foreach (var parent in items.Where(item => item.IsCompositeParent && item.ChildMods.Count > 0))
         {
             var orderedChildren = parent.ChildMods
                 .OrderBy(child => child.DisplayName, StringComparer.OrdinalIgnoreCase)
@@ -11152,7 +11178,8 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         }
     }
 
-    private ModManageItem? GetOrCreateCompositeParent(
+    private static ModManageItem? GetOrCreateCompositeParent(
+        ICollection<ModManageItem> items, Action<ModManageItem>? attach,
         string modsPath,
         string parentPath,
         IDictionary<string, ModManageItem> itemsByPath,
@@ -11235,8 +11262,8 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             parent.FolderTags.Add(tag);
         }
 
-        AttachModItem(parent);
-        Mods.Add(parent);
+        attach?.Invoke(parent);
+        items.Add(parent);
         itemsByPath[pathKey] = parent;
         return parent;
     }
