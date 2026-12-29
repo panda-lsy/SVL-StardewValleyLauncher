@@ -11,7 +11,10 @@ internal sealed record RescueIssue(RescueKind Kind, string Title, string Detail,
     RescueAction Action = RescueAction.None, string Target = "");
 internal sealed record RescueDependency(string Id, string Minimum);
 internal sealed record RescueMod(string Path, string Name, string OriginalName, string Id, string Version,
-    bool Enabled, string EntryDll, string MinimumApi, RescueDependency[] Requires);
+    bool Enabled, string EntryDll, string MinimumApi, RescueDependency[] Requires)
+{
+    internal string PackageParentPath { get; init; } = "";
+}
 internal sealed record RescueReport(int Enabled, RescueIssue[] Issues, string LogStatus);
 
 internal static class ModRescue
@@ -19,7 +22,7 @@ internal static class ModRescue
     private static readonly StringComparer Ids = StringComparer.OrdinalIgnoreCase;
 
     // Ignore unknown and prerelease formats rather than guessing ordering from text.
-    private static bool Below(string installed, string minimum)
+    internal static bool Below(string installed, string minimum)
     {
         static Version? Parse(string value)
         {

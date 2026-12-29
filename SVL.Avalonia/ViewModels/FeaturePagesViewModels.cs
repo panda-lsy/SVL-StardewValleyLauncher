@@ -8280,7 +8280,13 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             var distinctEntries = dependencyEntries
                 .Where(entry => !string.IsNullOrWhiteSpace(entry.UniqueId))
                 .GroupBy(entry => entry.UniqueId, StringComparer.OrdinalIgnoreCase)
-                .Select(group => group.First())
+                // The same framework can occur in ContentPackFor and Dependencies.
+                .Select(group => group.Aggregate((best, next) =>
+                {
+                    if (best.IsRequired != next.IsRequired) return next.IsRequired ? next : best;
+                    return string.IsNullOrWhiteSpace(best.MinimumVersion) ||
+                           ModRescue.Below(best.MinimumVersion, next.MinimumVersion) ? next : best;
+                }))
                 .ToList();
 
             foreach (var entry in distinctEntries)
