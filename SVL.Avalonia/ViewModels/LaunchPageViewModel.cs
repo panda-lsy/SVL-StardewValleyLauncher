@@ -15,6 +15,9 @@ public partial class LaunchPageViewModel : ObservableObject
 {
     internal string FarmDataPath { get; init; } = PcSaveLibrary.GameDataPath;
     internal Func<bool> IsFarmInUse { get; init; } = DesktopFarmSession.IsGameRunning;
+    private bool SupportsHomeProfiles => ShowModManageButton && _preferredLaunchModeToken != "vanilla";
+    public bool CanLaunchGame => HasInstances && !IsLaunching && ProfileChoiceReady;
+    private bool ProfileChoiceReady => !HomeProfilesBusy && !_catalogUnavailable && (!ShowHomeProfiles || HomeProfileIndex == 0 || SelectedProfile != null);
     private readonly IGameInstallPathLocator _gameInstallPathLocator;
     private readonly IExternalProcessService _externalProcessService;
     private readonly AppUserSettingsStore _settingsStore;
@@ -153,6 +156,7 @@ public partial class LaunchPageViewModel : ObservableObject
 
     partial void OnIsLaunchingChanged(bool value)
     {
+        NotifyProfileControls();
         RefreshStatusBanner();
     }
 
@@ -169,6 +173,7 @@ public partial class LaunchPageViewModel : ObservableObject
 
     partial void OnHasInstancesChanged(bool value)
     {
+        OnPropertyChanged(nameof(CanLaunchGame));
         OnPropertyChanged(nameof(ShowOnboardingCard));
         OnPropertyChanged(nameof(CanOpenVersionSettings));
         NotifyInstanceFlavorIconVisibilityChanged();
@@ -309,6 +314,7 @@ public partial class LaunchPageViewModel : ObservableObject
             ShowModManageButton = preferredHasSmapi;
             VersionStatus = BuildVersionStatusText(selectedIsSmapi, gameVersion, smapiVersion);
             SetInstanceIconSource(ResolveInstanceIconSource(preferredPath, selectedIsSmapi));
+            RefreshHomeProfiles();
             ActionStatus = Format("Launch.Action.LoadedInstance", InstanceName);
             return;
         }
@@ -327,6 +333,7 @@ public partial class LaunchPageViewModel : ObservableObject
             VersionStatus = Text("Launch.Instance.NoneStatus");
             ShowModManageButton = false;
             SetInstanceIconSource(ResolveNoneInstanceIcon());
+            RefreshHomeProfiles();
             ActionStatus = Text("Launch.Action.NoPathDetected");
             return;
         }
@@ -343,6 +350,7 @@ public partial class LaunchPageViewModel : ObservableObject
         ShowModManageButton = hasSmapi;
         VersionStatus = BuildVersionStatusText(hasSmapi, detectedGameVersion, detectedSmapiVersion);
         SetInstanceIconSource(ResolveInstanceIconSource(gamePath, hasSmapi));
+        RefreshHomeProfiles();
         ActionStatus = Format("Launch.Action.DetectedPath", gamePath);
     }
 
@@ -539,11 +547,8 @@ public partial class LaunchPageViewModel : ObservableObject
     [RelayCommand]
     private async Task LaunchGame()
     {
-        if (IsLaunching)
-        {
-            return;
-        }
-
+        if (IsLaunching || !ProfileChoiceReady) return;
+        var profile = SelectedProfile;
         RefreshLaunchPreferencesFromSettings();
         var settings = _settingsStore.Load();
 
@@ -576,7 +581,14 @@ public partial class LaunchPageViewModel : ObservableObject
             return;
         }
 
-        var launchTarget = ResolveLaunchTarget(_currentGamePath, _preferredLaunchModeToken);
+        var selectedPath = _currentGamePath;
+        var launchTarget = ResolveLaunchTarget(selectedPath, _preferredLaunchModeToken);
+        if (profile != null && (!SupportsHomeProfiles ||
+            !string.Equals(Path.GetFileNameWithoutExtension(launchTarget), "StardewModdingAPI", StringComparison.OrdinalIgnoreCase)))
+        {
+            HomeProfileMessage = ActionStatus = "所选方案需要 SMAPI，请检查启动模式并刷新。";
+            return;
+        }
         if (string.IsNullOrWhiteSpace(launchTarget) || (!File.Exists(launchTarget) && !Directory.Exists(launchTarget)))
         {
             ActionStatus = Format("Launch.Action.TargetNotFound", PreferredLaunchMode);
@@ -594,14 +606,31 @@ public partial class LaunchPageViewModel : ObservableObject
         var processLifecycleTransferred = false;
         try
         {
-            var selectedPath = _currentGamePath;
             ActionStatus = "正在检查存档与启动前备份";
-            farms = await Task.Run(() => DesktopFarmSession.Prepare(FarmDataPath, IsFarmInUse));
-            if (_currentGamePath != selectedPath)
+            if (profile == null)
             {
-                ActionStatus = "已切换实例，请重新启动。";
-                return;
+                farms = await Task.Run(() => DesktopFarmSession.Prepare(FarmDataPath, IsFarmInUse));
+                if (_currentGamePath != selectedPath)
+                {
+                    ActionStatus = "已切换实例，请重新启动。";
+                    return;
+                }
             }
+            else
+            {
+                if (launchArguments.Contains("--mods-path", StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("启动参数中已指定 --mods-path，请移除后再使用配置方案。");
+                if (_externalProcessService is not IProcessStartService)
+                    throw new IOException("当前启动服务不支持独立 Mod 目录。");
+                var run = await PrepareHomeProfileAsync(profile, selectedPath,
+                    () => farms = DesktopFarmSession.Prepare(FarmDataPath, IsFarmInUse));
+                var mods = new ModProfiles(_profileRoot!, HomeProfileStorage).TryResolve(run)
+                    ?? throw new IOException("启动记录已失效，请重试。");
+                if (mods.Contains('"')) throw new IOException("方案路径包含无效字符。");
+                launchArguments = $"--mods-path \"{mods}\" {launchArguments}".TrimEnd();
+                hasArguments = true;
+            }
+            if (farms == null) throw new IOException("未能建立存档保护会话，已停止启动。");
             var launched = false;
             if (File.Exists(launchTarget) && _externalProcessService is IProcessStartService processStarter)
             {
@@ -673,8 +702,13 @@ public partial class LaunchPageViewModel : ObservableObject
                 processLifecycleTransferred = true;
             }
         }
+        catch (OperationCanceledException) when (profile != null)
+        {
+            HomeProfileMessage = ActionStatus = "已取消准备方案。";
+        }
         catch (Exception ex)
         {
+            if (profile != null) HomeProfileMessage = ex.Message;
             ActionStatus = Format("Launch.Action.LaunchFailed") + $"：{ex.Message}";
         }
         finally

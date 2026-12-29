@@ -28,7 +28,7 @@
         <Border Grid.Row="1" />
 
         <StackPanel Grid.Row="2" Spacing="12" HorizontalAlignment="Stretch" Margin="20,0,20,20">
-          <Button Classes="launchPrimary" Content="{Binding LaunchButtonText}" Command="{Binding LaunchGameCommand}" Height="48" FontSize="15" IsEnabled="{Binding HasInstances}" HorizontalAlignment="Stretch" />
+          <Button Classes="launchPrimary" Content="{Binding LaunchButtonText}" Command="{Binding LaunchGameCommand}" Height="48" FontSize="15" IsEnabled="{Binding CanLaunchGame}" HorizontalAlignment="Stretch" />
           <Button Classes="launchSecondary" Content="{Binding VersionSelectButtonText}" Command="{Binding NavigateToVersionSelectCommand}" Height="42" FontSize="14" HorizontalAlignment="Stretch" />
           <Button Classes="launchSecondary" Content="{Binding ModManageButtonText}" Command="{Binding OpenModManageCommand}" IsVisible="{Binding ShowModManageButton}" Height="42" FontSize="14" HorizontalAlignment="Stretch" />
           <Button Classes="launchSecondary" Content="{Binding VersionSettingsButtonText}" Command="{Binding OpenVersionSettingsCommand}" IsEnabled="{Binding CanOpenVersionSettings}" Height="42" FontSize="14" HorizontalAlignment="Stretch" />
@@ -43,6 +43,23 @@
             <TextBlock Text="{Binding WelcomeTitle}" Classes="heroTitle" />
             <TextBlock Text="{Binding BrandText}" Opacity="0.8" />
           </StackPanel>
+
+          <Border Classes="hintCard" IsVisible="{Binding ShowHomeProfiles}">
+            <StackPanel Spacing="6">
+              <Grid ColumnDefinitions="Auto,*,Auto">
+                <TextBlock Text="Mod 方案" Classes="hintTitle" VerticalAlignment="Center" />
+                <ComboBox Grid.Column="1" Margin="10,0" HorizontalAlignment="Stretch"
+                          ItemsSource="{Binding HomeProfileLabels}" SelectedIndex="{Binding HomeProfileIndex, Mode=TwoWay}"
+                          IsEnabled="{Binding HomeProfileEditable}" />
+                <Button Grid.Column="2" Content="{Binding ProfileDefaultText}" VerticalAlignment="Center"
+                        IsEnabled="{Binding CanSetProfileDefault}" Command="{Binding SetHomeProfileDefaultCommand}"
+                        IsVisible="{Binding !PreparingProfile}"/>
+                <Button Grid.Column="2" Content="取消" Command="{Binding CancelProfilePreparationCommand}"
+                        IsVisible="{Binding PreparingProfile}" VerticalAlignment="Center"/>
+              </Grid>
+              <TextBlock Text="{Binding HomeProfileMessage}" TextWrapping="Wrap" Opacity="0.82" FontSize="12" />
+            </StackPanel>
+          </Border>
 
           <Border Classes="hintCard">
             <StackPanel Spacing="8">
