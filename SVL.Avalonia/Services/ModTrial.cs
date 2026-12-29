@@ -483,6 +483,32 @@ public sealed class ModTrial
         }
     }
 
+    internal void CopyProfile(string stage, CancellationToken token, Action<int, int>? progress)
+    {
+        if (Size == 0 || Signature(requireManifest: true) != _signature)
+            throw new IOException("Mod 清单已变化，请先刷新。");
+        ModTrialGroups.CheckSelection(_groups, Size);
+        var old = new Dictionary<string, Stamp>(Paths);
+        Directory.CreateDirectory(Path.Combine(stage, "Mods"));
+        var jobs = PlanFiles(stage, Size, Size + 1, null, 0, old, token, Math.Clamp(Environment.ProcessorCount, 2, 6), out _);
+        ProcessFiles(jobs, old, token, progress);
+        token.ThrowIfCancellationRequested();
+    }
+
+    public static string ResolveLaunch(string root, Guid run, out bool profile) =>
+        ResolveLaunch(root, run, out profile, null);
+
+    internal static string ResolveLaunch(string root, Guid run, out bool profile, string? storage)
+    {
+        // A damaged profile catalog must never prevent safe mode or rescue.
+        profile = false;
+        if (Directory.Exists(Path.Combine(Home(root, storage), run.ToString("N"))))
+            return Resolve(root, run, storage);
+        var selected = new ModProfiles(root, storage).TryResolve(run);
+        profile = selected != null;
+        return selected ?? Resolve(root, run, storage);
+    }
+
     internal void Clear()
     {
         if (!Directory.Exists(_home)) return;
