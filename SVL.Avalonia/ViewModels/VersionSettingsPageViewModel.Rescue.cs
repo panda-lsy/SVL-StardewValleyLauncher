@@ -65,7 +65,10 @@ public sealed partial class VersionSettingsPageViewModel
         mod.FullPath, mod.DisplayName, mod.SourceDisplayName, mod.UniqueId.Trim(), mod.RescueVersion,
         !IsDisabledFolderName(mod.FullPath), mod.RescueEntryDll, mod.RescueMinimumApi,
         mod.DisplayDependencies.Where(d => d.IsRequired).Select(d =>
-            new RescueDependency(d.UniqueId.Trim(), d.MinimumVersion)).ToArray());
+            new RescueDependency(d.UniqueId.Trim(), d.MinimumVersion)).ToArray())
+    {
+        PackageParentPath = mod.IsChildMod ? mod.ParentModId ?? "" : ""
+    };
     private string? _rescueRoot;
     private string? _scannedModsRoot;
     private string[] _unreadableMods = [];
