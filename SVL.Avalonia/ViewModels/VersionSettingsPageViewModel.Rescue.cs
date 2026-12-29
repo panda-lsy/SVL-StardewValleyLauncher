@@ -104,6 +104,7 @@ public sealed partial class VersionSettingsPageViewModel
     [RelayCommand]
     private void CloseRescue()
     {
+        _packPreview?.Cancel();
         CloseProfiles();
         ResetTrialView();
         _rescueGeneration++;
