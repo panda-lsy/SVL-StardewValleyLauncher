@@ -46,7 +46,8 @@ public sealed class DownloadInstallService
         string existingModPath,
         IReadOnlyList<string>? replacementFolderNames,
         string? sourceArchiveName,
-        out string backupPath)
+        out string backupPath,
+        bool snapshotOnly = false)
     {
         backupPath = string.Empty;
         if (string.IsNullOrWhiteSpace(targetModsPath) ||
@@ -88,14 +89,14 @@ public sealed class DownloadInstallService
                     replacementFolderNames,
                     sourceArchiveName,
                     originalUniqueId);
-            if (updateChain != null)
+            if (!snapshotOnly && updateChain != null)
             {
                 var chainPath = Path.Combine(source, ".svl-update-chain.json");
                 File.WriteAllText(
                     chainPath,
                     JsonSerializer.Serialize(updateChain, new JsonSerializerOptions { WriteIndented = true }));
             }
-            if (updateChain != null && replacementFolderNames is { Count: > 0 })
+            if (!snapshotOnly && updateChain != null && replacementFolderNames is { Count: > 0 })
             {
                 // 更新链已经落盘后，优先在同一文件系统内直接移动旧目录。
                 // 这样新归档可以使用自己的目录名（旧 A、新 BCD），恢复时
@@ -114,6 +115,9 @@ public sealed class DownloadInstallService
             else
             {
                 CopyDirectory(source, backupPath, overwrite: true);
+                if (snapshotOnly && updateChain != null)
+                    File.WriteAllText(Path.Combine(backupPath, ".svl-update-chain.json"),
+                        JsonSerializer.Serialize(updateChain, new JsonSerializerOptions { WriteIndented = true }));
             }
 
             var metadata = new
@@ -278,6 +282,8 @@ public sealed class DownloadInstallService
         Directory.CreateDirectory(_backupRoot);
     }
 
+    private static readonly SemaphoreSlim InstallQueue = new(1, 1);
+
     public async Task<DownloadInstallResult> InstallAsync(
         string downloadedFilePath,
         string taskName,
@@ -287,58 +293,61 @@ public sealed class DownloadInstallService
         long? sourceFileId = null,
         string? sourceDownloadUrl = null,
         string? sourceFileName = null,
-        string? sourceRepository = null)
+        string? sourceRepository = null,
+        IReadOnlyList<string>? confirmedReplacements = null,
+        string? confirmedModsPath = null,
+        IReadOnlyDictionary<string, string>? approvedSnapshots = null)
     {
         if (string.IsNullOrWhiteSpace(downloadedFilePath) || !File.Exists(downloadedFilePath))
         {
             return DownloadInstallResult.Failed("下载文件不存在，无法安装");
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
+        if (cancellationToken.IsCancellationRequested) return DownloadInstallResult.Cancelled("安装已取消");
 
         var targetModsPath = ResolveTargetModsPath();
         var safeName = CreateSafeFolderName(taskName);
-        var installPath = Path.Combine(targetModsPath, safeName);
+        if (confirmedModsPath != null && !string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(confirmedModsPath)),
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetModsPath)), StringComparison.Ordinal))
+            return DownloadInstallResult.Failed("当前安装实例已变化，请重新确认。");
         var installedNames = new List<string>();
-        var isArchive = IsArchiveFile(downloadedFilePath);
-
         try
         {
-            await Task.Run(() =>
+            await InstallQueue.WaitAsync(cancellationToken);
+            try
             {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                if (isArchive)
+                await Task.Run(() =>
                 {
-                    // Mod 发布包常见为“发行包名/实际 Mod 目录/manifest.json”。
-                    // 以 manifest 的父目录为安装根，避免 Mods/任务名/发行包名/...
-                    // 这种游戏无法识别的多余嵌套；同时拒绝没有 manifest 的损坏/错误下载。
-                    if (!ModpackInstallService.InstallDownloadedModArchive(
-                        downloadedFilePath, targetModsPath, safeName, out var archiveInstalledNames))
+                    using var transaction = new ModInstallTransaction(targetModsPath, cancellationToken);
+                    foreach (var path in confirmedReplacements ?? []) transaction.Retire(path);
+                    bool overlay = false;
+                    if (IsArchiveFile(downloadedFilePath))
                     {
-                        throw new InvalidDataException("Mod 压缩包中未找到有效的 manifest.json");
+                        if (!ModpackInstallService.StageArchive(downloadedFilePath, targetModsPath, safeName,
+                                transaction, out var names, out overlay))
+                            throw new InvalidDataException("Mod 压缩包中未找到 manifest.json 或匹配的安装目录。");
+                        installedNames.AddRange(names);
+                    }
+                    else
+                    {
+                        string installPath = transaction.Create(safeName);
+                        File.Copy(downloadedFilePath, Path.Combine(installPath, Path.GetFileName(downloadedFilePath)));
+                        installedNames.Add(safeName);
                     }
 
-                    installedNames.AddRange(archiveInstalledNames);
-                    return;
-                }
-
-                // 压缩包安装由 ModpackInstallService 负责事务式替换。
-                // 只有普通文件安装才在复制前处理同名目录，避免损坏压缩包
-                // 替换前误删旧 Mod，导致新包安装失败后无法恢复。
-                if (Directory.Exists(installPath))
-                {
-                    if (!RecycleBinService.TryMoveToRecycleBin(installPath, out var recycleError))
-                    {
-                        throw new IOException($"无法将原有 Mod 移入回收站：{recycleError}");
-                    }
-                }
-
-                Directory.CreateDirectory(installPath);
-                var targetFile = Path.Combine(installPath, Path.GetFileName(downloadedFilePath));
-                File.Copy(downloadedFilePath, targetFile, true);
-                installedNames.Add(safeName);
-            }, cancellationToken);
+                    // Include source credentials in the post-install fingerprint, except for
+                    // localization overlays which must preserve the base Mod's credentials.
+                    if (!overlay)
+                        WriteSourceCredentials(transaction.Incoming, installedNames, sourcePlatform,
+                            sourceProjectId, sourceFileId, sourceDownloadUrl, sourceFileName, sourceRepository);
+                    else if (confirmedReplacements?.Any(p => !installedNames.Contains(Path.GetFileName(p),
+                                 StringComparer.OrdinalIgnoreCase)) == true)
+                        throw new IOException("汉化补丁不能移除底座 Mod。");
+                    if (confirmedReplacements != null) transaction.RequireApproval(confirmedReplacements, approvedSnapshots);
+                    transaction.Commit();
+                }, cancellationToken);
+            }
+            finally { InstallQueue.Release(); }
         }
         catch (OperationCanceledException)
         {
@@ -348,16 +357,6 @@ public sealed class DownloadInstallService
         {
             return DownloadInstallResult.Failed($"安装失败: {ex.Message}");
         }
-
-        WriteSourceCredentials(
-            targetModsPath,
-            installedNames,
-            sourcePlatform,
-            sourceProjectId,
-            sourceFileId,
-            sourceDownloadUrl,
-            sourceFileName,
-            sourceRepository);
 
         var primaryName = installedNames.FirstOrDefault() ?? safeName;
         return DownloadInstallResult.Success(Path.Combine(targetModsPath, primaryName), installedNames);

@@ -2020,7 +2020,7 @@ public sealed class ModpackInstallService
         }
     }
 
-    private static bool IsInstalledModDirectory(string modDirectory)
+    internal static bool IsInstalledModDirectory(string modDirectory)
     {
         if (!Directory.Exists(modDirectory))
         {
@@ -2282,7 +2282,8 @@ public sealed class ModpackInstallService
         string modsPath,
         string preferredName,
         out List<string> installedNames,
-        out List<string> failedNames)
+        out List<string> failedNames,
+        ModInstallTransaction? transaction = null)
     {
         installedNames = [];
         failedNames = [];
@@ -2300,6 +2301,7 @@ public sealed class ModpackInstallService
             if (!IsInstalledModDirectory(manifestDirectory))
             {
                 // manifest 文件存在但 JSON 损坏时，禁止把坏目录复制到 Mods。
+                if (transaction != null) throw new InvalidDataException("Mod 清单损坏：" + Path.GetFileName(manifestDirectory));
                 failedNames.Add(Path.GetFileName(manifestDirectory));
                 continue;
             }
@@ -2316,17 +2318,19 @@ public sealed class ModpackInstallService
 
             try
             {
-                ReplaceDirectoryFromSource(manifestDirectory, targetDirectory, modsPath);
+                if (transaction == null) ReplaceDirectoryFromSource(manifestDirectory, targetDirectory, modsPath);
+                else targetDirectory = transaction.Stage(targetName, manifestDirectory);
                 if (IsInstalledModDirectory(targetDirectory))
                 {
                     installedNames.Add(targetName);
                 }
                 else
                 {
+                    if (transaction != null) throw new InvalidDataException("暂存的 Mod 无效：" + targetName);
                     failedNames.Add(targetName);
                 }
             }
-            catch
+            catch when (transaction == null)
             {
                 failedNames.Add(targetName);
             }
@@ -2365,12 +2369,21 @@ public sealed class ModpackInstallService
             out installedNames);
     }
 
+    internal static bool StageArchive(string zipPath, string modsPath, string preferredName,
+        ModInstallTransaction transaction, out List<string> installedNames, out bool overlay)
+    {
+        overlay = false;
+        return InstallDownloadedModArchiveCore(zipPath, modsPath, preferredName, null,
+            out installedNames, transaction);
+    }
+
     private static bool InstallDownloadedModArchiveCore(
         string zipPath,
         string modsPath,
         string preferredName,
         string? expectedUniqueId,
-        out List<string> installedNames)
+        out List<string> installedNames,
+        ModInstallTransaction? transaction = null)
     {
         installedNames = [];
         if (!IsValidModArchive(zipPath))
@@ -2378,7 +2391,8 @@ public sealed class ModpackInstallService
             return false;
         }
 
-        var stagingDirectory = Path.Combine(modsPath, "_staging", Guid.NewGuid().ToString("N"));
+        var stagingDirectory = Path.Combine(transaction?.Workspace ?? Path.Combine(modsPath, "_staging"),
+            Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(stagingDirectory);
         try
         {
@@ -2411,6 +2425,7 @@ public sealed class ModpackInstallService
                 {
                     // 先验证暂存目录中的 manifest，再替换目标目录，避免
                     // 损坏的下载包留下不可解析的 Mods 子目录。
+                    if (transaction != null) throw new InvalidDataException("Mod 清单损坏：" + Path.GetFileName(manifestDirectory));
                     continue;
                 }
 
@@ -2418,17 +2433,19 @@ public sealed class ModpackInstallService
                     manifestDirectory,
                     stagingDirectory,
                     preferredName,
-                    modsPath,
+                    transaction?.UseArchiveNames == true ? null : modsPath,
                     reservedTargetNames,
                     manifestDirectories.Count == 1,
                     i + 1);
                 var targetDirectory = Path.Combine(modsPath, targetName);
 
-                ReplaceDirectoryFromSource(manifestDirectory, targetDirectory, modsPath);
+                if (transaction == null) ReplaceDirectoryFromSource(manifestDirectory, targetDirectory, modsPath);
+                else targetDirectory = transaction.Stage(targetName, manifestDirectory);
                 if (IsInstalledModDirectory(targetDirectory))
                 {
                     installedNames.Add(targetName);
                 }
+                else if (transaction != null) throw new InvalidDataException("暂存的 Mod 无效：" + targetName);
             }
 
             return installedNames.Count > 0;

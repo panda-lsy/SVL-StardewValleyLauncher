@@ -58,14 +58,8 @@ public sealed class PcSaveLibrary : IDisposable
         vault = Path.Combine(gameDataPath, "SVL-Backups");
         stage = Path.Combine(vault, ".stage");
         pending = Path.Combine(vault, ".pending");
-        CheckPath(gameDataPath);
         CheckPath(saves);
-        CheckPath(vault);
-        Directory.CreateDirectory(vault);
-        string lockFile = Path.Combine(vault, ".lock");
-        CheckPath(lockFile);
-        try { lease = File.Open(lockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
-        catch (IOException e) { throw new IOException("无法锁定存档。请先退出游戏或等待存档操作完成，再重试。", e); }
+        lease = OpenLease(gameDataPath, vault);
         try
         {
             CheckPath(stage);
@@ -74,6 +68,26 @@ public sealed class PcSaveLibrary : IDisposable
             ClearStage();
         }
         catch { lease.Dispose(); throw; }
+    }
+
+    // Mod maintenance needs mutual exclusion with a running game, but must not
+    // open the library, replay a pending save restore or discard a staged import.
+    public static IDisposable AcquireGameLock(string gameDataPath, Func<bool>? gameRunning = null)
+    {
+        if (gameRunning?.Invoke() == true) throw new IOException("请先退出游戏再操作 Mod。");
+        if (!Path.IsPathFullyQualified(gameDataPath)) throw new IOException("无法定位游戏数据目录。");
+        return OpenLease(gameDataPath, Path.Combine(gameDataPath, "SVL-Backups"));
+    }
+
+    private static FileStream OpenLease(string gameDataPath, string vault)
+    {
+        CheckPath(gameDataPath);
+        CheckPath(vault);
+        Directory.CreateDirectory(vault);
+        string lockFile = Path.Combine(vault, ".lock");
+        CheckPath(lockFile);
+        try { return File.Open(lockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
+        catch (IOException e) { throw new IOException("无法锁定存档。请先退出游戏或等待存档操作完成，再重试。", e); }
     }
 
     private void EnsureGameClosed()
