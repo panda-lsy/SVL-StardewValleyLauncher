@@ -32,7 +32,7 @@ internal static class AndroidPcSession
 
     public static void Start(string root, string id, bool smapi = false, bool debug = true, string? version = null, Guid? trial = null)
     {
-        var activity = MainActivity.Current ?? throw new InvalidOperationException("请返回启动器后重试。");
+        var activity = LauncherActivity.Current ?? throw new InvalidOperationException("请返回启动器后重试。");
         if (!AndroidSvlStorage.HasAllFilesAccess())
             throw new IOException("请先授予 SVL「所有文件访问权限」，才能读取 /storage/emulated/0/SVL。");
         if (id != Path.GetFileName(id) || !IsSteamGame(root, Path.Combine(root, "games", id)))

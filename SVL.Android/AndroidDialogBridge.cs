@@ -144,7 +144,7 @@ internal sealed class AndroidDialogBridge(
             try
             {
                 var progress = new Progress<string>(message =>
-                    MainActivity.Current?.RunOnUiThread(() => ui.Status.Text = message));
+                    LauncherActivity.Current?.RunOnUiThread(() => ui.Status.Text = message));
                 AndroidSvlStorage.EnsureBaseDirectories();
                 return await AuthorizedGameFolderImporter.ImportAsync(folder, AndroidSvlStorage.GamesPath, progress, cancel.Token);
             }
@@ -154,7 +154,7 @@ internal sealed class AndroidDialogBridge(
                 await ShowMessageAsync("游戏目录导入失败", ex.Message);
                 return null;
             }
-            finally { MainActivity.Current?.RunOnUiThread(ui.Dialog.Dismiss); }
+            finally { LauncherActivity.Current?.RunOnUiThread(ui.Dialog.Dismiss); }
         }
     }
 
@@ -609,10 +609,10 @@ internal sealed class AndroidDialogBridge(
                 if (group.GetChildAt(i) is { } child) ApplyTheme(child, theme);
     }
 
-    private static void ShowOnUiThread<T>(Action<MainActivity> display,
+    private static void ShowOnUiThread<T>(Action<LauncherActivity> display,
         TaskCompletionSource<T> completion)
     {
-        var activity = MainActivity.Current;
+        var activity = LauncherActivity.Current;
         if (activity is null || activity.IsFinishing || activity.IsDestroyed)
         {
             completion.TrySetException(new InvalidOperationException("Android Activity 已关闭，无法打开对话框。"));

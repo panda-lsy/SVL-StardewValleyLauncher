@@ -151,6 +151,44 @@
             // MonoGame stores only the OnStopped continuation. Preserve the original
             // task as well so a fault before first draw can be reported instead of hanging.
             var view = module.GetType("Microsoft.Xna.Framework.MonoGameAndroidGameView");
+            // The PC render thread can spend tens of seconds in one SMAPI frame.
+            // Bound the two UI-thread handshakes only. The worker still runs the
+            // original EGL teardown and acknowledges it before we allow Resume.
+            var boundedPause = new FieldDefinition("SvlBoundedPause", FieldAttributes.Public | FieldAttributes.Static, module.TypeSystem.Boolean);
+            var pauseMethod = view.Methods.Single(m => m.Name == "Pause" && !m.HasParameters);
+            var waits = pauseMethod.Body.Instructions.Where(i => i.OpCode == OpCodes.Callvirt &&
+                i.Operand is MethodReference r && r.Name == "WaitOne" && !r.HasParameters).ToArray();
+            if (waits.Length != 2 || !(waits[0].Previous.Operand is FieldReference firstWait) ||
+                firstWait.Name != "_waitForResumedStateProcessed" ||
+                !(waits[1].Previous.Operand is FieldReference lastWait) ||
+                lastWait.Name != "_waitForPausedStateProcessed" ||
+                lastWait.FieldType.FullName != "System.Threading.ManualResetEvent")
+                throw new InvalidDataException("Unexpected MonoGame pause handshake.");
+            var pauseAck = new FieldDefinition("SvlPauseAck", FieldAttributes.Public | FieldAttributes.Static, lastWait.FieldType);
+            activity.Fields.Add(boundedPause);
+            activity.Fields.Add(pauseAck);
+            var pauseIl = pauseMethod.Body.GetILProcessor();
+            foreach (var wait in waits)
+            {
+                var original = (MethodReference)wait.Operand;
+                var timedWait = new MethodReference("WaitOne", original.ReturnType, original.DeclaringType) { HasThis = true };
+                timedWait.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+                pauseIl.InsertBefore(wait, pauseIl.Create(OpCodes.Ldsfld, boundedPause));
+                pauseIl.InsertBefore(wait, pauseIl.Create(OpCodes.Brfalse, wait));
+                if (wait == waits[1])
+                {
+                    pauseIl.InsertBefore(wait, pauseIl.Create(OpCodes.Dup));
+                    pauseIl.InsertBefore(wait, pauseIl.Create(OpCodes.Stsfld, pauseAck));
+                }
+                pauseIl.InsertBefore(wait, pauseIl.Create(OpCodes.Ldc_I4, 80));
+                pauseIl.InsertBefore(wait, pauseIl.Create(OpCodes.Callvirt, timedWait));
+                pauseIl.InsertBefore(wait, pauseIl.Create(OpCodes.Br, wait.Next));
+            }
+            // Always deliver Android's base OnResume immediately. Only the game's
+            // portion is deferred when the worker still owns the previous surface.
+            var gameResumeStart = resume.Body.Instructions[2];
+            resumeIl.InsertBefore(gameResumeStart, resumeIl.Create(OpCodes.Ldsfld, pauseAck));
+            resumeIl.InsertBefore(gameResumeStart, resumeIl.Create(OpCodes.Brtrue, resume.Body.Instructions.Last()));
             var run = view.Methods.Single(m => m.Name == "Run" && m.Parameters.Count == 1);
             var start = run.Body.Instructions.Single(i => i.OpCode == OpCodes.Callvirt &&
                 ((MethodReference)i.Operand).Name == "StartNew");

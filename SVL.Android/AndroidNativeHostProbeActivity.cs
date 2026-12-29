@@ -35,7 +35,7 @@ public sealed class AndroidNativeHostProbeActivity : AndroidGameActivity
         _report = Path.Combine(CacheDir!.AbsolutePath, "android-native-host-probe.txt");
         File.WriteAllText(_report, "");
         Record("create");
-        MainActivity.EnableImmersiveLandscape(Window);
+        LauncherActivity.EnableImmersiveLandscape(Window);
         var root = new FrameLayout(this);
         _status = new TextView(this) { Text = "A6 独立宿主：正在初始化", TextSize = 16 };
         _status.SetTextColor(global::Android.Graphics.Color.White);

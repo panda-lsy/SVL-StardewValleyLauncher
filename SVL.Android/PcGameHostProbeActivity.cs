@@ -44,6 +44,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
     private string _displayOptionsPath = "";
     private SurfaceView? _gameSurfaceView;
     private bool _resumed;
+    private int _resumeGeneration;
     private Action? _pendingStart;
     private PcLaunchOverlay? _launchOverlay;
     private bool _smapiSession;
@@ -68,6 +69,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         // 将 MonoGame + SMAPI + 游戏主循环移至专用后台线程，彻底避免大整合包加载（>5s）
         // 或重负载帧阻塞 Android MainLooper 触发 5s 输入 ANR，同时保持浮窗/日志/加载页全程可交互。
         RenderOnUIThread = false;
+        SvlBoundedPause = true;
         var directory = Intent?.GetStringExtra(ExtraGameDirectory);
         var smapi = _smapiSession = Intent?.GetBooleanExtra(ExtraSmapi, false) == true;
         var version = Intent?.GetStringExtra(ExtraVersion);
@@ -90,7 +92,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         root.AddView(overlay, new ViewGroup.LayoutParams(-1, -1));
         root.AddView(logOverlay, new ViewGroup.LayoutParams(-1, -1));
         SetContentView(root);
-        MainActivity.EnableImmersiveLandscape(Window);
+        LauncherActivity.EnableImmersiveLandscape(Window);
         overlay.Report("正在检查游戏版本");
         var storageRoot = AndroidSvlStorage.RootPath;
         var globalDisplayPath = AndroidPcSession.DisplayOptionsPath(storageRoot);
@@ -124,16 +126,18 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                         throw new IOException("Steam Base 缺失或已移动，请重新选择版本。");
                     var instance = smapi ? PcSmapiInstance.Resolve(candidate, version) : null;
                     var versionDir = instance ?? candidate;
+                    // Acquire the same lease as profile cleanup before resolving a launch ticket.
+                    if (execute) _saveLibrary = new PcSaveLibrary(PcSaveLibrary.GameDataPath);
                     string? trialMods = null;
                     if (trial != null)
                     {
                         if (instance == null || !Guid.TryParseExact(trial, "N", out var run))
                             throw new IOException("无效的 SMAPI 排障请求。");
-                        trialMods = global::SVL.Avalonia.Services.ModTrial.Resolve(
-                            System.IO.Path.Combine(instance, "Mods"), run);
+                        trialMods = global::SVL.Avalonia.Services.ModTrial.ResolveLaunch(
+                            System.IO.Path.Combine(instance, "Mods"), run, out var isProfile);
                         var count = Directory.EnumerateFiles(trialMods, "manifest.json", SearchOption.AllDirectories).Count();
-                        overlay.Report($"排障副本 · {count} 份清单，请勿载入个人存档");
-                        PcSmapiLogBuffer.Session?.Write("SVL", $"SVL.Trial manifests={count}");
+                        overlay.Report(isProfile ? $"配置方案 · {count} 份清单" : $"排障副本 · {count} 份清单，请勿载入个人存档");
+                        PcSmapiLogBuffer.Session?.Write("SVL", isProfile ? $"SVL.Profile manifests={count}" : $"SVL.Trial manifests={count}");
                     }
                     if (instance != null)
                         PcSmapiLogBuffer.Session?.Write("SVL", global::SVL.Avalonia.Services.ModRescueLog.InstanceMarker(
@@ -149,8 +153,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                     overlay.Report($"已挂载 {content.AssetCount} 个 XNB 资源");
                     if (!execute) return;
                     overlay.Report("正在检查存档与启动前备份");
-                    _saveLibrary = new PcSaveLibrary(PcSaveLibrary.GameDataPath);
-                    var backedUp = _saveLibrary.BeforeGame();
+                    var backedUp = _saveLibrary!.BeforeGame();
                     if (backedUp > 0) overlay.Report($"已备份 {backedUp} 个有变化的农场");
                     loader = new SvlPcManagedEntryLoader(candidate, content);
 #if SVL_PC_PREVIEW
@@ -198,6 +201,8 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
     {
         base.OnResume();
         _resumed = true;
+        var generation = ++_resumeGeneration;
+        if (SvlPauseAck != null) ResumeAfterPause(generation);
         RecordMemory("resume");
         _launchOverlay?.SetForeground(true);
         if (_game is not null)
@@ -208,6 +213,22 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         var start = _pendingStart;
         _pendingStart = null;
         start?.Invoke();
+    }
+
+    private void ResumeAfterPause(int generation)
+    {
+        if (!_resumed || generation != _resumeGeneration || IsFinishing || IsDestroyed) return;
+        var ack = SvlPauseAck;
+        if (ack == null) return;
+        if (!ack.WaitOne(0))
+        {
+            if (SvlRenderTask?.IsCompleted == true) return;
+            Window?.DecorView?.PostDelayed(() => ResumeAfterPause(generation), 50);
+            return;
+        }
+        SvlPauseAck = null;
+        SvlResumeGame();
+        PcSmapiLogBuffer.Session?.Write("SVL.Host", "render pause acknowledged; game resumed");
     }
 
     private (int Width, int Height) GetPhysicalLandscapeSize()
@@ -547,7 +568,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
     public override void OnWindowFocusChanged(bool hasFocus)
     {
         base.OnWindowFocusChanged(hasFocus);
-        if (hasFocus) MainActivity.EnableImmersiveLandscape(Window);
+        if (hasFocus) LauncherActivity.EnableImmersiveLandscape(Window);
         else _controls?.ResetInput();
     }
 
@@ -558,7 +579,10 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
         _launchOverlay?.SetForeground(false);
         _controls?.ResetInput();
         SvlPcAndroidGamepadCompat.CancelAllVibration();
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         base.OnPause();
+        PcSmapiLogBuffer.Session?.Write("SVL.Host",
+            $"pauseMs={System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1} pending={SvlPauseAck?.WaitOne(0) == false}");
     }
 
     protected override void OnStop()
@@ -611,6 +635,8 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
 
     protected override void OnDestroy()
     {
+        ++_resumeGeneration;
+        SvlPauseAck = null;
         RecordMemory(IsFinishing ? "finish" : "destroy");
         _pendingStart = null;
         _logOverlay?.DisposeOverlay();

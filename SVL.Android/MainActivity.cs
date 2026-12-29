@@ -7,20 +7,52 @@ using global::Android.Views;
 
 namespace SVL.Android;
 
+// Keep the original launcher component for pinned shortcuts. An icon tap while
+// the game is on top must not attach the singleton Avalonia view a second time.
+[Activity(Theme = "@android:style/Theme.NoDisplay", Icon = "@drawable/icon",
+    MainLauncher = true, Exported = true, NoHistory = true, AlwaysRetainTaskState = true)]
+[IntentFilter([Intent.ActionView], Categories = [Intent.CategoryDefault, Intent.CategoryBrowsable],
+    DataScheme = "nxm", DataHost = "stardewvalley")]
+public sealed class MainActivity : Activity
+{
+    protected override void OnCreate(Bundle? savedInstanceState)
+    {
+        base.OnCreate(savedInstanceState);
+        try
+        {
+            var link = Intent?.Action == Intent.ActionView &&
+                (Intent.Flags & ActivityFlags.LaunchedFromHistory) == 0 &&
+                Intent.Data is { Scheme: "nxm", Host: "stardewvalley" } ? Intent.Data : null;
+            if (LauncherActivity.Current is { IsFinishing: false, IsDestroyed: false } existing)
+            {
+                if (link?.ToString() is { } address) MobileApp.ReceiveNxm(address);
+                // A launch from another task can otherwise leave the launcher behind it.
+                if (existing.TaskId != TaskId && OperatingSystem.IsAndroidVersionAtLeast(29))
+                    (GetSystemService(ActivityService) as ActivityManager)?.AppTasks?
+                        .FirstOrDefault(t => t.TaskInfo?.TaskId == existing.TaskId)?.MoveToFront();
+                return;
+            }
+            // Android can retain the game task after reclaiming the launcher process.
+            if (!IsTaskRoot && link == null && Intent?.Action is null or Intent.ActionMain) return;
+            using var next = new Intent(this, typeof(LauncherActivity));
+            if (link != null) next.SetAction(Intent.ActionView).SetData(link);
+            StartActivity(next);
+        }
+        finally { Finish(); }
+    }
+}
+
 [Activity(
     Theme = "@style/Theme.AppCompat.Light.NoActionBar",
     Icon = "@drawable/icon",
-    MainLauncher = true,
-    Exported = true,
+    Exported = false,
     LaunchMode = LaunchMode.SingleTop,
     // 硬性锁定横屏，正反横屏可随设备转向切换；不允许竖屏导致桌面布局挤压。
     ScreenOrientation = ScreenOrientation.SensorLandscape,
     ConfigurationChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.UiMode)]
-[IntentFilter([Intent.ActionView], Categories = [Intent.CategoryDefault, Intent.CategoryBrowsable],
-    DataScheme = "nxm", DataHost = "stardewvalley")]
-public sealed class MainActivity : AvaloniaMainActivity<MobileApp>
+public sealed class LauncherActivity : AvaloniaMainActivity<MobileApp>
 {
-    internal static MainActivity? Current { get; private set; }
+    internal static LauncherActivity? Current { get; private set; }
     private MobileFrameProbe? _frameProbe;
     private int _surfaceHintGeneration;
     private SVL.Core.Platform.Diagnostics.SessionLog? _session;
@@ -38,6 +70,9 @@ public sealed class MainActivity : AvaloniaMainActivity<MobileApp>
 
     protected override void OnCreate(Bundle? savedInstanceState)
     {
+        // Avalonia 11.3 attaches Lifetime.MainView before detaching the previous
+        // activity. During a configuration change both hosts can briefly exist.
+        if (Current is { IsDestroyed: false } previous) previous.Content = null;
         base.OnCreate(savedInstanceState);
         Current = this;
         if (NoBackupFilesDir?.AbsolutePath is { } privateDir)
@@ -117,7 +152,8 @@ public sealed class MainActivity : AvaloniaMainActivity<MobileApp>
     protected override void OnDestroy()
     {
         AndroidFarmScanner.Pause(this, destroyed: true);
-        global::SVL.Avalonia.Services.DebugConsoleService.Instance.LineAdded -= LogConsole;
+        if (_session != null)
+            global::SVL.Avalonia.Services.DebugConsoleService.Instance.LineAdded -= LogConsole;
         _session?.Write("SVL", "启动器会话结束");
         _session?.Dispose();
         _session = null;
@@ -127,6 +163,7 @@ public sealed class MainActivity : AvaloniaMainActivity<MobileApp>
         _frameProbe = null;
         if (ReferenceEquals(Current, this))
         {
+            Content = null;
             Current = null;
             SVL.Avalonia.Services.MobileNavigationTrace.Sink = null;
         }

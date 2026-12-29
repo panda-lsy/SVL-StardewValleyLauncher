@@ -200,7 +200,7 @@ public static class SvlPcGraphicsApiCompat
             activity.RunOnUiThread(() =>
             {
                 if (!activity.IsFinishing && !activity.IsDestroyed)
-                    MainActivity.EnableImmersiveLandscape(activity.Window);
+                    LauncherActivity.EnableImmersiveLandscape(activity.Window);
             });
         }
         return false;

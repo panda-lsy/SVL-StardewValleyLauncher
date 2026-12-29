@@ -243,7 +243,7 @@ public sealed partial class MobileApp : global::Avalonia.Application
             var confirmed = await bridge.ShowConfirmAsync(
                 "需要所有文件访问权限",
                 "SVL 默认将 Steam 电脑版游戏与键位文件保存在 /storage/emulated/0/SVL。\n\n请前往系统设置授予 SVL「所有文件访问权限」，完成后返回启动器即可使用。");
-            if (confirmed && MainActivity.Current is { } activity)
+            if (confirmed && LauncherActivity.Current is { } activity)
             {
                 activity.RunOnUiThread(() => AndroidSvlStorage.OpenAllFilesAccessSettings(activity));
             }

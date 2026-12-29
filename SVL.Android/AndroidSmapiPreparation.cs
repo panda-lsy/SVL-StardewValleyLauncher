@@ -22,7 +22,7 @@ internal sealed class AndroidSmapiPreparation(AppUserSettingsStore settings) : I
     public Task<string> ProbeNativeHostAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var activity = MainActivity.Current ?? throw new InvalidOperationException("启动器窗口不可用。");
+        var activity = LauncherActivity.Current ?? throw new InvalidOperationException("启动器窗口不可用。");
         var target = TargetOf(FindGame());
         var intent = new global::Android.Content.Intent(activity, typeof(AndroidNativeHostProbeActivity));
         intent.PutExtra("svl.native.package", target.PackageName);

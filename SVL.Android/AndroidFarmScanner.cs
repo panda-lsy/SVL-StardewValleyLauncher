@@ -11,7 +11,7 @@ namespace SVL.Android;
 
 // The camera is acquired only for an explicit scan. No frames are stored or uploaded.
 #pragma warning disable CS0618, CA1422 // Legacy camera preview works on every supported API level (26+).
-internal sealed class AndroidFarmScanner(MainActivity activity) : Java.Lang.Object,
+internal sealed class AndroidFarmScanner(LauncherActivity activity) : Java.Lang.Object,
     ISurfaceHolderCallback, Camera.IPreviewCallback
 {
     private const int PermissionId = 4831;
@@ -24,7 +24,7 @@ internal sealed class AndroidFarmScanner(MainActivity activity) : Java.Lang.Obje
 
     internal static async Task<string?> ScanAsync(CancellationToken token)
     {
-        var owner = MainActivity.Current ?? throw new IOException("请返回 SVL 后重试。");
+        var owner = LauncherActivity.Current ?? throw new IOException("请返回 SVL 后重试。");
         var scanner = new AndroidFarmScanner(owner);
         using var cancel = token.Register(() => owner.RunOnUiThread(() => scanner.Finish(null)));
         owner.RunOnUiThread(() =>
@@ -45,12 +45,12 @@ internal sealed class AndroidFarmScanner(MainActivity activity) : Java.Lang.Obje
         else active.Finish(null, "未授权相机，可改用配对码。");
     }
 
-    internal static void Pause(MainActivity owner, bool destroyed = false)
+    internal static void Pause(LauncherActivity owner, bool destroyed = false)
     {
         if (active?.Owner == owner && (destroyed || active.dialog != null)) active.Finish(null);
     }
 
-    private MainActivity Owner => activity;
+    private LauncherActivity Owner => activity;
 
     private void Show()
     {
