@@ -41,13 +41,13 @@ public sealed class ModTrial
             .OrderBy(m => m.Path, StringComparer.Ordinal).ToArray();
         _active = active;
         _signature = Signature();
-        _groups = Order(active);
+        _groups = ModTrialGroups.Order(active, Paths);
     }
 
     private string Signature(bool requireManifest = false)
     {
         // Match the list's case-insensitive discovery on case-sensitive volumes.
-        // Keep the normal path to one stat and preserve existing round signatures.
+        // Include the grouping rules and package ownership so old prefix counts cannot be reused.
         long ManifestTime(string directory)
         {
             var file = new FileInfo(Path.Combine(directory, "manifest.json"));
@@ -60,37 +60,14 @@ public sealed class ModTrial
             return file.LastWriteTimeUtc.Ticks;
         }
 
-        var fingerprint = _active.Select(m => new { m.Path, m.Id, m.Version, m.Requires,
+        var fingerprint = _active.Select(m => new { m.Path, m.Id, m.Version, m.Requires, m.PackageParentPath,
             Time = ManifestTime(m.Path) });
-        return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(fingerprint)));
+        return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { GroupingVersion = 2, Mods = fingerprint })));
     }
 
     private static string Home(string root, string? storage) => Path.Combine(
         storage ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "SVL", "ModTrials", ModRescueLog.InstanceMarker(root).Split('=')[1]);
-
-    private static RescueMod[][] Order(RescueMod[] active)
-    {
-        var ids = StringComparer.OrdinalIgnoreCase;
-        var groups = active.GroupBy(m => string.IsNullOrEmpty(m.Id) ? m.Path : m.Id, ids)
-            .ToDictionary(g => g.Key, g => g.ToArray(), ids);
-        var remaining = groups.ToDictionary(p => p.Key, p => p.Value.SelectMany(m => m.Requires)
-            .Select(d => d.Id).Where(groups.ContainsKey).ToHashSet(ids), ids);
-        var result = new List<RescueMod[]>();
-        while (remaining.Count > 0)
-        {
-            var ready = remaining.Where(p => p.Value.Count == 0).Select(p => p.Key).ToArray();
-            if (ready.Length == 0)
-            {
-                // Cycles and their dependants stay together. Never split a required edge.
-                result.Add(remaining.Keys.SelectMany(id => groups[id]).ToArray());
-                break;
-            }
-            foreach (var id in ready) { result.Add(groups[id]); remaining.Remove(id); }
-            foreach (var set in remaining.Values) set.ExceptWith(ready);
-        }
-        return result.ToArray();
-    }
 
     internal TrialRound Start(bool safe)
     {
@@ -112,7 +89,17 @@ public sealed class ModTrial
         if (round.Finished)
         {
             if (round.Bad > Size) return "全部分组均未复现。请检查原配置、测试场景和加载日志。";
-            var names = string.Join("、", _groups[round.Bad - 1].Select(m => m.Name));
+            var names = string.Join("、", _groups[round.Bad - 1]
+                .GroupBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(group =>
+                {
+                    if (group.Count() == 1) return group.Key;
+                    var ids = group.Select(m => m.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    var labels = ids.Count == group.Count() && !ids.Contains("")
+                        ? group.Select(m => m.Id)
+                        : group.Select(m => Path.GetRelativePath(_root, m.Path));
+                    return $"{group.Key}（{string.Join("、", labels)}）";
+                }));
             return $"候选组 · {names}。也可能与前面分组冲突，请单独复核。原 Mod 未禁用。";
         }
         if (round.Safe) return "安全模式 · 空 Mods。若仍复现，请先检查游戏、SMAPI 和启动日志。";
@@ -193,6 +180,7 @@ public sealed class ModTrial
         token.ThrowIfCancellationRequested();
         if (!round.Safe && Signature(requireManifest: true) != _signature)
             throw new IOException("排障期间清单已更改，请重新检查 Mod。");
+        if (!round.Safe && !round.Finished) ModTrialGroups.CheckSelection(_groups, round.Count);
         Directory.CreateDirectory(_home);
         CheckRegular(_home);
         var stage = Path.Combine(_home, round.Run.ToString("N"));
