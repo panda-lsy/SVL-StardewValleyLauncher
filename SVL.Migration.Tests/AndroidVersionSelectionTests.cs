@@ -15,6 +15,63 @@ namespace SVL.Migration.Tests;
 public sealed class AndroidVersionSelectionTests
 {
     [TestMethod]
+    public async Task HomeProfileUsesTicketAndNeverPassesOriginalModsToMobileHost()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-mobile-profile-");
+        var previous = PlatformInstalledGames.Current;
+        try
+        {
+            var pc = root.CreateSubdirectory("game-steam-12").FullName;
+            Directory.CreateDirectory(Path.Combine(pc, "Content"));
+            File.WriteAllText(Path.Combine(pc, "Stardew Valley.dll"), "fixture");
+            var version = Path.Combine(pc, "versions", "Test");
+            var modsPath = Path.Combine(version, "Mods");
+            var folder = Directory.CreateDirectory(Path.Combine(modsPath, "Code")).FullName;
+            Directory.CreateDirectory(Path.Combine(version, "smapi-internal"));
+            File.WriteAllText(Path.Combine(version, ".svl-steam-base"), "4.5.2");
+            File.WriteAllText(Path.Combine(version, PcSmapiInstance.Entry), "fixture");
+            File.WriteAllText(Path.Combine(folder, "manifest.json"),
+                """{"Name":"Code","UniqueID":"Code","EntryDll":"Code.dll","Version":"1.0"}""");
+            var mods = VersionSettingsPageViewModel.ScanForHomeProfile(modsPath, default);
+            var profiles = new ModProfiles(modsPath, root.FullName);
+            var profile = profiles.Create("Solo", mods, ["Code"]);
+            var platform = new FakePlatform { Steam = pc };
+            PlatformInstalledGames.Current = platform;
+            var store = new AppUserSettingsStore(root.CreateSubdirectory("settings").FullName);
+            store.Save(new AppUserSettings { PreferredInstancePath = version, PreferredLaunchMode = "SMAPI" });
+            var locale = new LocalizationService(store);
+            var home = new LaunchPageViewModel(new FakeLocator(), new FakeProcess(), store, locale, new ImageResourceService(locale))
+            {
+                HomeProfileStorage = root.FullName,
+                FarmDataPath = Path.Combine(root.FullName, "data")
+            };
+            home.RefreshHomeProfiles();
+            await home.HomeProfilesReady;
+            Assert.IsTrue(home.ShowHomeProfiles);
+            home.HomeProfileIndex = 1;
+            await home.SetHomeProfileDefaultCommand.ExecuteAsync(null);
+            Assert.AreEqual(profile.Key, profiles.Read().Single(x => x.IsDefault).Key);
+            await home.LaunchGameCommand.ExecuteAsync(null);
+            Assert.AreEqual(version, platform.Trial.Path, home.HomeProfileMessage);
+            Assert.AreNotEqual(Guid.Empty, platform.Trial.Run);
+            var path = profiles.TryResolve(platform.Trial.Run)!;
+            StringAssert.Contains(path, profile.Key.ToString("N"));
+            Assert.IsTrue(File.Exists(Path.Combine(path, "Code", "manifest.json")));
+            Assert.IsNull(platform.Started.Path);
+            home.HomeProfileIndex = 0;
+            await home.SetHomeProfileDefaultCommand.ExecuteAsync(null);
+            Assert.IsFalse(profiles.Read().Any(p => p.IsDefault));
+            await home.LaunchGameCommand.ExecuteAsync(null);
+            Assert.AreEqual(version, platform.Started.Path);
+            store.Save(new AppUserSettings { PreferredInstancePath = pc, PreferredLaunchMode = "Vanilla" });
+            home.RefreshFromSettingsAndEnvironment();
+            await home.HomeProfilesReady;
+            Assert.IsFalse(home.ShowHomeProfiles);
+        }
+        finally { PlatformInstalledGames.Current = previous; root.Delete(true); }
+    }
+
+    [TestMethod]
     public async Task SteamBaseAndSmapi_StartFromHomeWithoutDuplicatingContent()
     {
         var root = Directory.CreateTempSubdirectory("svl-pc-shared-");
@@ -665,6 +722,8 @@ public sealed class AndroidVersionSelectionTests
         public bool SupportsPcGame(string path) => Steam != null && PcSmapiInstance.BaseOf(path) == Steam;
         public string? GetPcDisplayOptionsFallbackPath() => DisplayFallbackPath;
         public string? GetPcTouchProfilePath() => TouchProfilePath;
+        public (string Path, Guid Run) Trial { get; private set; }
+        public void LaunchPcTrial(string path, Guid run) => Trial = (path, run);
         public void LaunchPcGame(string path, bool smapi, bool debug)
         {
             if (LaunchError is not null) throw LaunchError;

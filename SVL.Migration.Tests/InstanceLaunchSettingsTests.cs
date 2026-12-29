@@ -15,6 +15,119 @@ namespace SVL.Migration.Tests;
 public sealed class InstanceLaunchSettingsTests
 {
     [TestMethod]
+    public async Task HomeRejectsStaleIndexWithoutResettingDefault()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-stale-index-");
+        try
+        {
+            var game = root.CreateSubdirectory("game");
+            File.WriteAllText(Path.Combine(game.FullName, "StardewModdingAPI.exe"), "test");
+            var mods = game.CreateSubdirectory("Mods");
+            var code = mods.CreateSubdirectory("Code");
+            File.WriteAllText(Path.Combine(code.FullName, "manifest.json"),
+                """{"Name":"Code","UniqueID":"Code","EntryDll":"Code.dll","Version":"1.0"}""");
+            var profiles = new ModProfiles(mods.FullName, root.FullName);
+            var row = profiles.Create("Default", VersionSettingsPageViewModel.ScanForHomeProfile(mods.FullName, default), ["Code"]);
+            profiles.SetDefault(row.Key);
+            var settings = new AppUserSettingsStore(root.CreateSubdirectory("settings").FullName);
+            settings.Save(new AppUserSettings { PreferredInstancePath = game.FullName, PreferredLaunchMode = "SMAPI" });
+            var locale = new LocalizationService(settings);
+            var vm = new LaunchPageViewModel(new FakeLocator(), new FakeProcess(), settings, locale, new ImageResourceService(locale))
+                { HomeProfileStorage = root.FullName };
+            vm.RefreshHomeProfiles();
+            await vm.HomeProfilesReady;
+            Assert.AreEqual(1, vm.HomeProfileIndex);
+            vm.HomeProfileIndex = vm.HomeProfileLabels.Length;
+            Assert.IsFalse(vm.CanLaunchGame);
+            Assert.IsFalse(vm.CanSetProfileDefault);
+            await vm.SetHomeProfileDefaultCommand.ExecuteAsync(null);
+            Assert.IsTrue(profiles.Read().Single().IsDefault);
+            vm.HomeProfileIndex = 0;
+            Assert.IsTrue(vm.CanLaunchGame);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [TestMethod]
+    public async Task HomeProfilePickerTracksDefaultsByInstanceAndResetsToOriginalMods()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-home-picker-");
+        try
+        {
+            string Game(string name)
+            {
+                var game = root.CreateSubdirectory(name).FullName;
+                File.WriteAllText(Path.Combine(game, "StardewModdingAPI.exe"), "test");
+                var folder = Directory.CreateDirectory(Path.Combine(game, "Mods", "Code")).FullName;
+                File.WriteAllText(Path.Combine(folder, "manifest.json"),
+                    """{"Name":"Code","UniqueID":"Code","EntryDll":"Code.dll","Version":"1.0"}""");
+                return game;
+            }
+            var first = Game("first");
+            var second = Game("second");
+            var mods = Path.Combine(first, "Mods");
+            var profiles = new ModProfiles(mods, root.FullName);
+            var rows = VersionSettingsPageViewModel.ScanForHomeProfile(mods, default);
+            var bound = profiles.Create("other", rows, ["Code"]);
+            profiles.BindFarm("Demo_1", bound.Key);
+            var saved = profiles.Create("preset", rows, ["Code"]);
+            profiles.SetDefault(saved.Key);
+            var session = HeadlessUnitTestSession.GetOrStartForAssembly(typeof(AvaloniaUiSmokeTests).Assembly);
+            await session.Dispatch<bool>(async () =>
+            {
+                var settings = new AppUserSettingsStore(root.CreateSubdirectory("settings").FullName);
+                settings.Save(new AppUserSettings { PreferredInstancePath = first, PreferredLaunchMode = "SMAPI" });
+                var locale = new LocalizationService(settings);
+                var vm = new LaunchPageViewModel(new FakeLocator(), new FakeProcess(), settings, locale, new ImageResourceService(locale))
+                    { HomeProfileStorage = root.FullName };
+                var view = new SVL.Avalonia.Views.LaunchPageView { DataContext = vm };
+                var window = new Window { Width = 850, Height = 390, Content = view };
+                try
+                {
+                    window.Show();
+                    vm.RefreshHomeProfiles();
+                    await vm.HomeProfilesReady;
+                    window.UpdateLayout();
+                    var picker = view.GetVisualDescendants().OfType<ComboBox>()
+                        .Single(b => ReferenceEquals(b.ItemsSource, vm.HomeProfileLabels));
+                    Assert.AreEqual(2, picker.SelectedIndex);
+                    Assert.IsTrue(picker.IsEffectivelyVisible);
+                    await vm.ChooseBoundProfileAsync(mods, bound.Key, "Other_2");
+                    Assert.AreEqual(2, picker.SelectedIndex);
+                    await vm.ChooseBoundProfileAsync(Path.Combine(second, "Mods"), bound.Key, "Demo_1");
+                    Assert.AreEqual(2, picker.SelectedIndex);
+                    await vm.ChooseBoundProfileAsync(mods, bound.Key, "Demo_1");
+                    Assert.AreEqual(1, picker.SelectedIndex);
+                    Assert.AreEqual(saved.Key, profiles.Read().Single(p => p.IsDefault).Key);
+                    picker.SelectedIndex = 2;
+                    picker.SelectedIndex = 1;
+                    Assert.IsTrue(vm.CanSetProfileDefault);
+                    settings.Save(new AppUserSettings { PreferredInstancePath = second, PreferredLaunchMode = "SMAPI" });
+                    vm.RefreshFromSettingsAndEnvironment();
+                    await vm.HomeProfilesReady;
+                    Assert.IsFalse(vm.ShowHomeProfiles);
+                    settings.Save(new AppUserSettings { PreferredInstancePath = first, PreferredLaunchMode = "SMAPI" });
+                    vm.RefreshFromSettingsAndEnvironment();
+                    await vm.HomeProfilesReady;
+                    window.UpdateLayout();
+                    Assert.AreEqual(2, picker.SelectedIndex);
+                    picker.SelectedIndex = 0;
+                    var reset = view.GetVisualDescendants().OfType<Button>()
+                        .Single(b => ReferenceEquals(b.Command, vm.SetHomeProfileDefaultCommand));
+                    Assert.IsTrue(reset.IsEffectivelyEnabled);
+                    await vm.SetHomeProfileDefaultCommand.ExecuteAsync(null);
+                    Assert.IsFalse(profiles.Read().Any(p => p.IsDefault));
+                    Assert.AreEqual(0, picker.SelectedIndex);
+                    Assert.IsTrue(vm.CanLaunchGame);
+                    return true;
+                }
+                finally { window.Close(); }
+            }, CancellationToken.None);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [TestMethod]
     public async Task ModRescuePanel_UsesScannedContentPacksAndClearsStaleActions()
     {
         var root = Directory.CreateTempSubdirectory("svl-rescue-ui-");

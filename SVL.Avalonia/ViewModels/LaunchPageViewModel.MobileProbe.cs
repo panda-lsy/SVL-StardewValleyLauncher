@@ -123,6 +123,7 @@ public partial class LaunchPageViewModel
         _currentGamePath = result.Path ?? string.Empty;
         HasInstances = _isAndroidSelected || result.Path is not null;
         ShowModManageButton = _pcSupported && _pcSmapi;
+        RefreshHomeProfiles();
         if (result.AndroidGame is { } game)
         {
             AndroidInstancePreferences? preferences = null;
