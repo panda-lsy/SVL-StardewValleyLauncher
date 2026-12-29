@@ -15,7 +15,7 @@ internal sealed record RescueMod(string Path, string Name, string OriginalName, 
 {
     internal string PackageParentPath { get; init; } = "";
 }
-internal sealed record RescueReport(int Enabled, RescueIssue[] Issues, string LogStatus);
+internal sealed record RescueReport(int Enabled, RescueIssue[] Issues, string LogStatus, ModDependencyGraph Graph);
 
 internal static class ModRescue
 {
@@ -113,7 +113,9 @@ internal static class ModRescue
             issues.Add(new(RescueKind.Installation, "清单异常 · " + Path.GetRelativePath(root, path),
                 "无法识别 manifest.json。请检查 JSON 格式及必填字段，或从原包重新安装。"));
         }
+        var graph = new ModDependencyGraph(root, mods);
+        issues.AddRange(graph.Issues());
         var status = ModRescueLog.Append(root, logDirectory, mobile, enabled, issues);
-        return new(enabled.Length, issues.OrderBy(i => i.Kind).ToArray(), status);
+        return new(enabled.Length, issues.OrderBy(i => i.Kind).ToArray(), status, graph);
     }
 }

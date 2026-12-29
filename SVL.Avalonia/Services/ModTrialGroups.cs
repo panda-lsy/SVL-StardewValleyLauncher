@@ -76,7 +76,7 @@ internal static class ModTrialGroups
     }
 
     // Iterative Kosaraju. Visit users first so the reverse pass emits providers first.
-    private static IEnumerable<int[]> Components(Dictionary<int, HashSet<int>> requires,
+    internal static IEnumerable<int[]> Components(Dictionary<int, HashSet<int>> requires,
         Dictionary<int, List<int>> dependants)
     {
         var seen = new HashSet<int>();
