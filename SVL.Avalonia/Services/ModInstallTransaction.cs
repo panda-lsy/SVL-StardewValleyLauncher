@@ -210,14 +210,14 @@ internal sealed class ModInstallTransaction : IDisposable
 
     // A second download may have installed a folder between the preview and
     // acquisition of the instance lease. Never silently overwrite a new target.
-    internal static IReadOnlyDictionary<string, string> CaptureApproval(IEnumerable<string> paths)
+    internal static IReadOnlyDictionary<string, string> CaptureApproval(IEnumerable<string> paths, CancellationToken token = default)
     {
         var result = new Dictionary<string, string>(OperatingSystem.IsWindows()
             ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         foreach (var path in paths)
         {
             string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-            result[full] = Snapshot(full, default) ?? throw new IOException("待覆盖目录已变化，请重新确认。");
+            result[full] = Snapshot(full, token) ?? throw new IOException("待覆盖目录已变化，请重新确认。");
         }
         return result;
     }

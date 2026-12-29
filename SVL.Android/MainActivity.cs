@@ -75,6 +75,11 @@ public sealed class LauncherActivity : AvaloniaMainActivity<MobileApp>
         if (Current is { IsDestroyed: false } previous) previous.Content = null;
         base.OnCreate(savedInstanceState);
         Current = this;
+        global::SVL.Avalonia.Services.ModpackInstallService.MobilePackFreeSpace = path =>
+        {
+            using var volume = new global::Android.OS.StatFs(path);
+            return volume.AvailableBytes;
+        };
         if (NoBackupFilesDir?.AbsolutePath is { } privateDir)
             global::SVL.Core.Platform.Services.FarmPairing.PrivateDirectory = Path.Combine(privateDir, "FarmLink");
         global::SVL.Avalonia.ViewModels.VersionSettingsPageViewModel.ScanFarmQr = AndroidFarmScanner.ScanAsync;
