@@ -69,6 +69,7 @@ public sealed partial class VersionSettingsPageViewModel
             FarmNotice = message.Length > 0 ? message : HasFarm
                 ? $"共 {FarmChoices.Count} 个农场 · 手动和覆盖前备份单独保留。"
                 : "暂无农场。可导入一个完整的 PC 农场 ZIP，或在游戏中过夜保存。";
+            await RefreshFarmProfilesAsync();
             Status = FarmNotice;
         }
         catch (OperationCanceledException) when (_farmSession?.IsCancellationRequested == true)
