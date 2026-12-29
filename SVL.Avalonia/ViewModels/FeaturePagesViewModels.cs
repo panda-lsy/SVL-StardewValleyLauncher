@@ -6299,7 +6299,16 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             return;
         }
 
-        var imported = ImportModsFromLocalSource(sourcePath, modsPath, importZip);
+        if (!TryGetCurrentModsPath(out var confirmedPath) || confirmedPath != modsPath) return;
+        int imported;
+        try { imported = await Task.Run(() => ImportModsFromLocalSource(sourcePath, modsPath, importZip)); }
+        catch (Exception ex)
+        {
+            Status = $"导入失败：{ex.Message}";
+            await _dialogService.ShowMessageAsync("导入失败", Status);
+            return;
+        }
+        if (!TryGetCurrentModsPath(out var finishedPath) || finishedPath != modsPath) return;
         await ReloadModsAsync();
         Status = imported > 0
             ? $"已从本地安装 {imported} 个 Mod"
@@ -6395,6 +6404,13 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             }
         }
 
+        IReadOnlyDictionary<string, string> previews;
+        try { previews = await Task.Run(() => ModInstallTransaction.CaptureApproval(overwritePaths)); }
+        catch (Exception e)
+        {
+            await _dialogService.ShowMessageAsync("无法确认覆盖", e.Message);
+            return 0;
+        }
         if (overwritePaths.Count > 0)
         {
             var comparisonSummary = $"检测到 {overwritePaths.Count} 个现有 Mod 将被覆盖：\n" +
@@ -6428,52 +6444,40 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             }
         }
 
-        var installed = 0;
-        var failed = 0;
-        foreach (var source in sources)
+        int installed;
+        try
         {
-            var preferredName = Path.GetFileNameWithoutExtension(source);
-            List<string> installedNames;
-            bool success;
-            if (File.Exists(source))
+            installed = await Task.Run(() =>
             {
-                success = ModpackInstallService.InstallDownloadedModArchive(
-                    source,
-                    targetModsPath,
-                    preferredName,
-                    out installedNames);
-            }
-            else
-            {
-                success = ModpackInstallService.InstallBundledModDirectory(
-                    source,
-                    targetModsPath,
-                    Path.GetFileName(source),
-                    out installedNames);
-            }
-
-            if (success)
-            {
-                installed += installedNames.Count;
-            }
-            else
-            {
-                failed++;
-            }
+                using var transaction = new ModInstallTransaction(targetModsPath);
+                int count = 0;
+                foreach (var source in sources)
+                {
+                    List<string> names;
+                    bool success = File.Exists(source)
+                        ? ModpackInstallService.StageArchive(source, targetModsPath,
+                            Path.GetFileNameWithoutExtension(source), transaction, out names, out _)
+                        : ModpackInstallService.InstallBundledModDirectory(source, targetModsPath,
+                            Path.GetFileName(source), out names, out _, transaction);
+                    if (!success) throw new InvalidDataException($"未找到有效的 Mod 清单：{Path.GetFileName(source)}");
+                    count += names.Count;
+                }
+                transaction.RequireApproval(overwritePaths, previews);
+                transaction.Commit();
+                return count;
+            });
+        }
+        catch (Exception ex)
+        {
+            Status = $"安装失败：{ex.Message}";
+            await _dialogService.ShowMessageAsync("Mod 安装失败", Status);
+            return 0;
         }
 
-        if (string.Equals(targetModsPath, currentModsPath, StringComparison.OrdinalIgnoreCase))
-        {
+        if (TryGetCurrentModsPath(out var activePath) && string.Equals(targetModsPath, activePath, StringComparison.Ordinal))
             await ReloadModsAsync();
-        }
-
-        Status = installed > 0
-            ? $"已安装/更新 {installed} 个 Mod 到 {target.Name}" +
-              (failed > 0 ? $"，失败 {failed} 个" : string.Empty)
-            : "Mod 安装失败，请确认压缩包中包含有效 manifest.json";
-        await _dialogService.ShowMessageAsync(
-            installed > 0 ? "Mod 安装完成" : "Mod 安装失败",
-            Status);
+        Status = $"已安装/更新 {installed} 个 Mod 到 {target.Name}。可在 Mod 管理中回滚上次安装。";
+        await _dialogService.ShowMessageAsync("Mod 安装完成", Status);
         return installed;
     }
 
@@ -6606,7 +6610,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         SelectedMod = item;
         if (item.IsEnabled)
         {
-            DisableSelectedMod();
+            await DisableSelectedMod();
         }
         else
         {
@@ -6707,7 +6711,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             return;
         }
 
-        var approveDelete = await _dialogService.ShowConfirmAsync(
+        var approveDelete = await ConfirmModImpactAsync([item],
             "卸载 Mod",
             $"确定卸载“{item.DisplayName}”吗？Mod 文件夹会移入回收站，之后仍可恢复。");
         if (!approveDelete)
@@ -6716,7 +6720,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
         }
 
         SelectedMod = item;
-        UninstallSelectedMod();
+        ApplyUninstallSelectedMod();
     }
 
     [RelayCommand]
@@ -7248,18 +7252,19 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
                 return 0;
             }
 
+            using var transaction = new ModInstallTransaction(modsPath);
             var imported = 0;
             foreach (var candidate in candidates)
             {
                 if (!Directory.Exists(candidate))
                 {
-                    continue;
+                    throw new InvalidDataException("安装源目录已变化。");
                 }
 
                 var folderName = Path.GetFileName(candidate.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
                 if (string.IsNullOrWhiteSpace(folderName))
                 {
-                    continue;
+                    throw new InvalidDataException("安装源目录已变化。");
                 }
 
                 var targetPath = Path.Combine(modsPath, folderName);
@@ -7268,15 +7273,14 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
                     targetPath = Path.Combine(modsPath, $"{folderName}_local_{DateTime.Now:yyyyMMdd_HHmmss}");
                 }
 
-                CopyDirectory(candidate, targetPath);
+                if (!ModpackInstallService.IsInstalledModDirectory(candidate))
+                    throw new InvalidDataException($"无效的 Mod 清单：{folderName}");
+                transaction.Stage(Path.GetFileName(targetPath), candidate, overwrite: false);
                 imported++;
             }
 
+            transaction.Commit();
             return imported;
-        }
-        catch
-        {
-            return 0;
         }
         finally
         {
@@ -12255,7 +12259,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     }
 
     [RelayCommand]
-    private void DisableSelectedMods()
+    private async Task DisableSelectedMods()
     {
         if (IsBackupTab)
         {
@@ -12271,11 +12275,12 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             return;
         }
 
+        if (!await ConfirmModImpactAsync(targets, "禁用 Mod", "")) return;
         var changed = 0;
         foreach (var target in targets)
         {
             SelectedMod = target;
-            DisableSelectedMod();
+            ApplyDisableSelectedMod();
             if (!target.IsEnabled)
             {
                 changed++;
@@ -12302,7 +12307,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
             return;
         }
 
-        var confirmed = await _dialogService.ShowConfirmAsync(
+        var confirmed = await ConfirmModImpactAsync(targets,
             "移入回收站",
             $"确定将选中的 {targets.Count} 个 Mod 移入回收站吗？之后仍可从系统回收站恢复。");
         if (!confirmed)
@@ -12704,7 +12709,15 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     }
 
     [RelayCommand]
-    private void DisableSelectedMod()
+    private async Task DisableSelectedMod()
+    {
+        var item = SelectedMod;
+        if (item == null || !await ConfirmModImpactAsync([item], "禁用 Mod", "")) return;
+        SelectedMod = item;
+        ApplyDisableSelectedMod();
+    }
+
+    private void ApplyDisableSelectedMod()
     {
         if (!TryGetSelectedModForAction("禁用", out var target))
         {
@@ -12776,7 +12789,14 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
     }
 
     [RelayCommand]
-    private void UninstallSelectedMod()
+    private async Task UninstallSelectedMod()
+    {
+        if (!TryGetSelectedModForAction("卸载", out var target) ||
+            !await ConfirmModImpactAsync([target], "卸载 Mod", "") || SelectedMod != target) return;
+        ApplyUninstallSelectedMod();
+    }
+
+    private void ApplyUninstallSelectedMod()
     {
         if (!TryGetSelectedModForAction("卸载", out var target))
         {

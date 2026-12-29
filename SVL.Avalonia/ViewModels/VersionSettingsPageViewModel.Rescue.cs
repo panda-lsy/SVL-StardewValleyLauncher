@@ -105,6 +105,7 @@ public sealed partial class VersionSettingsPageViewModel
         RescueOpen = RescueBusy = HasMoreRescueRows = false;
         HasRescueIssues = EmptyRescueFilter = false;
         RescueFilter = 0;
+        SetGraph(null);
         _rescueIssues = _rescueFiltered = [];
         RescueRows = [];
         _rescueRoot = null;
@@ -144,6 +145,7 @@ public sealed partial class VersionSettingsPageViewModel
                 if (!RescueCurrent(generation)) return;
                 ShowTrial(plan);
             }
+            SetGraph(report.Graph);
             _rescueIssues = report.Issues;
             RescueLogStatus = report.LogStatus;
             RescueSummary = $"已检查 {report.Enabled} 个启用目录 · " + (report.Issues.Length == 0
