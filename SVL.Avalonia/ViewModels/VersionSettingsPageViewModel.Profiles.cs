@@ -38,6 +38,9 @@ public sealed partial class VersionSettingsPageViewModel
         _profileOperation?.Cancel();
         _profileOperation = null;
         ProfileBusy = ProfilesOpen = false;
+        ProfileSyncOpen = ProfileSharing = false;
+        ClearProfileInvitation();
+        ProfileAddress = null;
         ProfileChoices = [];
         ProfileDiffText = "";
         CompareProfileIndex = -1;
@@ -76,12 +79,13 @@ public sealed partial class VersionSettingsPageViewModel
         using var operation = _profileOperation = new CancellationTokenSource();
         bool Current() => ReferenceEquals(operation, _profileOperation) && !operation.IsCancellationRequested &&
             ProfileReady(out var now) && now == root;
+        bool exchangeStarted = action is "hostSend" or "hostReceive" or "scanProfile" or "pairProfile";
         ProfileBusy = true;
         try
         {
             var store = new ModProfiles(root);
             var current = _profiles.ElementAtOrDefault(ProfileIndex);
-            if (action is not ("list" or "capture" or "checked" or "import") && current == null)
+            if (!exchangeStarted && action is not ("list" or "capture" or "checked" or "import") && current == null)
                 throw new IOException("请先选择一个方案。");
             var name = ProfileName;
             var mods = Mods.Where(m => m.RescueHasManifest).Select(DescribeRescueMod).ToArray();
@@ -139,7 +143,15 @@ public sealed partial class VersionSettingsPageViewModel
                 return;
             }
             ModProfileFile? import = null;
-            if (action == "import")
+            if (exchangeStarted)
+            {
+                ProfileSharing = true;
+                import = await TransferProfileAsync(action, store, current, mods, Current, operation.Token);
+                if (!Current() || import == null) return;
+                ProfileSharing = false;
+                action = "import";
+            }
+            else if (action == "import")
             {
                 var path = await _dialogService.BrowseFilePathAsync("导入配置方案", [ProfileJsonType]);
                 if (string.IsNullOrWhiteSpace(path)) return;
@@ -149,8 +161,25 @@ public sealed partial class VersionSettingsPageViewModel
                     import = await Task.Run(() => ModProfiles.ReadExchange(path), operation.Token);
                 }
                 finally { _dialogService.ReleasePickedFile(path); }
-                if (!Current() || !await _dialogService.ShowConfirmAsync("导入配置方案",
-                    $"「{import.Name}」包含 {import.Mods.Length} 个 Mod 和 {import.Configs?.Count ?? 0} 份独立配置。优先使用本机已启用的 Mod。缺失项可在导入后点「自动补齐」。同名方案将另存，原 Mod 不变。请仅导入可信文件。") || !Current()) return;
+            }
+            if (import != null)
+            {
+                if (!Current()) return;
+                int originalCount = import.Mods.Length;
+                if (OperatingSystem.IsAndroid()) import = ModProfiles.ForMobileHost(import, mods);
+                var installedIds = mods.Where(m => m.Enabled && !ModRescue.HasDisabledParent(root, m.Path))
+                    .Select(m => m.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var unavailable = import.Mods.Where(id => !installedIds.Contains(id)).ToArray();
+                var summary = unavailable.Length == 0 ? "本机已启用清单中的全部 Mod。"
+                    : $"缺失或停用 {unavailable.Length} 项（前 5 项）{string.Join("、", unavailable.Take(5))}。导入后可自动补齐。";
+                if (originalCount != import.Mods.Length)
+                    summary += $"\n跳过 {originalCount - import.Mods.Length} 个本机未提供的 SMAPI 内置组件，不另行下载。";
+                if (!await _dialogService.ShowConfirmAsync("导入配置方案",
+                    $"「{import.Name}」包含 {import.Mods.Length} 个 Mod 和 {import.Configs?.Count ?? 0} 份独立配置。\n{summary}\n同名方案会另存，原 Mod、默认方案及存档不变。仅导入可信方案。", operation.Token) || !Current())
+                {
+                    if (Current()) ProfileStatus = "已取消导入。";
+                    return;
+                }
             }
             var checkedPaths = Mods.Where(m => m.IsSelected).Select(m => m.FullPath).ToHashSet(StringComparer.Ordinal);
             var selected = Mods.Where(m => m.RescueHasManifest && (m.IsSelected ||
@@ -206,7 +235,7 @@ public sealed partial class VersionSettingsPageViewModel
             ShowProfiles(result.Rows, result.Saved?.Key);
             ProfileName = "";
             ProfileStatus = result.Saved == null
-                ? "新方案从已启用的 Mod 创建。导入的缺失项可从本机缓存或 ZIP 补齐。"
+                ? "新方案从已启用的 Mod 创建。自动补齐优先用缓存，缺少时按已记录的来源下载，也可手选 ZIP。"
                 : $"已{(result.Saved.Archived ? "归档" : "保存")}「{result.Saved.Name}」 · {result.Saved.Ids.Length} 个 Mod";
             if (import != null && result.Saved != null)
             {
@@ -227,7 +256,8 @@ public sealed partial class VersionSettingsPageViewModel
             if (ReferenceEquals(operation, _profileOperation))
             {
                 _profileOperation = null;
-                ProfileBusy = false;
+                ProfileSharing = ProfileBusy = false;
+                if (exchangeStarted) ClearProfileInvitation();
             }
         }
     }
