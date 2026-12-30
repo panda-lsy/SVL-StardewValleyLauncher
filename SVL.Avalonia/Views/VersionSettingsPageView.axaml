@@ -762,12 +762,13 @@
                       <Button Classes="toolbarAction" Content="归档 / 恢复" Command="{Binding OperateProfileCommand}" CommandParameter="archive" />
                     </WrapPanel>
                     <WrapPanel>
+                      <Button Classes="toolbarAction" Content="跨设备同步" Command="{Binding ToggleProfileSyncCommand}" />
                       <Button Classes="toolbarAction" Content="导入方案" Command="{Binding OperateProfileCommand}" CommandParameter="import" />
                       <Button Classes="toolbarAction" Content="导出方案" Command="{Binding OperateProfileCommand}" CommandParameter="export" />
                       <Button Classes="toolbarAction" Content="自动补齐" Command="{Binding OperateProfileCommand}" CommandParameter="repair" />
                       <Button Classes="toolbarAction" Content="从 ZIP 补齐" Command="{Binding OperateProfileCommand}" CommandParameter="zip" />
                       <Button Classes="toolbarAction" Content="清理副本" Command="{Binding OperateProfileCommand}" CommandParameter="clean" />
-                      <CheckBox Content="导出时附带 config.json" IsChecked="{Binding IncludeProfileConfigs}" VerticalAlignment="Center" Margin="6,0" />
+                      <CheckBox Content="导出或同步时附带 config.json" IsChecked="{Binding IncludeProfileConfigs}" VerticalAlignment="Center" Margin="6,0" />
                     </WrapPanel>
                     <Grid ColumnDefinitions="*,Auto">
                       <ComboBox ItemsSource="{Binding ProfileChoices}" SelectedIndex="{Binding CompareProfileIndex, Mode=TwoWay}"
@@ -778,6 +779,34 @@
                   <ScrollViewer MaxHeight="180" IsVisible="{Binding HasProfileDiff}" HorizontalScrollBarVisibility="Disabled">
                     <TextBlock Text="{Binding ProfileDiffText}" TextWrapping="Wrap" />
                   </ScrollViewer>
+                  <Border IsVisible="{Binding ProfileSyncOpen}" Classes="hintCard" Padding="10">
+                    <StackPanel Spacing="6">
+                      <TextBlock Text="Mod 方案同步 · 同一局域网" FontWeight="SemiBold" />
+                      <TextBlock Classes="muted" TextWrapping="Wrap"
+                                 Text="电脑选择方向，手机扫码或填码连接。默认只传清单，可勾选附带配置。接收时另存方案，不传 Mod 本体或存档。" />
+                      <StackPanel IsVisible="{Binding !ProfileBusy}" Spacing="5">
+                        <WrapPanel IsVisible="{Binding !PhoneSync}">
+                          <ComboBox ItemsSource="{Binding ProfileInterfaces}" SelectedItem="{Binding ProfileAddress, Mode=TwoWay}"
+                                    MinWidth="164" PlaceholderText="本机 IPv4" Margin="0,0,6,0" />
+                          <Button Classes="toolbarAction" Content="发送到手机" Command="{Binding OperateProfileCommand}" CommandParameter="hostSend" />
+                          <Button Classes="toolbarAction" Content="从手机接收" Command="{Binding OperateProfileCommand}" CommandParameter="hostReceive" />
+                        </WrapPanel>
+                        <StackPanel IsVisible="{Binding PhoneSync}" Spacing="5">
+                          <Button Content="扫描电脑二维码" Command="{Binding OperateProfileCommand}" CommandParameter="scanProfile" />
+                          <Grid ColumnDefinitions="*,*,Auto">
+                            <TextBox Text="{Binding ProfileAddress}" Watermark="电脑 IPv4 地址" MaxLength="15" />
+                            <TextBox Grid.Column="1" Text="{Binding ProfileCode}" Watermark="8 位配对码" MaxLength="8" Margin="5,0" />
+                            <Button Grid.Column="2" Content="配对" Command="{Binding OperateProfileCommand}" CommandParameter="pairProfile" />
+                          </Grid>
+                        </StackPanel>
+                      </StackPanel>
+                      <Grid ColumnDefinitions="Auto,*" IsVisible="{Binding HasProfileQr}">
+                        <Image Width="166" Height="166" Source="{Binding ProfileQr}" RenderOptions.BitmapInterpolationMode="None" />
+                        <TextBlock Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap" Text="{Binding ProfileInvitation}" />
+                      </Grid>
+                      <Button Content="取消同步" IsVisible="{Binding ProfileSharing}" Command="{Binding CancelProfileSyncCommand}" />
+                    </StackPanel>
+                  </Border>
                   <TextBlock Text="{Binding ProfileStatus}" TextWrapping="Wrap" />
                   <TextBlock Classes="muted" Text="首次启动会复制所选 Mod。不同方案的配置相互独立，共用本实例存档。归档会保留副本。" TextWrapping="Wrap" />
                 </StackPanel>
