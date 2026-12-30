@@ -21,6 +21,10 @@ public partial class LaunchPageView : UserControl
         if (OperatingSystem.IsAndroid())
         {
             SizeChanged += (_, _) => ApplyMobileSizing();
+            InstanceIcon.PropertyChanged += (_, args) =>
+            {
+                if (args.Property == Image.SourceProperty) UpdateIconSampling();
+            };
             ApplyMobileSizing();
         }
 
@@ -46,18 +50,28 @@ public partial class LaunchPageView : UserControl
         };
     }
 
-    private (bool Short, bool Compact)? _lastSizing;
+    private (bool Short, bool Compact, double Size)? _lastSizing;
+
+    // Keep the four actions reachable on short phones, with more room for covers on larger screens.
+    internal static double MobileIconSize(double height)
+    {
+        if (height <= 0) return 48;
+        double budget = height < 300 ? 213 : height <= 440 ? 245 : 300;
+        return Math.Clamp(Math.Floor(height - budget), 32, height < 300 ? 70 : height <= 440 ? 86 : 108);
+    }
 
     private void ApplyMobileSizing()
     {
         var shortScreen = Bounds.Height > 0 && Bounds.Height < 300;
         var compact = Bounds.Height <= 440;
-        if (_lastSizing == (shortScreen, compact)) return;
-        _lastSizing = (shortScreen, compact);
+        var size = MobileIconSize(Bounds.Height);
+        if (_lastSizing == (shortScreen, compact, size)) return;
+        _lastSizing = (shortScreen, compact, size);
         LaunchContentStack.Spacing = shortScreen ? 4 : 8;
-        var size = shortScreen ? 30d : compact ? 58d : 76d;
         InstanceIconBox.Width = InstanceIconBox.Height = size;
-        InstanceIcon.Width = InstanceIcon.Height = size * 0.72;
+        InstanceIconBox.CornerRadius = new CornerRadius(Math.Round(size * 0.18));
+        InstanceIcon.Width = InstanceIcon.Height = size - (size < 48 ? 6 : 10);
+        UpdateIconSampling();
         InstanceSummary.Margin = shortScreen ? new Thickness(3, 3, 3, 2) : new Thickness(6, 6, 6, 4);
         InstanceSummary.Spacing = shortScreen ? 2 : compact ? 3 : 5;
         InstanceActions.Margin = shortScreen ? new Thickness(3, 0, 3, 3) : new Thickness(6, 0, 6, 6);
@@ -77,6 +91,15 @@ public partial class LaunchPageView : UserControl
             button.FontSize = shortScreen ? 12 : 13;
             button.Padding = new Thickness(6, 2);
         }
+    }
+
+    private void UpdateIconSampling()
+    {
+        var source = InstanceIcon.Source;
+        var pixelArt = source != null && Math.Max(source.Size.Width, source.Size.Height) <= 48;
+        global::Avalonia.Media.RenderOptions.SetBitmapInterpolationMode(InstanceIcon,
+            pixelArt ? global::Avalonia.Media.Imaging.BitmapInterpolationMode.None :
+                global::Avalonia.Media.Imaging.BitmapInterpolationMode.HighQuality);
     }
 
     private void BindVm()

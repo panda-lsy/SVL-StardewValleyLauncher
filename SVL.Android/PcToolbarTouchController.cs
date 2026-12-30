@@ -9,7 +9,14 @@ namespace SVL.Android;
 
 internal static class PcMenuScrollState
 {
-    public static PcScrollableMenuBounds Current;
+    // The game and touch callbacks run on separate threads. Publish a whole geometry snapshot.
+    private static readonly object Gate = new();
+    private static PcScrollableMenuBounds _current;
+    public static PcScrollableMenuBounds Current
+    {
+        get { lock (Gate) return _current; }
+        set { lock (Gate) _current = value; }
+    }
 }
 
 /// <summary>
@@ -408,7 +415,7 @@ internal sealed class PcToolbarTouchController : GameComponent
 
         if (accessors is null)
         {
-            PcMenuScrollState.Current = PcScrollableMenuBounds.Inactive;
+            PcMenuScrollState.Current = PcScrollableMenuBounds.ForWheelPage(type.FullName, uiScale);
             return;
         }
 
@@ -431,7 +438,7 @@ internal sealed class PcToolbarTouchController : GameComponent
             }
             else
             {
-                PcMenuScrollState.Current = PcScrollableMenuBounds.Inactive;
+                PcMenuScrollState.Current = PcScrollableMenuBounds.ForWheelPage(type.FullName, uiScale);
                 return;
             }
         }
@@ -467,11 +474,11 @@ internal sealed class PcToolbarTouchController : GameComponent
 
     private ScrollMenuAccessors? BuildScrollAccessors(Type type)
     {
-        var runner = ResolveGetter(type, "scrollBarRunner");
+        var runner = ResolveGetter(type, "scrollBarRunner") ?? ResolveGetter(type, "scrollBarBounds");
         var scrollBar = ResolveGetter(type, "scrollBar") ?? ResolveGetter(type, "Scrollbar") ?? ResolveGetter(type, "ScrollBar");
         var upArrow = ResolveGetter(type, "upArrow");
         var downArrow = ResolveGetter(type, "downArrow");
-        if (runner is null && scrollBar is null) return null;
+        if (runner is null && scrollBar is null && (upArrow is null || downArrow is null)) return null;
 
         Func<object?, object?>? rectFromScrollBar = null;
         if (scrollBar is not null)

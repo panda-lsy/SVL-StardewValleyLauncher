@@ -21,6 +21,17 @@ public readonly record struct PcScrollableMenuBounds(
 {
     public static PcScrollableMenuBounds Inactive => default;
 
+    // Some validated menus receive wheel input without exposing a vanilla scrollbar.
+    // Do not enable this globally: inventory drags and fishing need immediate presses.
+    public static PcScrollableMenuBounds ForWheelPage(string? type, double uiScale) => type switch
+    {
+        "GenericModConfigMenu.Framework.ModConfigMenu" or
+        "GenericModConfigMenu.Framework.SpecificModConfigMenu" or
+        "StardewValley.Menus.CraftingPage" or
+        "StardewValley.Menus.AboutMenu" => Inactive with { Active = true, UiScale = uiScale },
+        _ => Inactive
+    };
+
     public bool ContainsUpArrow(double x, double y) =>
         Active && UpWidth > 0 && UpHeight > 0 &&
         x >= UpLeft && x < UpLeft + UpWidth &&
@@ -102,6 +113,7 @@ public sealed class PcMenuScrollPolicy
     private double _downY;
     private long _downMs;
     private double _anchorY;
+    private bool _moving;
     private double _scale = 1d;
 
     public bool HasPendingHold => _mode == Mode.Pending;
@@ -120,6 +132,7 @@ public sealed class PcMenuScrollPolicy
         _downY = y;
         _downMs = nowMs;
         _anchorY = y;
+        _moving = false;
 
         if (menu.ContainsWidenedTrack(x, y))
         {
@@ -154,8 +167,10 @@ public sealed class PcMenuScrollPolicy
                 if (absDy >= BodySwipeStartPx * _scale && absDy > absDx * VerticalBiasRatio)
                 {
                     _mode = Mode.BodySwipeScroll;
-                    _anchorY = _downY;
-                    return EmitScrollSteps(y, BodySwipeStepPx * _scale, invert: true);
+                    // The first notch belongs to the threshold crossing, even on a short flick.
+                    _anchorY = y;
+                    return [PcTouchMouseAction.ScrollWheel(Math.Sign(dy) * WheelNotch *
+                        Math.Max(1, (int)(absDy / (BodySwipeStepPx * _scale))))];
                 }
 
                 if (absDx >= HorizontalDragStartPx * _scale && absDx >= absDy)
@@ -164,7 +179,8 @@ public sealed class PcMenuScrollPolicy
                     return [PcTouchMouseAction.Press(_downX, _downY), PcTouchMouseAction.Move(x, y)];
                 }
 
-                if (nowMs - _downMs >= HoldDelayMs)
+                if (absDy >= 8 * _scale && absDy > absDx) _moving = true;
+                if (!_moving && nowMs - _downMs >= HoldDelayMs)
                 {
                     _mode = Mode.Passthrough;
                     return [PcTouchMouseAction.Press(_downX, _downY), PcTouchMouseAction.Move(x, y)];
@@ -180,7 +196,7 @@ public sealed class PcMenuScrollPolicy
 
     public PcTouchMouseAction[] Tick(long nowMs)
     {
-        if (_mode != Mode.Pending || nowMs - _downMs < HoldDelayMs)
+        if (_mode != Mode.Pending || _moving || nowMs - _downMs < HoldDelayMs)
             return [];
         _mode = Mode.Passthrough;
         return [PcTouchMouseAction.Press(_downX, _downY)];
@@ -188,6 +204,18 @@ public sealed class PcMenuScrollPolicy
 
     public PcTouchMouseAction[] End(double x, double y, long nowMs, bool canceled = false)
     {
+        // Android can coalesce all MOVE events of a fast swipe into UP.
+        if (!canceled && _mode is Mode.Pending or Mode.BodySwipeScroll or Mode.ScrollbarDrag)
+        {
+            var dy = Math.Abs(y - _downY);
+            if (_mode != Mode.Pending ||
+                (dy >= BodySwipeStartPx * _scale && dy > Math.Abs(x - _downX) * VerticalBiasRatio))
+            {
+                var final = Move(x, y, nowMs);
+                _mode = Mode.Idle;
+                return final;
+            }
+        }
         var previous = _mode;
         _mode = Mode.Idle;
 

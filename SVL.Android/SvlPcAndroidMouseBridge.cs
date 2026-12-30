@@ -71,12 +71,18 @@ public static class SvlPcAndroidMouseBridge
     }
 
     /// <summary>累加虚拟滚轮增量（±120 为一格），不干扰游戏原有滚轮基线。</summary>
-    public static void AddScrollWheel(int delta)
+    public static void AddScrollWheel(int delta, float? touchX = null, float? touchY = null)
     {
         if (delta == 0) return;
         lock (Sync)
         {
             _touched = true;
+            // A menu may route wheel input by cursor position. A scrolling gesture has no preceding click.
+            if (touchX.HasValue && touchY.HasValue)
+            {
+                _x = Math.Max(0, (int)Math.Round(touchX.Value));
+                _y = Math.Max(0, (int)Math.Round(touchY.Value));
+            }
             _scrollWheel = unchecked(_scrollWheel + delta);
         }
     }

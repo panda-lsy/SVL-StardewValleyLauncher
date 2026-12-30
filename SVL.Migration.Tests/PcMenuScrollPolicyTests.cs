@@ -7,6 +7,44 @@ namespace SVL.Migration.Tests;
 [TestClass]
 public sealed class PcMenuScrollPolicyTests
 {
+    [TestMethod]
+    public void ShortDragDoesNotBecomeAClickWhenMoveWasSkippedOrDelayed()
+    {
+        var policy = new PcMenuScrollPolicy();
+        policy.Begin(550, 340, 0, OptionsMenu());
+        CollectionAssert.AreEqual(new[] { PcTouchMouseAction.ScrollWheel(120) }, policy.End(550, 369, 50));
+        policy.Begin(550, 340, 200, OptionsMenu());
+        Assert.AreEqual(0, policy.Move(551, 326, 352).Length);
+        Assert.AreEqual(0, policy.Tick(408).Length);
+        CollectionAssert.AreEqual(new[] { PcTouchMouseAction.ScrollWheel(-120) }, policy.Move(554, 303, 442));
+        Assert.AreEqual(0, policy.End(554, 303, 490).Length);
+        policy.Begin(510, 400, 500, OptionsMenu());
+        Assert.AreEqual(0, policy.End(510, 330, 510, canceled: true).Length);
+    }
+
+    [TestMethod]
+    public void MobileIconUsesLandscapeSpaceAndReservesRoomForActions()
+    {
+        Assert.AreEqual(32d, global::SVL.Avalonia.Views.LaunchPageView.MobileIconSize(220));
+        Assert.IsTrue(global::SVL.Avalonia.Views.LaunchPageView.MobileIconSize(285) >= 64);
+        Assert.AreEqual(108d, global::SVL.Avalonia.Views.LaunchPageView.MobileIconSize(700));
+    }
+
+    [TestMethod]
+    public void ConfigPagesWithoutTracksScrollButFishingAndInventoryStayDirect()
+    {
+        var p = new PcMenuScrollPolicy();
+        var body = PcScrollableMenuBounds.ForWheelPage("GenericModConfigMenu.Framework.ModConfigMenu", 1);
+        Assert.AreEqual(0, p.Begin(550, 420, 0, body).Length);
+        CollectionAssert.AreEqual(new[] { PcTouchMouseAction.ScrollWheel(-120) }, p.Move(550, 340, 25));
+        Assert.AreEqual(0, p.End(550, 340, 40).Length);
+        Assert.IsFalse(PcScrollableMenuBounds.ForWheelPage("StardewValley.Menus.BobberBar", 1).Active);
+        Assert.IsFalse(PcScrollableMenuBounds.ForWheelPage("StardewValley.Menus.InventoryPage", 1).Active);
+        var page = PcScrollableMenuBounds.ForWheelPage("GenericModConfigMenu.Framework.SpecificModConfigMenu", 1);
+        Assert.AreEqual(0, p.Begin(340, 200, 100, page).Length);
+        CollectionAssert.AreEqual(new[] { PcTouchMouseAction.ScrollWheel(120) }, p.End(340, 230, 125));
+    }
+
     private static PcScrollableMenuBounds OptionsMenu(double uiScale = 1d) => new(
         Active: true,
         TrackLeft: 1870, TrackTop: 400, TrackWidth: 24, TrackHeight: 500,

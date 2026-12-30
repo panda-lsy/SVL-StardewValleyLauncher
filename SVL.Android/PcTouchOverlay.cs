@@ -535,7 +535,7 @@ internal sealed class PcTouchOverlay : View
         if (action is MotionEventActions.Down or MotionEventActions.PointerDown)
         {
             _input.Begin(activeId, x, y, Width, Height, ShowGameKeys());
-            if (_input.MouseId == activeId && action == MotionEventActions.Down && !_hiddenByIme && Zoom.Defer(x, y, Height))
+            if (_input.MouseId == activeId && action == MotionEventActions.Down && !_hiddenByIme && !PcMenuScrollState.Current.Active && Zoom.Defer(x, y, Height))
                 PostDelayed(_flushTap, PcPinchZoom.HoldDelayMs);
             else if (_input.MouseId == activeId) SendMouse(x, y, action);
             else if (_input.OwnsKey(activeId)) PushKeys();
@@ -680,7 +680,7 @@ internal sealed class PcTouchOverlay : View
             actions = _menuScroll.End(x, y, nowMs, canceled: action == MotionEventActions.Cancel);
         }
 
-        DispatchMouseActions(actions);
+        DispatchMouseActions(actions, x, y);
     }
 
     private void FlushPendingHold()
@@ -689,7 +689,7 @@ internal sealed class PcTouchOverlay : View
         DispatchMouseActions(_menuScroll.Tick(global::Android.OS.SystemClock.UptimeMillis()));
     }
 
-    private static void DispatchMouseActions(PcTouchMouseAction[] actions)
+    private static void DispatchMouseActions(PcTouchMouseAction[] actions, float? x = null, float? y = null)
     {
         foreach (var act in actions)
         {
@@ -708,7 +708,7 @@ internal sealed class PcTouchOverlay : View
                     SvlPcAndroidMouseBridge.OnTap((float)act.X, (float)act.Y);
                     break;
                 case PcTouchMouseActionKind.ScrollWheel:
-                    SvlPcAndroidMouseBridge.AddScrollWheel(act.WheelDelta);
+                    SvlPcAndroidMouseBridge.AddScrollWheel(act.WheelDelta, x, y);
                     break;
                 case PcTouchMouseActionKind.Cancel:
                     SvlPcAndroidMouseBridge.OnTouch(0, 0, down: false, canceled: true);
