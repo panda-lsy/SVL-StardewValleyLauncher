@@ -16,19 +16,24 @@ public sealed class PcStartupSerializers : IDisposable
     private int _calls, _hits;
     private long _ticks;
     private readonly Func<long>? _cpuNs;
+    private readonly bool _parallel;
+    internal int PendingCount => _pending.Count;
     private readonly string?[] _roots = new string?[2];
     internal string Summary => $"serializerHits={_hits}/{_calls}; serializerMs={_ticks * 1000 / Stopwatch.Frequency}" +
         _roots[0] + _roots[1];
 
-    internal PcStartupSerializers(Func<long>? cpuNs = null)
+    internal PcStartupSerializers(Func<long>? cpuNs = null, bool parallel = false)
     {
         _cpuNs = cpuNs;
+        _parallel = parallel;
         _current = this;
     }
 
     public static void Queue(Type type, Type[] extras)
     {
-        if (_current is not { } active || active._pending.Count >= 4 || active._pending.ContainsKey(type) ||
+        // Generating even the three smaller serializers concurrently runs Mono
+        // code generation inside SaveGame..cctor. Never wait for workers there.
+        if (_current is not { _parallel: true } active || active._pending.Count >= 4 || active._pending.ContainsKey(type) ||
             Environment.ProcessorCount < 4) return;
         active._pending.Add(type, (extras, Task.Run<XmlSerializer?>(() =>
         {
@@ -109,7 +114,7 @@ public sealed class PcStartupSerializers : IDisposable
     {
         return Task.Run(() =>
         {
-            using var scope = new PcStartupSerializers(cpuNs);
+            using var scope = new PcStartupSerializers(cpuNs, parallel: true);
             System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(saveGame.TypeHandle);
             return scope.Summary;
         });

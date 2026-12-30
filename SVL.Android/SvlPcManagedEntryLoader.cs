@@ -118,7 +118,8 @@ internal sealed class SvlPcManagedEntryLoader : IDisposable
             if (shouldCancel?.Invoke() == true) return;
             if (warmSerializers)
             {
-                using var serializers = new PcStartupSerializers(PcSmapiStatus.ThreadCpuNs);
+                using var serializers = new PcStartupSerializers(PcSmapiStatus.ThreadCpuNs, PcStartupOptions.ParallelXml);
+                PcSmapiLogBuffer.Session?.Write("SVL.Startup", $"parallelXml={PcStartupOptions.ParallelXml}");
                 _smapi.CreateCore();
                 PcSmapiLogBuffer.Session?.Write("SVL.Startup", serializers.Summary);
             }

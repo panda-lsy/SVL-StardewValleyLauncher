@@ -307,6 +307,16 @@ internal sealed class PcSmapiHost : IDisposable
     private readonly Action<string> _report;
     private readonly byte[] _entry;
     private IDisposable? _core;
+    private const int JsonToolkitReady = 1, CoreConstructed = 2;
+    private int _manifestReadiness;
+
+    private void MarkManifestReady(int stage)
+    {
+        // The resolver can run on another thread. Only the second distinct
+        // transition can start the read, even for nested resolution.
+        if ((Interlocked.Or(ref _manifestReadiness, stage) ^ stage) == (JsonToolkitReady | CoreConstructed))
+            PcSmapiStatus.BeginManifestReads(_instance);
+    }
     private Type? _coreType;
     private MethodInfo? _runMethod;
     private FieldInfo? _gameField;
@@ -356,7 +366,9 @@ internal sealed class PcSmapiHost : IDisposable
                 {
                     using var patched = new MemoryStream(bytes, writable: false);
                     var toolkit = context.LoadFromStream(patched);
-                    PcSmapiStatus.BeginManifestReads(_instance);
+                    // Avoid starting directory enumeration inside the assembly resolver
+                    // while SCore initializes serializers. Handle late toolkit loads too.
+                    MarkManifestReady(JsonToolkitReady);
                     return toolkit;
                 }
             }
@@ -447,6 +459,8 @@ internal sealed class PcSmapiHost : IDisposable
         _report("正在构造 SMAPI 核心");
         _core = (IDisposable)Activator.CreateInstance(type, Members, null,
             [PcSmapiStatus.ModsOf(_instance), false, null], null)!;
+        PcSmapiLogBuffer.Session?.Write("SVL.Startup", $"coreCtorMs={watch.ElapsedMilliseconds}");
+        MarkManifestReady(CoreConstructed);
 #if SVL_A7_PCSMAPI_HARMONY || SVL_PCSMAPI_HARMONY
         TryInstallManifestProbe();
 #endif

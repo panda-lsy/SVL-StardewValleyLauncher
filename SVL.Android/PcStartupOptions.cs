@@ -22,6 +22,8 @@ internal static class PcStartupOptions
 #else
     private const string Expected = "marksweep-conc";
 #endif
+    internal static bool ParallelXml => Fast && !Disabled("ParallelFarmer");
+
     internal static bool Disabled(string key) =>
         AppContext.TryGetSwitch("SVL.Disable" + key, out var disabled) && disabled;
 

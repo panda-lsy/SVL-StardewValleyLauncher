@@ -46,9 +46,19 @@ public sealed class PcStartupIoTests
     }
 
     [TestMethod]
-    public void StartupSerializerAcceptsOnlyCompletedMatchingArgumentLists()
+    public void DefaultSerializerScopeDoesNotStartSpeculativeXmlWorkers()
     {
         using var scope = new PcStartupSerializers();
+        PcStartupSerializers.Queue(typeof(object), [typeof(int)]);
+        Assert.AreEqual(0, scope.PendingCount);
+        Assert.IsNotNull(PcStartupSerializers.Create(typeof(object), [typeof(int)]));
+        StringAssert.Contains(scope.Summary, "serializerHits=0/1");
+    }
+
+    [TestMethod]
+    public void StartupSerializerAcceptsOnlyCompletedMatchingArgumentLists()
+    {
+        using var scope = new PcStartupSerializers(parallel: true);
         PcStartupSerializers.Queue(typeof(object), [typeof(int)]);
         var actual = PcStartupSerializers.Create(typeof(object), [typeof(string)]);
         Assert.IsNotNull(actual);
