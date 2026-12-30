@@ -5490,6 +5490,7 @@ public sealed partial class VersionSettingsPageViewModel : FeaturePageViewModelB
 
     public void ReloadFromSettings(bool reloadModsWhenActive = false)
     {
+        ResetStartupReport();
         if (!FlushPendingInstanceSettings()) return;
         _loadingInstanceSettings = true;
         try

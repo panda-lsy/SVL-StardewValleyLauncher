@@ -461,6 +461,58 @@
                 </Grid>
               </Border>
 
+              <Border Classes="hintCard" Padding="16,12" IsVisible="{Binding CanShowPcVersionSections}">
+                <StackPanel Spacing="8">
+                  <Grid ColumnDefinitions="*,Auto,Auto">
+                    <TextBlock Text="启动性能报告" Classes="sectionTitle" VerticalAlignment="Center" />
+                    <Button Grid.Column="1" Content="刷新" IsVisible="{Binding StartupReportOpen}"
+                            Command="{Binding RefreshStartupReportCommand}" Margin="0,0,6,0" />
+                    <Button Grid.Column="2" Command="{Binding ToggleStartupReportCommand}">
+                      <Panel>
+                        <TextBlock Text="查看报告" IsVisible="{Binding !StartupReportOpen}" />
+                        <TextBlock Text="收起" IsVisible="{Binding StartupReportOpen}" />
+                      </Panel>
+                    </Button>
+                  </Grid>
+                  <StackPanel Spacing="8" IsVisible="{Binding StartupReportOpen}">
+                    <TextBlock Text="{Binding StartupReportHint}" Opacity="0.75" TextWrapping="Wrap" />
+                    <ContentControl Content="{Binding StartupReport}" HorizontalContentAlignment="Stretch">
+                      <ContentControl.ContentTemplate>
+                        <DataTemplate x:DataType="vm:StartupBreakdown">
+                          <StackPanel Spacing="8">
+                            <WrapPanel>
+                              <TextBlock Text="{Binding Summary}" FontSize="18" FontWeight="SemiBold" Margin="0,0,14,0" />
+                              <TextBlock Text="{Binding Comparison}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                            </WrapPanel>
+                            <TextBlock Text="{Binding Details}" TextWrapping="Wrap" />
+                            <ItemsControl ItemsSource="{Binding Intervals}">
+                              <ItemsControl.ItemTemplate>
+                                <DataTemplate x:DataType="vm:StartupInterval">
+                                  <Grid ColumnDefinitions="3*,4*,Auto" Margin="0,3">
+                                    <TextBlock Text="{Binding Phase}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                    <ProgressBar Grid.Column="1" Minimum="0" Maximum="100" Value="{Binding Share, Mode=OneWay}"
+                                                 Height="7" Margin="8,0" VerticalAlignment="Center" Foreground="{DynamicResource AccentBrush}" />
+                                    <TextBlock Grid.Column="2" Text="{Binding Duration}" MinWidth="78" TextAlignment="Right" VerticalAlignment="Center" />
+                                  </Grid>
+                                </DataTemplate>
+                              </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock Text="优化建议" FontWeight="SemiBold" Margin="0,4,0,0" />
+                            <TextBlock Text="{Binding Advice}" TextWrapping="Wrap" />
+                            <StackPanel IsVisible="{Binding ShowRanking}" Spacing="5">
+                              <TextBlock Text="Mod 耗时排行" FontWeight="SemiBold" />
+                              <TextBlock Text="{Binding Ranking}" TextWrapping="Wrap" />
+                            </StackPanel>
+                            <TextBlock Text="最近启动" FontWeight="SemiBold" Margin="0,4,0,0" />
+                            <TextBlock Text="{Binding History}" TextWrapping="Wrap" />
+                          </StackPanel>
+                        </DataTemplate>
+                      </ContentControl.ContentTemplate>
+                    </ContentControl>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+
               <Border Classes="hintCard" Padding="16,12">
                 <StackPanel Spacing="10">
                   <TextBlock Text="{Binding OverviewPersonalizationCardTitleText}" Classes="sectionTitle" />

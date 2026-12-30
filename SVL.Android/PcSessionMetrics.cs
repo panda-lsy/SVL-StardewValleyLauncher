@@ -1,5 +1,6 @@
 #nullable enable
 using System.Diagnostics;
+using SVL.Avalonia.Services;
 using System.Globalization;
 
 namespace SVL.Android;
@@ -8,6 +9,41 @@ namespace SVL.Android;
 internal sealed class PcSessionMetrics
 {
     private readonly Stopwatch _elapsed = Stopwatch.StartNew();
+    private readonly DateTimeOffset _started = DateTimeOffset.UtcNow;
+    internal Action<PcSessionMetrics, long>? OnStartupMeasured { get; set; }
+
+    internal StartupSample CreateStartupSample(bool smapi, StartupMode mode, long managedBytes)
+    {
+        var offsets = new Dictionary<StartupPoint, long>();
+        for (int i = 0; i < _marks.Length; i++)
+        {
+            long at = Volatile.Read(ref _marks[i]);
+            if (at > 0 && Enum.TryParse<StartupPoint>(((Stage)i).ToString(), out var point))
+                offsets[point] = at - 1;
+        }
+        if (_firstFrameMs >= 0) offsets[StartupPoint.FirstDraw] = _firstFrameMs;
+        long end = PauseTicks();
+        return new(Guid.NewGuid(), _started, true, smapi, mode, offsets,
+            Volatile.Read(ref _mods), Volatile.Read(ref _packs),
+            _pauseStart < 0 || end < _pauseStart ? -1 : (end - _pauseStart) / TimeSpan.TicksPerMillisecond,
+            managedBytes, StartupCosts());
+    }
+
+    private StartupModCost[] StartupCosts()
+    {
+        lock (_callbacks)
+        {
+            return StartupModCost.Top(_callbacks.Select(pair =>
+            {
+                long us = pair.Value.Wall * 1000000 / Stopwatch.Frequency;
+                long data = Math.Min(us, pair.Value.Data * 1000000 / Stopwatch.Frequency);
+                return new StartupModCost(pair.Key.Id, 0,
+                    pair.Key.Phase == "Entry" ? us : 0,
+                    pair.Key.Phase is "GameLaunched" or "GameLoop.GameLaunched" ? us : 0,
+                    pair.Key.Phase is "UpdateTicked" or "GameLoop.UpdateTicked" ? us : 0, data);
+            }));
+        }
+    }
     private readonly string _run = Guid.NewGuid().ToString("N")[..10];
     private int _mods = -1, _packs = -1, _errors, _reportedSmapiError, _reportedSteamBoundary;
     private ErrorGroups? _groups;
@@ -253,6 +289,10 @@ internal sealed class PcSessionMetrics
         {
             Mark(Stage.FirstDraw);
             Volatile.Write(ref _firstFrameMs, ms);
+            var observer = OnStartupMeasured;
+            OnStartupMeasured = null;
+            try { observer?.Invoke(this, managedBytes); }
+            catch (Exception ex) { Debug.WriteLine(ex.GetType().Name); }
         }
         _peakManaged = Math.Max(_peakManaged, managedBytes);
         var (errors, details) = _groups?.Snapshot() ?? (Volatile.Read(ref _errors), "");

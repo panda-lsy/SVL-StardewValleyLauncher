@@ -128,6 +128,7 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                     var versionDir = instance ?? candidate;
                     // Acquire the same lease as profile cleanup before resolving a launch ticket.
                     if (execute) _saveLibrary = new PcSaveLibrary(PcSaveLibrary.GameDataPath);
+                    var reportMode = global::SVL.Avalonia.Services.StartupMode.Normal;
                     string? trialMods = null;
                     if (trial != null)
                     {
@@ -135,6 +136,8 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                             throw new IOException("无效的 SMAPI 排障请求。");
                         trialMods = global::SVL.Avalonia.Services.ModTrial.ResolveLaunch(
                             System.IO.Path.Combine(instance, "Mods"), run, out var isProfile);
+                        reportMode = isProfile ? global::SVL.Avalonia.Services.StartupMode.Profile :
+                            global::SVL.Avalonia.Services.StartupMode.Trial;
                         var count = Directory.EnumerateFiles(trialMods, "manifest.json", SearchOption.AllDirectories).Count();
                         overlay.Report(isProfile ? $"配置方案 · {count} 份清单" : $"排障副本 · {count} 份清单，请勿载入个人存档");
                         PcSmapiLogBuffer.Session?.Write("SVL", isProfile ? $"SVL.Profile manifests={count}" : $"SVL.Trial manifests={count}");
@@ -156,6 +159,8 @@ public sealed class PcGameHostProbeActivity : AndroidGameActivity
                     var backedUp = _saveLibrary!.BeforeGame();
                     if (backedUp > 0) overlay.Report($"已备份 {backedUp} 个有变化的农场");
                     loader = new SvlPcManagedEntryLoader(candidate, content);
+                    loader.Metrics.OnStartupMeasured = (metrics, managed) =>
+                        metrics.CreateStartupSample(smapi, reportMode, managed).QueueSave(versionDir);
 #if SVL_PC_PREVIEW
                     if (smapi) loader.Metrics.EnableErrorGroups();
 #endif
