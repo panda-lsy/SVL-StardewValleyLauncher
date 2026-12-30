@@ -21,6 +21,7 @@ public partial class VersionSettingsPageView : UserControl
         InitializeComponent();
         if (OperatingSystem.IsAndroid())
         {
+            Classes.Add("touchModActions");
             SizeChanged += (_, _) => ApplyMobileSizing();
             ApplyMobileSizing();
         }

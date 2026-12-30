@@ -12,6 +12,7 @@ using Color = global::Android.Graphics.Color;
 using global::Android.Graphics.Drawables;
 using global::Android.Views;
 using global::Android.Widget;
+using global::Android.Views.InputMethods;
 
 namespace SVL.Android;
 
@@ -50,6 +51,58 @@ internal sealed class AndroidDialogBridge(
         }, result);
         try { return await result.Task; }
         finally { registration.Dispose(); }
+    }
+
+    // Landscape IMEs can leave less than 180 dp of visible height. Keep the
+    // editor and its label together, and never submit a draft on dismissal.
+    public async Task<string?> EditModValueAsync(string label, string value, bool integer, CancellationToken token)
+    {
+        var result = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ShowOnUiThread(activity =>
+        {
+            if (token.IsCancellationRequested) { result.TrySetCanceled(token); return; }
+            var input = new EditText(activity) { TextSize = 16, SaveEnabled = false };
+            input.SetSingleLine(true);
+            input.SetRawInputType(integer ? InputTypes.ClassNumber | InputTypes.NumberFlagSigned :
+                InputTypes.ClassText | InputTypes.TextFlagNoSuggestions);
+            input.ImeOptions = ImeAction.Done | (ImeAction)ImeFlags.NoExtractUi;
+            input.SetPadding(Dp(activity, 14), 0, Dp(activity, 14), 0);
+            input.SetMinHeight(Dp(activity, 38));
+            input.SetFilters([new InputFilterLengthFilter(8192)]);
+            input.Text = value;
+            var header = new TextView(activity) { Text = label, TextSize = 15 };
+            header.SetSingleLine(true);
+            header.Ellipsize = TextUtils.TruncateAt.Middle;
+            header.SetPadding(Dp(activity, 14), Dp(activity, 6), Dp(activity, 14), Dp(activity, 3));
+            var builder = CreateBuilder(activity);
+            builder.SetCustomTitle(header);
+            builder.SetView(input);
+            builder.SetPositiveButton("填写", (_, _) => result.TrySetResult(input.Text ?? ""));
+            builder.SetNegativeButton("取消", (_, _) => result.TrySetResult(null));
+            var dialog = builder.Create() ?? throw new InvalidOperationException("无法创建输入对话框。");
+            input.EditorAction += (_, args) =>
+            {
+                if (args.ActionId != ImeAction.Done) return;
+                args.Handled = true;
+                result.TrySetResult(input.Text ?? "");
+                dialog.Dismiss();
+            };
+            var registration = token.Register(() => activity.RunOnUiThread(() =>
+            {
+                result.TrySetCanceled(token);
+                if (!activity.IsDestroyed && dialog.IsShowing) dialog.Dismiss();
+            }));
+            dialog.DismissEvent += (_, _) =>
+            {
+                registration.Dispose();
+                result.TrySetResult(null);
+            };
+            if (token.IsCancellationRequested) { registration.Dispose(); result.TrySetCanceled(token); return; }
+            input.RequestFocus();
+            ShowResponsive(dialog, activity, focusInput: true);
+            input.SelectAll();
+        }, result);
+        return await result.Task;
     }
 
     public Task<string?> ShowInputAsync(string title, string message, string defaultValue)
@@ -551,9 +604,15 @@ internal sealed class AndroidDialogBridge(
 
     // 原生对话框保留 Android 的键盘、无障碍和返回键行为。
     // 横屏使用有上限的居中宽度，避免按整块屏幕比例拉伸。
-    private static void ShowResponsive(AlertDialog dialog, Activity activity)
+    private static void ShowResponsive(AlertDialog dialog, Activity activity, bool focusInput = false)
     {
         var theme = MobileLaunchTheme.Current(activity);
+        var mode = SoftInput.AdjustResize;
+        if (focusInput)
+        {
+            mode |= SoftInput.StateAlwaysVisible;
+            dialog.Window?.SetSoftInputMode(mode);
+        }
         dialog.Show();
         if (dialog.Window is { } window)
         {
@@ -561,7 +620,7 @@ internal sealed class AndroidDialogBridge(
             var available = metrics?.WidthPixels ?? Dp(activity, 640);
             window.SetLayout(Math.Min(Dp(activity, 640), Math.Max(Dp(activity, 240), available - Dp(activity, 48))),
                 global::Android.Views.ViewGroup.LayoutParams.WrapContent);
-            window.SetSoftInputMode(global::Android.Views.SoftInput.AdjustResize);
+            window.SetSoftInputMode(mode);
             var background = new GradientDrawable();
             background.SetColor(theme.Surface);
             background.SetCornerRadius(Dp(activity, 20));

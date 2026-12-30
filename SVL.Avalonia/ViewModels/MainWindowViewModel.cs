@@ -246,6 +246,12 @@ public partial class MainWindowViewModel : ObservableObject
         // 注入 Mods 路径解析器：用于检测 Mod 是否已安装（扫描 Mods 目录 manifest.json）
         ModDetailsPage.CurrentModsPathResolver = () => DownloadPage.GetCurrentModsPath();
         VersionSettingsPage = new VersionSettingsPageViewModel(_settingsStore, _gameInstallPathLocator, _localizationService, _imageResourceService, dialogService, remoteCatalogService, smapiInstallService, smapiDownloadService, communityLocalizationService);
+        VersionSettingsPage.PropertyChanged += (_, change) =>
+        {
+            if (change.PropertyName is nameof(VersionSettingsPageViewModel.ConfigOpen)
+                or nameof(VersionSettingsPageViewModel.IsModManageSection))
+                RefreshFloatingTaskButtonState();
+        };
         // 注入路径列表提供者：SMAPI 安装对话框可从版本选择页面的 Base 路径列表中选择安装目标
         // 参考旧架构 GamePathConfirmDialog.LoadGamePaths：只提供 Base 路径，过滤掉版本隔离子目录
         // 路径列表提供者：供 SMAPI 安装对话框和 Collection 安装流程使用
@@ -1285,7 +1291,11 @@ public partial class MainWindowViewModel : ObservableObject
         FloatingTaskBadgeCount = badgeCount;
 
         var enabled = SettingsPage.EnableDownloadFloatingTaskButton;
-        ShowDownloadFloatingTaskButton = enabled && badgeCount > 0 && !IsTasksPage && !IsKeymapPage;
+        // The fixed lower-right shortcut overlaps touch actions as Mod rows scroll past.
+        var touchModList = OperatingSystem.IsAndroid() && CurrentPage == "版本设置" &&
+                           VersionSettingsPage?.IsModManageSection == true;
+        ShowDownloadFloatingTaskButton = enabled && badgeCount > 0 && VersionSettingsPage?.ConfigOpen != true &&
+                                         !touchModList && !IsTasksPage && !IsKeymapPage;
     }
 
     private void HandleSettingsPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
