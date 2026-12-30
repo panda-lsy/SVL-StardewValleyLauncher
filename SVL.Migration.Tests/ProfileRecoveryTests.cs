@@ -189,4 +189,179 @@ public sealed class ProfileRecoveryTests
         StringAssert.Contains(diff.Issues.Single(), "Lib");
         Assert.ThrowsException<IOException>(() => Store.Repair(a.Key, mods, default, caches: []));
     }
+
+    [TestMethod]
+    public async Task OnlineRepairUsesOnlyReceiptIdsAndPreservesOriginal()
+    {
+        var original = Directory.CreateDirectory(Path.Combine(Mods, "Example")).FullName;
+        var receipt = Path.Combine(original, "svl-source.json");
+        File.WriteAllText(receipt, """{"platform":"Curseforge","projectId":"42","fileId":"57","token":"secret","url":"http://example.invalid/"}""");
+        var mod = new RescueMod(original, "Example", "Example", "Example", "1.0", true, "", "", []);
+        var row = Store.Create("Local", [mod], [mod.Id]);
+        var exchange = Path.Combine(_dir.FullName, "exchange.json");
+        Store.Export(row.Key, exchange, [mod], false, default);
+        var json = File.ReadAllText(exchange);
+        Assert.IsFalse(json.Contains("secret") || json.Contains("http:") || json.Contains(original));
+        var imported = Store.Import(ModProfiles.ReadExchange(exchange), [], default, allowPending: true);
+        string? scratch = null;
+        var zip = Zip("Example");
+        await Store.RepairOnlineAsync(imported.Key, [], (target, dest, budget, ct) =>
+        {
+            Assert.AreEqual("Curseforge", target.Platform);
+            Assert.AreEqual(42L, target.Project);
+            Assert.AreEqual(57L, target.File);
+            Assert.AreEqual("Example", target.Id);
+            Store.Edit(imported.Key, "While downloading"); // no network wait holding the catalog lock
+            scratch = dest;
+            File.Copy(zip, dest);
+            return Task.FromResult(dest);
+        }, default, caches: []);
+        Assert.IsNotNull(scratch);
+        Assert.IsFalse(Directory.Exists(Path.GetDirectoryName(scratch)));
+        Assert.IsTrue(File.Exists(receipt));
+        Assert.AreEqual(1, Directory.GetFiles(Mods, "*", SearchOption.AllDirectories).Length);
+        Assert.IsNotNull(Store.TryResolve(Store.Prepare(imported.Key, [], default)));
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task ProfileDownloadStopsAtBudgetEvenWithoutLength(bool declareSize)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var token = timeout.Token;
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        async Task Serve()
+        {
+            // First the Range probe, then a stream with no declared length.
+            for (int i = 0; i < (declareSize ? 1 : 2); i++)
+            {
+                using var client = await listener.AcceptTcpClientAsync(token);
+                await using var stream = client.GetStream();
+                using var reader = new StreamReader(stream);
+                while (await reader.ReadLineAsync(token) is { Length: > 0 }) { }
+                string length = declareSize ? "Content-Length: 9\r\n" : "";
+                await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes(
+                    $"HTTP/1.1 200 OK\r\n{length}Connection: close\r\n\r\n123456789"), token);
+            }
+        }
+
+        var serving = Serve();
+        var service = new HttpDownloadService(new AppUserSettingsStore(Path.Combine(_dir.FullName, "settings")))
+            { ProtectPackSpace = true };
+        string path = Path.Combine(_dir.FullName, "bounded.zip");
+        var error = await Assert.ThrowsExceptionAsync<InvalidDataException>(() =>
+            service.DownloadProfileAsync($"http://{listener.LocalEndpoint}/test", path, 8, token));
+        await serving;
+        StringAssert.Contains(error.Message, "补齐下载总量");
+        Assert.IsFalse(File.Exists(path));
+        Assert.IsTrue(!File.Exists(path + ".part") || new FileInfo(path + ".part").Length <= 8);
+    }
+
+    [TestMethod]
+    public void ExactCacheMustContainRequestedMod()
+    {
+        var broken = Zip("A");
+        File.WriteAllText(broken, "unavailable");
+        Assert.IsFalse(ModProfiles.ContainsProfileMod(broken, "A", default));
+        Assert.IsFalse(ModProfiles.ContainsProfileMod(Zip("Other"), "A", default));
+        Assert.IsTrue(ModProfiles.ContainsProfileMod(Zip("a"), "A", default));
+    }
+
+    [TestMethod]
+    public async Task RejectExcessPackageCountBeforeNetwork()
+    {
+        var ids = Enumerable.Range(1, 513).Select(i => $"Item{i}").ToArray();
+        var pending = Store.Import(new("SVL.ModProfile", 1, "Oversize", ids, null)
+        {
+            Sources = ids.ToDictionary(id => id, id => new ProfileSource("Curseforge", 1, int.Parse(id[4..])))
+        }, [], default, true);
+        await Assert.ThrowsExceptionAsync<IOException>(() => Store.RepairOnlineAsync(pending.Key, [],
+            (_, _, _, _) => throw new AssertFailedException("Unexpected download."), default, caches: []));
+    }
+
+    [TestMethod]
+    public void CacheMissAndAmbiguityHaveDifferentActions()
+    {
+        var row = Pending("A", "Mod.A");
+        var miss = Assert.ThrowsException<IOException>(() => Store.Repair(row.Key, [], default, caches: []));
+        StringAssert.Contains(miss.Message, "缓存缺失");
+        var duplicates = Assert.ThrowsException<IOException>(() =>
+            Store.Repair(row.Key, [], default, caches: [Zip("Mod.A"), Zip("Mod.A")]));
+        StringAssert.Contains(duplicates.Message, "多个版本");
+        Assert.IsFalse(duplicates.Message.Contains("缺失"));
+    }
+
+    [TestMethod]
+    [DataRow(1)]
+    [DataRow(2)]
+    public async Task ExactReceiptOverridesUnverifiedCacheMatches(int copies)
+    {
+        var row = Store.Import(new("SVL.ModProfile", 1, "Pin", ["A"], null)
+            { Sources = new() { ["A"] = new("Curseforge", 5, 17) } }, [], default, true);
+        var cache = Enumerable.Range(0, copies).Select(_ => Zip("A")).ToArray();
+        int calls = 0;
+        await Store.RepairOnlineAsync(row.Key, [], (target, dest, budget, ct) =>
+        {
+            calls++;
+            Assert.AreEqual(5L, target.Project);
+            Assert.AreEqual(17L, target.File);
+            return Task.FromResult(Zip("A"));
+        }, default, caches: cache);
+        Assert.AreEqual(1, calls);
+        Assert.AreEqual(0, Directory.GetFileSystemEntries(Mods).Length);
+    }
+
+    [TestMethod]
+    public async Task WrongDownloadAndCancellationLeaveNoPartialInstall()
+    {
+        var row = Store.Import(new("SVL.ModProfile", 1, "Target", ["A", "B"], null)
+        {
+            Sources = new() { ["A"] = new("NexusMods", 1, 2), ["B"] = new("Curseforge", 3, 4) }
+        }, [], default, true);
+        using var cts = new CancellationTokenSource();
+        int count = 0;
+        await Assert.ThrowsExceptionAsync<InvalidDataException>(async () => await Store.RepairOnlineAsync(row.Key, [],
+            (target, dest, budget, ct) => { count++; return Task.FromResult(Zip("Other")); }, default, caches: [Zip("A")]));
+        Assert.AreEqual(2, count); // Neither release can be selected by UniqueID alone.
+        Assert.AreEqual(0, Directory.GetFiles(_dir.FullName, "manifest.json", SearchOption.AllDirectories).Length);
+        await Assert.ThrowsExceptionAsync<OperationCanceledException>(async () => await Store.RepairOnlineAsync(row.Key, [],
+            (target, dest, budget, ct) => { cts.Cancel(); return Task.FromResult(Zip(target.Id)); }, cts.Token, caches: []));
+        Assert.AreEqual(0, Directory.GetFileSystemEntries(Mods).Length);
+        Assert.AreEqual(0, Directory.GetFiles(_dir.FullName, "manifest.json", SearchOption.AllDirectories).Length);
+    }
+
+    [TestMethod]
+    public async Task SharedOnlineArchiveIsFetchedOnlyOnce()
+    {
+        var source = new ProfileSource("Curseforge", 1, 2);
+        var row = Store.Import(new("SVL.ModProfile", 1, "Target", ["A", "B"], null)
+            { Sources = new() { ["A"] = source, ["B"] = source } }, [], default, true);
+        string bundle = Zip("A");
+        using (var zip = ZipFile.Open(bundle, ZipArchiveMode.Update))
+        {
+            using var text = new StreamWriter(zip.CreateEntry("Sub/manifest.json").Open());
+            text.Write("""{"Name":"B","Author":"Test","Description":"Test","UniqueID":"B","Version":"1.0","ContentPackFor":{"UniqueID":"A"}}""");
+        }
+        int downloads = 0;
+        await Store.RepairOnlineAsync(row.Key, [], (target, dest, budget, ct) =>
+            { downloads++; return Task.FromResult(bundle); }, default, caches: []);
+        Assert.AreEqual(1, downloads);
+        Assert.AreEqual(2, Directory.GetFiles(_dir.FullName, "manifest.json", SearchOption.AllDirectories).Length);
+    }
+
+    [TestMethod]
+    public void RejectInvalidOrUnrelatedSourceBeforeImport()
+    {
+        foreach (var source in new ProfileSource[] { new("file", 1, 2), new("Curseforge", 898372, 1),
+            new("NexusMods", 2400, 1), new("Curseforge", 1, 0) })
+        {
+            Assert.ThrowsException<InvalidDataException>(() => Store.Import(
+                new("SVL.ModProfile", 1, "A", ["A"], null) { Sources = new() { ["A"] = source } }, [], default, true));
+        }
+        Assert.ThrowsException<InvalidDataException>(() => Store.Import(
+            new("SVL.ModProfile", 1, "A", ["A"], null) { Sources = new() { ["B"] = new("NexusMods", 1, 2) } }, [], default, true));
+        Assert.AreEqual(0, Store.Read().Length);
+    }
 }

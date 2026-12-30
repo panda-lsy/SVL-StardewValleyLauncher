@@ -130,7 +130,7 @@ internal sealed partial class ModProfiles
     // The catalog lock also covers Prepare and Compare. Only this operation's newly
     // allocated directory is rolled back; no writes to the instance or an old copy.
     internal ModProfile Repair(Guid key, RescueMod[] mods, CancellationToken token, string? picked = null,
-        IEnumerable<string>? caches = null)
+        IEnumerable<string>? caches = null, Dictionary<ProfileSource, string>? fetched = null)
     {
         using var writer = LockCatalog();
         var rows = Read();
@@ -143,7 +143,9 @@ internal sealed partial class ModProfiles
         var batch = Path.Combine(extra, "SVL-Recovered-" + Guid.NewGuid().ToString("N"));
         var existing = WithAddons(extra, mods, token);
         bool published = false;
-        Dictionary<string, List<Package>>? index = null;
+        var index = new Dictionary<string, List<Package>>(Ids);
+        var indexed = false;
+        Dictionary<string, ProfileSource>? sources = null;
         var used = new HashSet<string>(Ids);
         long remaining = 512L * 1024 * 1024;
         int files = 0;
@@ -160,6 +162,7 @@ internal sealed partial class ModProfiles
                 if (Directory.Exists(CopyRoot(key))) throw new IOException("请先清理旧副本以保留配置，再补齐方案。");
                 if (missing.Count == 0)
                 {
+                    token.ThrowIfCancellationRequested();
                     foreach (var mod in selection.Where(m => used.Contains(m.Id)))
                         ValidateRecoveredEntry(mod);
                     rows[i] = row with { Ids = selection.Select(m => m.Id).ToArray() };
@@ -177,10 +180,15 @@ internal sealed partial class ModProfiles
                 }
                 var disabled = mods.FirstOrDefault(m => missing.Contains(m.Id));
                 if (disabled != null) throw new IOException($"请自行检查已停用的 {disabled.Id}，不会自动启用。");
-                index ??= IndexPackages(caches ?? CacheZips(), picked, token);
-                var unresolved = missing.Where(id => !index.TryGetValue(id, out var matches) || matches.Count != 1).ToArray();
-                if (unresolved.Length > 0)
-                    throw new IOException($"缓存中缺失或有多个版本：{string.Join("、", unresolved.Take(8))}。请选择可信 ZIP，或下载后重试。");
+                // A manifest ID cannot distinguish different releases. For exact receipts,
+                // the resolver uses the platform's project + file cache key before HTTP.
+                sources ??= fetched == null ? new(Ids) : ReadSources(row);
+                if (!indexed && missing.Any(id => !sources.ContainsKey(id)))
+                {
+                    index = IndexPackages(caches ?? CacheZips(), picked, token);
+                    indexed = true;
+                }
+                ResolvePackages(sources, missing, index, fetched, token);
                 foreach (var id in missing)
                 {
                     if (!used.Add(id) || used.Count > 512) throw new IOException($"无法确认 {id} 的清单或依赖，请检查安装包。");

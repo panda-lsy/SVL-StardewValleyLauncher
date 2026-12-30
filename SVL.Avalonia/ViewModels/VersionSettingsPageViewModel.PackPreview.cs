@@ -97,12 +97,14 @@ public sealed partial class VersionSettingsPageViewModel
     }
 
     private async Task<string> FetchPackFileAsync(HttpDownloadService http, PackTarget target, string path,
-        CancellationToken token)
+        CancellationToken token, long? profileBudget = null)
     {
+        Func<string, bool>? validator = profileBudget.HasValue
+            ? cache => ModProfiles.ContainsProfileMod(cache, target.Id, token) : null;
         string url;
         if (target.Platform == "Curseforge")
         {
-            if (_settingsStore.Load().EnableDownloadCache && CurseforgeDownloadCache.TryGet(target.Project,target.File,out var hit)) return hit;
+            if (_settingsStore.Load().EnableDownloadCache && CurseforgeDownloadCache.TryGet(target.Project,target.File,out var hit, validator)) return hit;
             url = await _catalogService.ResolveCurseforgeFileDownloadUrlAsync(target.Project,target.File,
                 cancellationToken: token);
             if (ModpackInstallService.TryParseCurseforgeFileIdFromCdnUrl(url,out var file) && file != target.File)
@@ -110,7 +112,7 @@ public sealed partial class VersionSettingsPageViewModel
         }
         else
         {
-            if (_settingsStore.Load().EnableDownloadCache && NexusDownloadCache.TryGet(target.Project,target.File,out var hit)) return hit;
+            if (_settingsStore.Load().EnableDownloadCache && NexusDownloadCache.TryGet(target.Project,target.File,out var hit, validator)) return hit;
             var settings = _settingsStore.Load();
             var resolved = await new NexusModDownloadResolverService().ResolveDownloadUrlAsync(
                 ModpackInstallService.BuildNexusDownloadInfo(target.Project,target.File,null),
@@ -121,7 +123,11 @@ public sealed partial class VersionSettingsPageViewModel
         token.ThrowIfCancellationRequested();
         if (!Uri.TryCreate(url,UriKind.Absolute,out var uri) || uri.Scheme != Uri.UriSchemeHttps)
             throw new IOException($"来源未提供 HTTPS 下载地址：{target.Platform} #{target.Project}");
-        await http.DownloadAsync(url,path,1,null,token);
+        token.ThrowIfCancellationRequested();
+        if (profileBudget is long limit)
+            await http.DownloadProfileAsync(url, path, limit, token);
+        else
+            await http.DownloadAsync(url,path,1,null,token);
         System.Diagnostics.Trace.WriteLine($"[PackUpdate] downloaded {target.Platform}/{target.Project}/{target.File} bytes={new FileInfo(path).Length}");
         return path;
     }

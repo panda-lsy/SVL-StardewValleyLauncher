@@ -8,7 +8,11 @@ using System.Threading;
 namespace SVL.Avalonia.Services;
 
 internal sealed record ModProfileFile(string Format, int Version, string Name, string[] Mods,
-    Dictionary<string, byte[]>? Configs);
+    Dictionary<string, byte[]>? Configs)
+{
+    // Optional in v1. No download URL, local path, account, or authorization data.
+    public Dictionary<string, ProfileSource>? Sources { get; init; }
+}
 internal sealed record ProfileSpace(long Bytes, int Files, int Configs, long ConfigBytes);
 
 // Exchange only IDs and explicitly opted-in JSON. File paths, launch tickets,
@@ -63,6 +67,7 @@ internal sealed partial class ModProfiles
             || file.Mods.Distinct(Ids).Count() != file.Mods.Length)
             throw new InvalidDataException("不是有效的 SVL 配置方案，或格式版本不受支持。");
         ValidateConfigs(file.Configs, file.Mods);
+        ValidateSources(file.Sources, file.Mods);
     }
 
     internal static ModProfileFile ReadExchange(string path)
@@ -100,15 +105,17 @@ internal sealed partial class ModProfiles
         var profile = new ModProfile(Guid.NewGuid(), NameOf(name, rows), missing.Count > 0 ? file.Mods.Concat(missing).Distinct(Ids).ToArray() : selection.Select(m => m.Id).ToArray());
         var configs = ValidateConfigs(file.Configs, profile.Ids);
         token.ThrowIfCancellationRequested();
-        if (configs.Count != 0) Save(ConfigFile(profile.Key), configs, MaxFile);
         try
         {
+            if (configs.Count != 0) Save(ConfigFile(profile.Key), configs, MaxFile);
+            SaveSources(profile.Key, file.Sources);
             token.ThrowIfCancellationRequested();
             Save(Catalog, rows.Append(profile).ToArray());
         }
         catch
         {
             if (configs.Count != 0) File.Delete(ConfigFile(profile.Key));
+            File.Delete(SourceFile(profile.Key));
             throw;
         }
         return profile;
@@ -259,7 +266,13 @@ internal sealed partial class ModProfiles
             catch (InvalidDataException) { throw new IOException("目标不是 SVL 配置方案，请使用新的文件名。"); }
         }
         var configs = include ? Snapshot(profile, mods, token) : null;
-        var file = new ModProfileFile(Format, 1, profile.Name, profile.Ids, configs);
+        var sources = ReadSources(profile);
+        // Old local profiles may not yet have a source snapshot.
+        foreach (var pair in CaptureSources(profile.Ids, mods, token)) sources.TryAdd(pair.Key, pair.Value);
+        var file = new ModProfileFile(Format, 1, profile.Name, profile.Ids, configs)
+        {
+            Sources = sources.Count > 0 ? sources : null
+        };
         Validate(file);
         token.ThrowIfCancellationRequested();
         Save(path, file, MaxFile);
