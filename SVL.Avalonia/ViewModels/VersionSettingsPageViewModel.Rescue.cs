@@ -99,6 +99,7 @@ public sealed partial class VersionSettingsPageViewModel
     [RelayCommand]
     private void CloseRescue()
     {
+        EndConfigEditor();
         _packPreview?.Cancel();
         CloseProfiles();
         ResetTrialView();

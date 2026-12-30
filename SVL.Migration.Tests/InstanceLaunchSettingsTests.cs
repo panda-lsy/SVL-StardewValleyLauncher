@@ -207,6 +207,78 @@ public sealed class InstanceLaunchSettingsTests
     }
 
     [TestMethod]
+    public async Task ModConfigPanel_BindsFieldsAndKeepsDraftUntilExplicitSave()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-config-ui-");
+        try
+        {
+            var game = root.CreateSubdirectory("game");
+            var folder = game.CreateSubdirectory("Mods/Pack");
+            File.WriteAllText(Path.Combine(folder.FullName, "manifest.json"),
+                """{"Name":"Example","UniqueID":"test.pack","Version":"1.0","ContentPackFor":{"UniqueID":"Pathoschild.ContentPatcher"}}""");
+            const string json = """{"Active":true,"Style":"Blue","Width":4,"Tint":"#00FFFF"}""";
+            var path = Path.Combine(folder.FullName, "config.json");
+            File.WriteAllText(path, json);
+            File.WriteAllText(Path.Combine(folder.FullName, "content.json"),
+                """{"ConfigSchema":{"Style":{"AllowValues":"Red, Blue"}}}""");
+            var session = HeadlessUnitTestSession.GetOrStartForAssembly(typeof(AvaloniaUiSmokeTests).Assembly);
+            await session.Dispatch<bool>(async () =>
+            {
+                var store = new AppUserSettingsStore(root.CreateSubdirectory("config").FullName);
+                store.Save(new AppUserSettings { PreferredInstancePath = game.FullName });
+                var vm = CreateViewModel(store, root.CreateSubdirectory("data").FullName);
+                vm.IsSmapiInstance = true;
+                var view = new SVL.Avalonia.Views.VersionSettingsPageView { DataContext = vm };
+                var window = new Window { Width = 900, Height = 390, Content = view };
+                try
+                {
+                    window.Show();
+                    vm.SwitchToModManage();
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    while (vm.IsScanningMods) await Task.Delay(10, timeout.Token);
+                    window.UpdateLayout();
+                    var gear = view.GetVisualDescendants().OfType<Button>().Single(b => b.Command == vm.OpenModConfigCommand);
+                    Assert.AreSame(vm.Mods.Single(), gear.CommandParameter);
+                    Assert.IsTrue(gear.IsEffectivelyVisible && gear.IsHitTestVisible);
+                    Assert.IsFalse(gear.GetVisualAncestors().OfType<StackPanel>().Any(p => p.Classes.Contains("rowHoverActions")));
+                    var captions = gear.GetVisualAncestors().OfType<Border>().First(b => b.Classes.Contains("modRow"))
+                        .GetVisualDescendants().OfType<TextBlock>().Where(t => t.Classes.Contains("actionCaption"))
+                        .Select(t => t.Text).ToArray();
+                    CollectionAssert.IsSubsetOf(new[] { "详情", "在线详情", "目录", "配置", "查更新", "禁用", "备份", "删除" }, captions);
+                    await vm.OpenModConfigCommand.ExecuteAsync(gear.CommandParameter);
+                    window.UpdateLayout();
+                    Assert.IsTrue(vm.ConfigOpen);
+                    Assert.AreEqual(4, vm.ConfigRows.Length);
+                    var save = view.GetVisualDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible && Equals(b.Content,"保存更改"));
+                    Assert.AreSame(vm.SaveConfigCommand, save.Command);
+                    Assert.IsFalse(save.IsEnabled);
+                    var row = vm.ConfigRows.Single(r => r.IsChoice);
+                    var combo = view.GetVisualDescendants().OfType<ComboBox>().Single(c => c.IsEffectivelyVisible && c.DataContext == row);
+                    Assert.AreEqual("Blue", combo.SelectedItem);
+                    combo.SelectedItem = "Red";
+                    Assert.AreEqual("Red", row.Text);
+                    Assert.IsTrue(vm.ConfigCanSave);
+                    vm.ConfigSearch = "Width";
+                    var width = vm.ConfigRows.Single();
+                    width.Text = "3.5";
+                    Assert.IsTrue(width.Invalid);
+                    Assert.IsFalse(vm.ConfigCanSave);
+                    width.ResetCommand.Execute(null);
+                    Assert.IsTrue(vm.ConfigCanSave);
+                    row.ResetCommand.Execute(null);
+                    Assert.IsFalse(vm.ConfigCanSave);
+                    Assert.AreEqual(json, File.ReadAllText(path));
+                    await vm.CloseConfigCommand.ExecuteAsync(null);
+                    Assert.IsFalse(vm.ConfigOpen);
+                }
+                finally { window.Close(); }
+                return true;
+            }, CancellationToken.None);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [TestMethod]
     public async Task ModRescuePanel_UsesScannedContentPacksAndClearsStaleActions()
     {
         var root = Directory.CreateTempSubdirectory("svl-rescue-ui-");

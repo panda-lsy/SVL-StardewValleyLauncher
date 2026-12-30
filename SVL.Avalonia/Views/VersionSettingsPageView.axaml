@@ -93,6 +93,7 @@
     </Style>
 
     <Style Selector="StackPanel.rowMeta">
+      <Setter Property="Margin" Value="0,0,62,0" />
       <Setter Property="Opacity" Value="1" />
       <Setter Property="IsHitTestVisible" Value="True" />
       <Setter Property="Transitions" Value="{DynamicResource RowMetaTransitions}" />
@@ -115,13 +116,26 @@
     </Style>
 
     <Style Selector="Button.rowAction">
-      <Setter Property="Width" Value="32" />
-      <Setter Property="Height" Value="32" />
+      <Setter Property="Width" Value="54" />
+      <Setter Property="Height" Value="48" />
       <Setter Property="CornerRadius" Value="6" />
       <Setter Property="BorderThickness" Value="0" />
       <Setter Property="Background" Value="Transparent" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
       <Setter Property="Padding" Value="0" />
-      <Setter Property="Margin" Value="4,0,0,0" />
+      <Setter Property="Margin" Value="2,0" />
+    </Style>
+    <Style Selector="WrapPanel.childActions Button.rowAction">
+      <Setter Property="Width" Value="48" />
+      <Setter Property="Margin" Value="1,0" />
+    </Style>
+    <Style Selector="TextBlock.actionCaption">
+      <Setter Property="HorizontalAlignment" Value="Center" />
+      <Setter Property="FontSize" Value="11" />
+    </Style>
+    <Style Selector="Button.dangerAction TextBlock.actionCaption">
+      <Setter Property="Foreground" Value="{DynamicResource ColorBrushError}" />
     </Style>
 
     <Style Selector="Button.rowAction:pointerover">
@@ -1067,9 +1081,9 @@
                                         MinWidth="52"
                                         FontSize="11" />
                               </StackPanel>
-                              <StackPanel Margin="0,4,0,0" Orientation="Horizontal" IsVisible="{Binding HasDisplayDependencies}">
+                              <Grid Margin="0,4,0,0" ColumnDefinitions="Auto,*" ClipToBounds="True" IsVisible="{Binding HasDisplayDependencies}">
                                 <TextBlock Text="前置：" Opacity="0.64" FontSize="11" Margin="0,0,4,0" VerticalAlignment="Top" />
-                                <ItemsControl ItemsSource="{Binding DisplayDependencies}" MaxWidth="360">
+                                <ItemsControl Grid.Column="1" ItemsSource="{Binding DisplayDependencies}" MaxWidth="360" HorizontalAlignment="Left">
                                   <ItemsControl.ItemsPanel>
                                     <ItemsPanelTemplate>
                                       <WrapPanel Orientation="Horizontal" />
@@ -1085,7 +1099,7 @@
                                               BorderThickness="0"
                                               Cursor="{DynamicResource Svl.Cursor.Hand}"
                                               ToolTip.Tip="{Binding UniqueId}">
-                                        <TextBlock FontSize="11">
+                                        <TextBlock FontSize="11" TextWrapping="Wrap">
                                           <Run Text="{Binding StatusPrefix}" Foreground="{Binding StatusPrefixColor}" />
                                           <Run Text="{Binding StatusSuffix}" Foreground="{DynamicResource AccentBrush}" />
                                           <Run Text="{Binding DisplayText}" Foreground="{DynamicResource AccentBrush}" />
@@ -1094,7 +1108,7 @@
                                     </DataTemplate>
                                   </ItemsControl.ItemTemplate>
                                 </ItemsControl>
-                              </StackPanel>
+                              </Grid>
                               <ItemsControl Margin="0,4,0,0" ItemsSource="{Binding DisplayTags}" IsVisible="{Binding HasAnyTag}">
                                 <ItemsControl.ItemsPanel>
                                   <ItemsPanelTemplate>
@@ -1117,57 +1131,86 @@
                                   </DataTemplate>
                                 </ItemsControl.ItemTemplate>
                               </ItemsControl>
+                              <WrapPanel Orientation="Horizontal">
+                                <Button Classes="rowQuickAction" IsVisible="{Binding HasLocalization}" Margin="0,4,6,0"
+                                        ToolTip.Tip="切换中英文" AutomationProperties.Name="切换中英文"
+                                        Command="{Binding DataContext.ToggleModLocalizationCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}">
+                                  <TextBlock><Run Text="切换至 " /><Run Text="{Binding LocalizationToggleButtonText}" /></TextBlock>
+                                </Button>
+                                <Button Classes="rowQuickAction" IsVisible="{Binding HasUpdate}" Margin="0,4,0,0" Content="立即更新"
+                                        Command="{Binding DataContext.UpdateItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" />
+                              </WrapPanel>
                             </StackPanel>
 
-                            <Grid Grid.Column="2" MinWidth="260" VerticalAlignment="Center">
+                            <Grid Grid.Column="2" Width="232" VerticalAlignment="Center" RowDefinitions="Auto,Auto">
                               <StackPanel Classes="rowMeta" VerticalAlignment="Center" Spacing="2">
                                 <TextBlock Text="{Binding PrimaryStateText}" FontSize="12" FontWeight="SemiBold" Opacity="0.75" HorizontalAlignment="Right" />
                                 <TextBlock Text="{Binding SecondaryStateText}" FontSize="12" Opacity="0.5" HorizontalAlignment="Right" />
                               </StackPanel>
 
-                              <StackPanel Classes="rowHoverActions" VerticalAlignment="Center" HorizontalAlignment="Right" Spacing="6">
-                                <WrapPanel HorizontalAlignment="Right" Orientation="Horizontal">
-                                  <Button Classes="rowAction" IsVisible="{Binding HasLocalization}" Command="{Binding DataContext.ToggleModLocalizationCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="切换中英文">
-                                    <TextBlock Text="{Binding LocalizationToggleButtonText}" FontSize="11" FontWeight="SemiBold" />
+                              <StackPanel Classes="rowHoverActions" Spacing="4">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,58,0">
+                                  <Button Classes="rowAction" Command="{Binding DataContext.ShowLocalItemDetailCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="查看本地详情" AutomationProperties.Name="查看本地详情">
+                                    <StackPanel Spacing="2" HorizontalAlignment="Center">
+                                      <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Details.png" Width="22" Height="22" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                      <TextBlock Classes="actionCaption" Text="详情" />
+                                    </StackPanel>
                                   </Button>
-                                  <Button Classes="rowAction" Command="{Binding DataContext.ShowLocalItemDetailCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="查看本地详情">
-                                    <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Details.png" Width="22" Height="22" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                  <Button Classes="rowAction" IsVisible="{Binding IsNormalItem}" Command="{Binding DataContext.ShowOnlineItemDetailCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="查看在线详情" AutomationProperties.Name="查看在线详情">
+                                    <StackPanel Spacing="2" HorizontalAlignment="Center">
+                                      <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Online.png" Width="22" Height="22" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                      <TextBlock Classes="actionCaption" Text="在线详情" />
+                                    </StackPanel>
                                   </Button>
-                                  <Button Classes="rowAction" IsVisible="{Binding IsNormalItem}" Command="{Binding DataContext.ShowOnlineItemDetailCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="查看在线详情">
-                                    <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Online.png" Width="22" Height="22" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                  <Button Classes="rowAction" Command="{Binding DataContext.OpenItemFolderCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="打开目录" AutomationProperties.Name="打开目录">
+                                    <StackPanel Spacing="2" HorizontalAlignment="Center">
+                                      <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Catalog.png" Width="22" Height="22" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                      <TextBlock Classes="actionCaption" Text="目录" />
+                                    </StackPanel>
                                   </Button>
-                                  <Button Classes="rowAction" Command="{Binding DataContext.OpenItemFolderCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="打开目录">
-                                    <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Catalog.png" Width="22" Height="22" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                </StackPanel>
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                  <Button Classes="rowAction" IsVisible="{Binding IsNormalItem}" Command="{Binding DataContext.CheckItemUpdateCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="检查更新" AutomationProperties.Name="检查更新">
+                                    <StackPanel Spacing="2" HorizontalAlignment="Center">
+                                      <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Update.png" Width="22" Height="22" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                      <TextBlock Classes="actionCaption" Text="查更新" />
+                                    </StackPanel>
                                   </Button>
-                                </WrapPanel>
-                                <WrapPanel HorizontalAlignment="Right" Orientation="Horizontal">
-                                  <Button Classes="rowAction"
-                                          IsVisible="{Binding HasUpdate}"
-                                          Command="{Binding DataContext.UpdateItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                          CommandParameter="{Binding .}"
-                                          ToolTip.Tip="更新">
-                                    <controls:ThemeIcon IconName="download" Width="18" Height="18" Stretch="Uniform" />
+                                  <Button Classes="rowAction" IsVisible="{Binding IsNormalItem}" Command="{Binding DataContext.ToggleItemEnabledCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="{Binding ToggleActionText}" AutomationProperties.Name="{Binding ToggleActionText}">
+                                    <StackPanel Spacing="2" HorizontalAlignment="Center">
+                                      <Grid Width="22" Height="22">
+                                        <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Disable.png" IsVisible="{Binding IsEnabled}" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                        <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Enable.png" IsVisible="{Binding !IsEnabled}" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                      </Grid>
+                                      <TextBlock Classes="actionCaption" Text="{Binding ToggleActionText}" />
+                                    </StackPanel>
                                   </Button>
-                                  <Button Classes="rowAction" IsVisible="{Binding IsNormalItem}" Command="{Binding DataContext.CheckItemUpdateCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="检查更新">
-                                    <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Update.png" Width="22" Height="22" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                  <Button Classes="rowAction" IsVisible="{Binding IsNormalItem}" Command="{Binding DataContext.BackupItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="备份" AutomationProperties.Name="备份">
+                                    <StackPanel Spacing="2" HorizontalAlignment="Center">
+                                      <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Backup.png" Width="22" Height="22" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                      <TextBlock Classes="actionCaption" Text="备份" />
+                                    </StackPanel>
                                   </Button>
-                                  <Button Classes="rowAction" IsVisible="{Binding IsNormalItem}" Command="{Binding DataContext.ToggleItemEnabledCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="{Binding ToggleActionText}">
-                                    <Grid Width="22" Height="22">
-                                      <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Disable.png" IsVisible="{Binding IsEnabled}" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
-                                      <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Enable.png" IsVisible="{Binding !IsEnabled}" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
-                                    </Grid>
+                                  <Button Classes="rowAction" IsVisible="{Binding IsBackupItem}" Command="{Binding DataContext.RestoreItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="恢复备份" AutomationProperties.Name="恢复备份">
+                                    <StackPanel Spacing="2" HorizontalAlignment="Center">
+                                      <controls:ThemeIcon IconName="file-import" Width="18" Height="18" Stretch="Uniform" />
+                                      <TextBlock Classes="actionCaption" Text="恢复" />
+                                    </StackPanel>
                                   </Button>
-                                  <Button Classes="rowAction" IsVisible="{Binding IsNormalItem}" Command="{Binding DataContext.BackupItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="备份">
-                                    <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Backup.png" Width="22" Height="22" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                  <Button Classes="rowAction dangerAction" Command="{Binding DataContext.DeleteItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="删除" AutomationProperties.Name="删除">
+                                    <StackPanel Spacing="2" HorizontalAlignment="Center">
+                                      <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Trash.png" Width="22" Height="22" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                      <TextBlock Classes="actionCaption" Text="删除" />
+                                    </StackPanel>
                                   </Button>
-                                  <Button Classes="rowAction" IsVisible="{Binding IsBackupItem}" Command="{Binding DataContext.RestoreItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="恢复备份">
-                                    <controls:ThemeIcon IconName="file-import" Width="18" Height="18" Stretch="Uniform" />
-                                  </Button>
-                                  <Button Classes="rowAction" Command="{Binding DataContext.DeleteItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="删除">
-                                    <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Trash.png" Width="22" Height="22" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
-                                  </Button>
-                                </WrapPanel>
+                                </StackPanel>
                               </StackPanel>
+                              <Button Classes="rowAction configAction" HorizontalAlignment="Right" VerticalAlignment="Top" IsVisible="{Binding IsNormalItem}" Command="{Binding DataContext.OpenModConfigCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="编辑 Mod 配置" AutomationProperties.Name="编辑 Mod 配置">
+                                <StackPanel Spacing="2" HorizontalAlignment="Center">
+                                  <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Settings.png" Width="22" Height="22" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                  <TextBlock Classes="actionCaption" Text="配置" />
+                                </StackPanel>
+                              </Button>
                             </Grid>
                           </Grid>
                         </Border>
@@ -1204,31 +1247,51 @@
                                       </ItemsControl.ItemTemplate>
                                     </ItemsControl>
                                   </StackPanel>
-                                  <WrapPanel Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right">
-                                    <Button Classes="rowAction"
-                                            IsVisible="{Binding HasUpdate}"
-                                            Command="{Binding DataContext.UpdateItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                            CommandParameter="{Binding .}"
-                                            ToolTip.Tip="更新">
-                                      <controls:ThemeIcon IconName="download" Width="18" Height="18" Stretch="Uniform" />
+                                  <WrapPanel Grid.Column="2" Classes="childActions" MaxWidth="250" VerticalAlignment="Center" HorizontalAlignment="Right">
+                                    <Button Classes="rowAction" Command="{Binding DataContext.ShowLocalItemDetailCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="查看本地详情" AutomationProperties.Name="查看本地详情">
+                                      <StackPanel Spacing="2" HorizontalAlignment="Center">
+                                        <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Details.png" Width="22" Height="22" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                        <TextBlock Classes="actionCaption" Text="详情" />
+                                      </StackPanel>
                                     </Button>
-                                    <Button Classes="rowAction" IsVisible="{Binding HasLocalization}" Command="{Binding DataContext.ToggleModLocalizationCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="切换中英文">
-                                      <TextBlock Text="{Binding LocalizationToggleButtonText}" FontSize="10" FontWeight="SemiBold" />
+                                    <Button Classes="rowAction" Command="{Binding DataContext.OpenItemFolderCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="打开目录" AutomationProperties.Name="打开目录">
+                                      <StackPanel Spacing="2" HorizontalAlignment="Center">
+                                        <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Catalog.png" Width="22" Height="22" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                        <TextBlock Classes="actionCaption" Text="目录" />
+                                      </StackPanel>
                                     </Button>
-                                    <Button Classes="rowAction" Command="{Binding DataContext.ShowLocalItemDetailCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="查看本地详情">
-                                      <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Details.png" Width="22" Height="22" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                    <Button Classes="rowAction" IsVisible="{Binding IsNormalItem}" Command="{Binding DataContext.OpenModConfigCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="编辑 Mod 配置" AutomationProperties.Name="编辑 Mod 配置">
+                                      <StackPanel Spacing="2" HorizontalAlignment="Center">
+                                        <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Settings.png" Width="22" Height="22" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                        <TextBlock Classes="actionCaption" Text="配置" />
+                                      </StackPanel>
                                     </Button>
-                                    <Button Classes="rowAction" Command="{Binding DataContext.OpenItemFolderCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="打开目录">
-                                      <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Catalog.png" Width="22" Height="22" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                    <Button Classes="rowAction" Command="{Binding DataContext.ToggleItemEnabledCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="{Binding ToggleActionText}" AutomationProperties.Name="{Binding ToggleActionText}">
+                                      <StackPanel Spacing="2" HorizontalAlignment="Center">
+                                        <Grid Width="22" Height="22">
+                                          <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Disable.png" IsVisible="{Binding IsEnabled}" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                          <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Enable.png" IsVisible="{Binding !IsEnabled}" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                        </Grid>
+                                        <TextBlock Classes="actionCaption" Text="{Binding ToggleActionText}" />
+                                      </StackPanel>
                                     </Button>
-                                    <Button Classes="rowAction" Command="{Binding DataContext.ToggleItemEnabledCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="{Binding ToggleActionText}">
-                                      <Grid Width="22" Height="22">
-                                        <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Disable.png" IsVisible="{Binding IsEnabled}" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
-                                        <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Enable.png" IsVisible="{Binding !IsEnabled}" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
-                                      </Grid>
+                                    <Button Classes="rowAction dangerAction" Command="{Binding DataContext.DeleteItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="删除" AutomationProperties.Name="删除">
+                                      <StackPanel Spacing="2" HorizontalAlignment="Center">
+                                        <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Trash.png" Width="22" Height="22" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                        <TextBlock Classes="actionCaption" Text="删除" />
+                                      </StackPanel>
                                     </Button>
-                                    <Button Classes="rowAction" Command="{Binding DataContext.DeleteItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="删除">
-                                      <Image Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Trash.png" Width="22" Height="22" Stretch="Uniform" RenderOptions.BitmapInterpolationMode="None" />
+                                    <Button Classes="rowAction" IsVisible="{Binding HasLocalization}" Command="{Binding DataContext.ToggleModLocalizationCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="切换中英文" AutomationProperties.Name="切换中英文">
+                                      <StackPanel Spacing="2" HorizontalAlignment="Center">
+                                        <TextBlock Text="{Binding LocalizationToggleButtonText}" FontSize="10" FontWeight="SemiBold" />
+                                        <TextBlock Classes="actionCaption" Text="语言" />
+                                      </StackPanel>
+                                    </Button>
+                                    <Button Classes="rowAction" IsVisible="{Binding HasUpdate}" Command="{Binding DataContext.UpdateItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding .}" ToolTip.Tip="更新" AutomationProperties.Name="更新">
+                                      <StackPanel Spacing="2" HorizontalAlignment="Center">
+                                        <controls:ThemeIcon IconName="download" Width="18" Height="18" Stretch="Uniform" />
+                                        <TextBlock Classes="actionCaption" Text="更新" />
+                                      </StackPanel>
                                     </Button>
                                   </WrapPanel>
                                 </Grid>
@@ -1550,5 +1613,69 @@
         </StackPanel>
       </Border>
     </Grid>
+    <Border Grid.ColumnSpan="3" ZIndex="40" Background="{DynamicResource SurfaceBrush}" IsVisible="{Binding ConfigOpen}">
+      <Border Classes="panel" Margin="8" Padding="12">
+        <Grid RowDefinitions="Auto,Auto,*,Auto" IsEnabled="{Binding !ConfigBusy}">
+          <Grid ColumnDefinitions="Auto,*,Auto">
+            <Image Width="24" Height="24" Source="avares://SVL.Avalonia/Assets/Icons/Stardew/Settings.png"
+                   RenderOptions.BitmapInterpolationMode="None" Margin="0,0,10,0" />
+            <TextBlock Grid.Column="1" Text="{Binding ConfigTitle, StringFormat='Mod 配置  ·  {0}'}" FontWeight="SemiBold"
+                       FontSize="16" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            <Button Grid.Column="2" Content="关闭" Command="{Binding CloseConfigCommand}" />
+          </Grid>
+          <Grid Grid.Row="1" ColumnDefinitions="*,Auto" Margin="0,6">
+            <TextBox Watermark="按配置项名称搜索" Text="{Binding ConfigSearch, Mode=TwoWay}" />
+            <TextBlock Grid.Column="1" Text="{Binding ConfigSummary}" VerticalAlignment="Center" FontSize="12" Opacity="0.8" Margin="12,0,0,0" />
+          </Grid>
+          <ListBox Grid.Row="2" ItemsSource="{Binding ConfigRows}" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                   Background="Transparent" Padding="0" BorderThickness="0">
+            <ListBox.Styles>
+              <Style Selector="ListBoxItem">
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="Padding" Value="0,2" />
+              </Style>
+            </ListBox.Styles>
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="vm:ModConfigRow">
+                <Border Classes="hintCard" Padding="10,6">
+                  <Grid ColumnDefinitions="5*,6*,Auto">
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                      <TextBlock Text="{Binding Label}" TextWrapping="Wrap" FontWeight="SemiBold" />
+                      <StackPanel Orientation="Horizontal" Spacing="8">
+                        <TextBlock Text="{Binding Kind}" FontSize="11" Opacity="0.66" />
+                        <TextBlock Text="已修改" IsVisible="{Binding Modified}" FontSize="11" Foreground="{DynamicResource AccentBrush}" />
+                      </StackPanel>
+                    </StackPanel>
+                    <CheckBox Grid.Column="1" IsVisible="{Binding IsSwitch}" IsChecked="{Binding Enabled, Mode=TwoWay}"
+                              Content="启用" VerticalAlignment="Center" />
+                    <ComboBox Grid.Column="1" IsVisible="{Binding IsChoice}" ItemsSource="{Binding Choices}"
+                              SelectedItem="{Binding Choice, Mode=TwoWay}" HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+                    <StackPanel Grid.Column="1" IsVisible="{Binding IsInput}" VerticalAlignment="Center">
+                      <Grid ColumnDefinitions="Auto,*">
+                        <Border IsVisible="{Binding IsColor}" Background="{Binding Swatch}" CornerRadius="4"
+                                BorderBrush="{DynamicResource PanelBorderBrush}" BorderThickness="1" Width="24" Height="24" Margin="0,0,8,0" />
+                        <TextBox Grid.Column="1" Text="{Binding Text, Mode=TwoWay}" MaxLength="8192" />
+                      </Grid>
+                      <TextBlock Text="{Binding Error}" Foreground="{DynamicResource AccentBrush}" FontSize="12"
+                                 IsVisible="{Binding Invalid}" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <Button Grid.Column="2" Margin="8,0,0,0" IsEnabled="{Binding Modified}" Command="{Binding ResetCommand}"
+                            Content="撤销" ToolTip.Tip="还原这一项的原值" VerticalAlignment="Center" />
+                  </Grid>
+                </Border>
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+          <TextBlock Grid.Row="2" Text="没有匹配的可编辑字段" IsVisible="{Binding ConfigNoResults}" Opacity="0.75"
+                     VerticalAlignment="Center" HorizontalAlignment="Center" />
+          <Grid Grid.Row="3" ColumnDefinitions="*,Auto,Auto" Margin="0,6,0,0">
+            <TextBlock Text="{Binding ConfigMessage}" FontSize="12" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"
+                       VerticalAlignment="Center" ToolTip.Tip="{Binding ConfigMessage}" />
+            <Button Grid.Column="1" Content="恢复上次备份" IsEnabled="{Binding ConfigCanRestore}" Command="{Binding RestoreConfigCommand}" Margin="8,0" />
+            <Button Grid.Column="2" Classes="accent" Content="保存更改" IsEnabled="{Binding ConfigCanSave}" Command="{Binding SaveConfigCommand}" />
+          </Grid>
+        </Grid>
+      </Border>
+    </Border>
   </Grid>
 </UserControl>
