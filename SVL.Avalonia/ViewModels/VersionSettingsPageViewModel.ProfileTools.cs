@@ -52,7 +52,7 @@ public sealed partial class VersionSettingsPageViewModel
     {
         if (row.Archived) throw new IOException("请先恢复已归档的方案。");
         if (!await _dialogService.ShowConfirmAsync("补齐方案 Mod",
-            $"仅为「{row.Name}」从 Nexus、CurseForge 本机缓存{(manual ? "和所选 ZIP" : "")}按 UniqueID 补齐缺失 Mod 和必需前置。不会覆盖原 Mod 或启用已停用的目录。压缩包可能包含可执行代码，请确认来源可信。") || !current()) return;
+            $"仅为「{row.Name}」补齐缺失 Mod 和必需前置。{(manual ? "优先使用选择的 ZIP，其他项查找本机缓存。" : "先查本机缓存。缺失时，按方案记录的项目和文件编号从 CurseForge 或 Nexus Mods 下载。")}无法确定版本时停止，不覆盖原 Mod 或启用已停用的目录。文件可能含可执行代码，请仅确认可信方案。", token) || !current()) return;
         string? picked = null;
         try
         {
@@ -63,15 +63,47 @@ public sealed partial class VersionSettingsPageViewModel
                 if (string.IsNullOrWhiteSpace(picked) || !current()) return;
             }
             ProfileStatus = "正在核对缓存和必需前置，收起可取消…";
-            var rows = await Task.Run(() =>
+            var downloaded = 0;
+            if (manual)
             {
-                using var lease = OpenFarmLibrary();
-                store.Repair(row.Key, mods, token, picked);
-                return store.Read().OrderBy(p => p.Archived).ToArray();
-            }, token);
+                await Task.Run(() =>
+                {
+                    using var lease = OpenFarmLibrary();
+                    store.Repair(row.Key, mods, token, picked);
+                }, token);
+            }
+            else
+            {
+                var http = _packDownloads ??= new HttpDownloadService(_settingsStore) { ProtectPackSpace = true };
+                var progress = new Progress<string>(message =>
+                {
+                    if (current() && ProfileBusy) ProfileStatus = message;
+                });
+                await store.RepairOnlineAsync(row.Key, mods, async (target, path, budget, ct) =>
+                {
+                    string label = $"{target.Id} · {target.Platform} #{target.Project}/{target.File}";
+                    ((IProgress<string>)progress).Report($"正在获取 {label}，收起可取消…");
+                    try
+                    {
+                        var result = await FetchPackFileAsync(http, target, path, ct, budget).ConfigureAwait(false);
+                        if (result == path) downloaded++;
+                        return result;
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                    catch (Exception ex)
+                    {
+                        var reason = ex is IOException or InvalidDataException && (ex.Message.StartsWith("空间不足") || ex.Message.StartsWith("补齐下载总量") ||
+                            ex.Message.StartsWith("无法获取 Nexus Mods 文件")) ? ex.Message : "请检查网络、文件可用性和平台下载权限，或从 ZIP 补齐。";
+                        throw new IOException($"无法获取 {label}。{reason}", ex);
+                    }
+                }, token, () => OpenFarmLibrary());
+            }
+            if (!current()) return;
+            var rows = await Task.Run(() => store.Read().OrderBy(p => p.Archived).ToArray(), token);
             if (!current()) return;
             ShowProfiles(rows, row.Key);
-            ProfileStatus = $"「{row.Name}」已齐备，共 {rows.Single(p => p.Key == row.Key).Ids.Length} 个 Mod。";
+            ProfileStatus = $"「{row.Name}」已齐备，共 {rows.Single(p => p.Key == row.Key).Ids.Length} 个 Mod。" +
+                (downloaded > 0 ? $"已在线下载 {downloaded} 个文件。" : "");
         }
         finally { if (!string.IsNullOrWhiteSpace(picked)) _dialogService.ReleasePickedFile(picked); }
     }

@@ -159,7 +159,7 @@ public sealed class HttpDownloadService
         int threadCount,
         Action<DownloadProgressSnapshot>? onProgress,
         CancellationToken cancellationToken,
-        Action<string>? log)
+        Action<string>? log, long maxBytes = long.MaxValue)
     {
         for (var attempt = 1; attempt <= TransientDownloadRetryAttempts; attempt++)
         {
@@ -170,7 +170,7 @@ public sealed class HttpDownloadService
                     targetPath,
                     threadCount,
                     onProgress,
-                    cancellationToken);
+                    cancellationToken, maxBytes);
                 return;
             }
             catch (OperationCanceledException)
@@ -288,14 +288,25 @@ public sealed class HttpDownloadService
         }
     }
 
+    // Profile staging uses a fresh path, one stream and a per-operation byte budget.
+    internal Task DownloadProfileAsync(string url, string path, long maxBytes, CancellationToken token) =>
+        DownloadCoreWithRetryAsync(NormalizeDownloadUrl(url), path, 1, null, token, null, maxBytes);
+
+    private static void CheckDownloadLimit(long bytes, long maxBytes)
+    {
+        // A size limit is permanent. IOException would trigger the transport retry loop.
+        if (bytes > maxBytes) throw new InvalidDataException("补齐下载总量超过 512 MiB。");
+    }
+
     private async Task DownloadCoreAsync(
         string url,
         string targetPath,
         int threadCount,
         Action<DownloadProgressSnapshot>? onProgress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, long maxBytes)
     {
         var probe = await ProbeRangeSupportAsync(url, cancellationToken);
+        CheckDownloadLimit(probe.TotalBytes, maxBytes);
         if (ProtectPackSpace)
             ModpackInstallService.CheckPackSpace(Path.GetDirectoryName(targetPath)!, Math.Max(0,probe.TotalBytes));
 
@@ -307,7 +318,7 @@ public sealed class HttpDownloadService
                 probe.SupportsRange && probe.TotalBytes > 0,
                 probe.TotalBytes,
                 onProgress,
-                cancellationToken);
+                cancellationToken, maxBytes);
             return;
         }
 
@@ -320,7 +331,7 @@ public sealed class HttpDownloadService
         bool canResume,
         long totalBytes,
         Action<DownloadProgressSnapshot>? onProgress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, long maxBytes = long.MaxValue)
     {
         var partPath = targetPath + ".part";
         var metaPath = partPath + ".json";
@@ -371,6 +382,7 @@ public sealed class HttpDownloadService
         }
 
         var contentLength = response.Content.Headers.ContentLength ?? 0;
+        CheckDownloadLimit(contentLength, maxBytes - startOffset);
         if (resumed && contentLength > 0)
         {
             var expectedBytes = totalBytes - startOffset;
@@ -437,6 +449,7 @@ public sealed class HttpDownloadService
                         break;
                     }
 
+                    CheckDownloadLimit(read, maxBytes - fileStream.Position);
                     if (ProtectPackSpace && fileStream.Position + read > spaceCheckedThrough)
                     {
                         const int window = 1024 * 1024;

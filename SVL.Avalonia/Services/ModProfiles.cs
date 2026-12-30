@@ -133,7 +133,18 @@ internal sealed partial class ModProfiles
         var checkedName = NameOf(name, rows);
         var profile = new ModProfile(Guid.NewGuid(), checkedName, selected.Select(m => m.Id).ToArray());
         token.ThrowIfCancellationRequested();
-        Save(Catalog, rows.Append(profile).ToArray());
+        var sources = CaptureSources(profile.Ids, selected, token);
+        try
+        {
+            SaveSources(profile.Key, sources);
+            token.ThrowIfCancellationRequested();
+            Save(Catalog, rows.Append(profile).ToArray());
+        }
+        catch
+        {
+            File.Delete(SourceFile(profile.Key));
+            throw;
+        }
         return profile;
     }
 
