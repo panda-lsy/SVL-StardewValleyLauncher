@@ -207,6 +207,61 @@ public sealed class InstanceLaunchSettingsTests
     }
 
     [TestMethod]
+    public async Task StartupReportShowsIntervalsAndClearsAfterChangingInstance()
+    {
+        var root = Directory.CreateTempSubdirectory("svl-report-ui-");
+        try
+        {
+            var game = root.CreateSubdirectory("game");
+            var other = root.CreateSubdirectory("another");
+            var session = HeadlessUnitTestSession.GetOrStartForAssembly(typeof(AvaloniaUiSmokeTests).Assembly);
+            await session.Dispatch<bool>(async () =>
+            {
+                var store = new AppUserSettingsStore(root.CreateSubdirectory("config").FullName);
+                store.Save(new AppUserSettings { PreferredInstancePath = game.FullName });
+                var vm = CreateViewModel(store, root.CreateSubdirectory("data").FullName);
+                var view = new SVL.Avalonia.Views.VersionSettingsPageView { DataContext = vm };
+                var window = new Window { Width = 900, Height = 390, Content = view };
+                try
+                {
+                    window.Show();
+                    vm.SwitchToOverview();
+                    window.UpdateLayout();
+                    var button = view.GetVisualDescendants().OfType<Button>()
+                        .Single(b => b.Command == vm.ToggleStartupReportCommand);
+                    Assert.IsTrue(button.IsEffectivelyVisible && button.IsEnabled);
+                    await vm.ToggleStartupReportCommand.ExecuteAsync(null);
+                    Assert.IsTrue(vm.StartupReportOpen);
+                    StringAssert.Contains(vm.StartupReportHint, "暂无记录");
+                    // Supply a sample directly so the UI test never writes to the user's history.
+                    var run = new StartupSample(Guid.NewGuid(), DateTimeOffset.UtcNow, true, true, StartupMode.Profile,
+                        new() { [StartupPoint.FirstUpdate] = 750, [StartupPoint.FirstDraw] = 1000 });
+                    vm.StartupReport = StartupBreakdown.Describe([run]);
+                    window.UpdateLayout();
+                    var bars = view.GetVisualDescendants().OfType<ProgressBar>()
+                        .Where(b => b.IsEffectivelyVisible && b.DataContext is StartupInterval).ToArray();
+                    Assert.AreEqual(2, bars.Length);
+                    Assert.AreEqual(75d, bars[0].Value, 0.001);
+                    Assert.AreEqual(25d, bars[1].Value, 0.001);
+                    Assert.IsTrue(view.GetVisualDescendants().OfType<TextBlock>()
+                        .Any(t => t.IsEffectivelyVisible && t.Text == vm.StartupReport.Summary));
+                    store.Save(new AppUserSettings { PreferredInstancePath = other.FullName });
+                    vm.ReloadFromSettings();
+                    Assert.AreEqual(other.FullName, vm.CurrentInstanceFolderPath);
+                    Assert.IsFalse(vm.StartupReportOpen);
+                    Assert.IsNull(vm.StartupReport);
+                    await vm.ToggleStartupReportCommand.ExecuteAsync(null);
+                    Assert.IsNull(vm.StartupReport);
+                    StringAssert.Contains(vm.StartupReportHint, "暂无记录");
+                }
+                finally { window.Close(); }
+                return true;
+            }, CancellationToken.None);
+        }
+        finally { root.Delete(true); }
+    }
+
+    [TestMethod]
     public async Task ModConfigPanel_BindsFieldsAndKeepsDraftUntilExplicitSave()
     {
         var root = Directory.CreateTempSubdirectory("svl-config-ui-");
