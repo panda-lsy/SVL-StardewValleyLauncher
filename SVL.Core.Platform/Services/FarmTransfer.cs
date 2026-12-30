@@ -9,6 +9,9 @@ namespace SVL.Core.Platform.Services;
 
 public static partial class FarmLan
 {
+    // Profile exchange uses the same transport and retries, but no save
+    // credentials, legacy fallback or persistent save-download checkpoints.
+    private static readonly SslApplicationProtocol ProfileProtocol = new("svl-modprofile/1");
     // Only two paired v4 peers may negotiate a prefix from an earlier invitation.
     private static readonly SslApplicationProtocol RestartProtocol = new("svl-farm/4");
     private static List<SslApplicationProtocol> Protocols(bool paired) => paired
@@ -18,7 +21,8 @@ public static partial class FarmLan
     public const int Reconnecting = -1;
     private sealed class TransferException(string message, Exception cause) : IOException(message, cause);
     private static readonly TimeSpan StallLimit = TimeSpan.FromSeconds(18);
-    private static bool Modern(SslStream tls) => tls.NegotiatedApplicationProtocol == TransferProtocol ||
+    private static bool Modern(SslStream tls) => tls.NegotiatedApplicationProtocol == ProfileProtocol ||
+        tls.NegotiatedApplicationProtocol == TransferProtocol ||
         tls.NegotiatedApplicationProtocol == CheckpointProtocol || tls.NegotiatedApplicationProtocol == RestartProtocol;
 
     private sealed class TransferProgress(IProgress<int>? sink)
@@ -81,7 +85,7 @@ public static partial class FarmLan
                     }
                     catch (IOException e) when (!token.IsCancellationRequested)
                     {
-                        throw new TransferException("确认期间连接已中断，未发送存档。请在电脑重新开启同步。", e);
+                        throw new TransferException("确认期间连接已中断，未发送文件。请在电脑重新开启同步。", e);
                     }
                     if (pong[0] != 4) throw new InvalidDataException("电脑未正确响应，请重新连接。");
                 }
@@ -90,7 +94,7 @@ public static partial class FarmLan
         }
         catch (OperationCanceledException e) when (!token.IsCancellationRequested)
         {
-            throw new TransferException("确认期间连接已中断或超时，未发送存档。请在电脑重新开启同步。", e);
+            throw new TransferException("确认期间连接已中断或超时，未发送文件。请在电脑重新开启同步。", e);
         }
         finally
         {
@@ -104,10 +108,10 @@ public static partial class FarmLan
         }
     }
 
-    private static SslClientAuthenticationOptions ClientOptions(bool paired) => new()
+    private static SslClientAuthenticationOptions ClientOptions(bool paired, bool modProfile = false) => new()
     {
         TargetHost = "svl-farm.local", EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-        ApplicationProtocols = Protocols(paired)
+        ApplicationProtocols = modProfile ? [ProfileProtocol] : Protocols(paired)
     };
 
     private static async Task ConnectSocketAsync(TcpClient client, string address, bool external, CancellationToken token)
@@ -139,7 +143,7 @@ public static partial class FarmLan
             if (!CryptographicOperations.FixedTimeEquals(presented, pin))
                 throw new AuthenticationException("电脑身份已变化，已停止续传。");
             tls = ClientStream(client, pin);
-            await tls.AuthenticateAsClientAsync(ClientOptions(protocol == RestartProtocol), ct);
+            await tls.AuthenticateAsClientAsync(ClientOptions(protocol == RestartProtocol, protocol == ProfileProtocol), ct);
             if (tls.NegotiatedApplicationProtocol != protocol) throw new AuthenticationException("对方不支持本次续传。");
             await tls.WriteAsync(ticket, ct);
             var ok = new byte[1];
@@ -201,7 +205,7 @@ public static partial class FarmLan
                     await slots.WaitAsync(ct).ConfigureAwait(false);
                     var chunk = block.AsMemory(0, (int)Math.Min(BlockSize, length - file.Position));
                     try { await file.ReadExactlyAsync(chunk, ct).ConfigureAwait(false); }
-                    catch (IOException ex) { throw new TransferException("无法读取本机存档快照，请重新准备传输。", ex); }
+                    catch (IOException ex) { throw new TransferException("无法读取本机待传文件，请重新准备传输。", ex); }
                     await wire.WriteAsync(chunk, ct).ConfigureAwait(false);
                     sent.Release();
                 }
@@ -220,7 +224,7 @@ public static partial class FarmLan
                     await wire.ReadExactlyAsync(ack, ct).ConfigureAwait(false);
                     confirmed = Math.Min(confirmed + BlockSize, length);
                     if (BinaryPrimitives.ReadInt64BigEndian(ack) != confirmed)
-                        throw new InvalidDataException("接收端返回的存档确认位置无效。");
+                        throw new InvalidDataException("接收端返回的传输确认位置无效。");
                     stall.CancelAfter(CheckpointTimeout);
                     slots.Release();
                     progress.Advance(confirmed, length);
@@ -243,7 +247,7 @@ public static partial class FarmLan
             await wire.ReadExactlyAsync(chunk, ct).ConfigureAwait(false);
             // A new connection may interrupt network I/O, but never split a local checkpoint.
             try { await file.WriteAsync(chunk, lifetime).ConfigureAwait(false); }
-            catch (IOException ex) { throw new TransferException("无法写入临时存档，请检查本机可用空间和文件权限。", ex); }
+            catch (IOException ex) { throw new TransferException("无法写入临时文件，请检查本机可用空间和文件权限。", ex); }
             BinaryPrimitives.WriteInt64BigEndian(ack, file.Position);
             await wire.WriteAsync(ack, ct).ConfigureAwait(false);
             stall.CancelAfter(CheckpointTimeout);
@@ -290,7 +294,7 @@ public static partial class FarmLan
 
     internal static async Task TransferAsync(Stream initial, bool send, string path, IProgress<int>? progress,
         Func<CancellationToken, Task<Stream>> reconnect, bool checkpoints, CancellationToken token, bool isHost = false,
-        FarmPairing? persistent = null, byte[]? pin = null)
+        FarmPairing? persistent = null, byte[]? pin = null, bool modProfile = false)
     {
         var meter = new TransferProgress(progress);
         bool verified = false, created = false, done = false, haveHeader = false;
@@ -312,7 +316,7 @@ public static partial class FarmLan
             byte[] header = new byte[40];
             if (send)
             {
-                CheckSize(file!.Length);
+                CheckSize(file!.Length, modProfile);
                 BinaryPrimitives.WriteInt64BigEndian(header, file.Length);
                 (await SHA256.HashDataAsync(file, limit.Token)).CopyTo(header, 8);
                 // If the connection breaks before the first offset, no payload has been sent.
@@ -373,9 +377,9 @@ public static partial class FarmLan
                         var incoming = new byte[40];
                         await current.ReadExactlyAsync(incoming, ct);
                         long length = BinaryPrimitives.ReadInt64BigEndian(incoming);
-                        CheckSize(length);
+                        CheckSize(length, modProfile);
                         if (haveHeader && !incoming.AsSpan().SequenceEqual(header))
-                            throw new InvalidDataException("续传时存档内容发生变化，已停止接收。");
+                            throw new InvalidDataException("续传时文件内容发生变化，已停止接收。");
                         header = incoming;
                         haveHeader = true;
                         if (file == null && !verified)
@@ -426,10 +430,10 @@ public static partial class FarmLan
                             }
                             catch (IOException e)
                             {
-                                throw new TransferException("无法校验本机临时存档，请检查可用空间和文件权限。", e);
+                                throw new TransferException("无法校验本机临时文件，请检查可用空间和文件权限。", e);
                             }
                             if (!CryptographicOperations.FixedTimeEquals(hash, header.AsSpan(8)))
-                                throw new InvalidDataException("存档接收校验失败。");
+                                throw new InvalidDataException("接收文件校验失败。");
                             if (download != null)
                             {
                                 try
@@ -486,9 +490,9 @@ public static partial class FarmLan
             if (!send && verified) { done = true; return; }
             keep = download != null && file?.Length >= BlockSize;
             throw new TransferException(send
-                ? "未能确认对方收到完整存档。请先核对接收端状态，再重新同步。"
+                ? "未能确认对方收到完整文件。请先核对接收端状态，再重新同步。"
                 : keep ? "连接中断，已保留接收进度。请在两端重新同步同一农场。" :
-                    "连接中断且未能恢复，未导入不完整的存档。请重新开启同步。", ex);
+                    "连接中断且未能恢复，未导入不完整的文件。请重新开启同步。", ex);
         }
         finally
         {

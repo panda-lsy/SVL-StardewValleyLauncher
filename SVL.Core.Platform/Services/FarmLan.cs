@@ -49,6 +49,16 @@ public static partial class FarmLan
     }
 
     // Discovery contains neither the pairing code nor any farm identifiers.
+    public static (string Address, string Code, byte[] Pin) ReadModProfileQr(string text)
+    {
+        var parts = text.Split('|');
+        if (text.Length > 128 || parts.Length != 4 || parts[0] != "SVLMODS1" ||
+            !IPAddress.TryParse(parts[1], out var ip) || !IsLanAddress(ip) || ip.ToString() != parts[1] ||
+            !ValidCode(parts[2]) || parts[3].Length != 64 || !parts[3].All(char.IsAsciiHexDigit))
+            throw new InvalidDataException("请扫描电脑上「Mod 方案同步」的局域网二维码。");
+        return (parts[1], parts[2], Convert.FromHexString(parts[3]));
+    }
+
     private static async Task AdvertiseAsync(IPAddress address, CancellationToken token)
     {
         try
@@ -103,16 +113,20 @@ public static partial class FarmLan
         private readonly FarmPairing? pairing;
         private readonly byte[]? trustedHash;
         private readonly string? external;
+        private readonly bool modProfile;
         private int used;
         public string Code { get; } = RandomNumberGenerator.GetInt32(100000000).ToString("D8", CultureInfo.InvariantCulture);
         public string Check => Fingerprint(pin);
-        public string Qr => (external == null ? $"SVLFARM1|{address}" : $"SVLREMOTE1|{external}") +
+        public string Qr => (modProfile ? $"SVLMODS1|{address}" : external == null ? $"SVLFARM1|{address}" : $"SVLREMOTE1|{external}") +
                             $"|{Code}|{Convert.ToHexString(pin)}";
 
         public Host(IPAddress ip) : this(ip, null, null) { }
 
-        public Host(IPAddress ip, FarmPairing? pairing, string? external)
+        public Host(IPAddress ip, FarmPairing? pairing, string? external, bool modProfile = false)
         {
+            if (modProfile && (pairing != null || external != null))
+                throw new ArgumentException("Mod 方案仅支持局域网单次配对。");
+            this.modProfile = modProfile;
             if (!IsLanAddress(ip) && !IPAddress.Loopback.Equals(ip) &&
                 (external == null || FarmEndpoint.Parse(ip.ToString()).Host != ip.ToString()))
                 throw new ArgumentException("请选择本机 IPv4 地址。");
@@ -162,7 +176,7 @@ public static partial class FarmLan
         {
             if (Interlocked.Exchange(ref used, 1) != 0) throw new InvalidOperationException("配对已使用。");
             using var discovery = CancellationTokenSource.CreateLinkedTokenSource(token);
-            var broadcast = external == null && IsLanAddress(address) ? AdvertiseAsync(address, discovery.Token) : Task.CompletedTask;
+            var broadcast = !modProfile && external == null && IsLanAddress(address) ? AdvertiseAsync(address, discovery.Token) : Task.CompletedTask;
             using var waiting = CancellationTokenSource.CreateLinkedTokenSource(token);
             waiting.CancelAfter(TimeSpan.FromMinutes(2));
             try
@@ -181,8 +195,11 @@ public static partial class FarmLan
                         await peer.GetStream().WriteAsync(pin, auth.Token);
                         await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
                         {
-                            ServerCertificate = cert, ApplicationProtocols = Protocols(pairing != null), EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
+                            ServerCertificate = cert, ApplicationProtocols = modProfile ? [ProfileProtocol] : Protocols(pairing != null),
+                            EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13
                         }, auth.Token);
+                        if (modProfile && tls.NegotiatedApplicationProtocol != ProfileProtocol)
+                            throw new AuthenticationException("对方未选择 Mod 方案同步。");
                         byte[] supplied = new byte[8];
                         await ReadPromptAsync(tls, supplied, auth.Token);
                         bool enroll = supplied.AsSpan().SequenceEqual("SVLPAIR!"u8);
@@ -253,8 +270,8 @@ public static partial class FarmLan
                         await tls.WriteAsync(ticket, token);
                         var protocol = tls.NegotiatedApplicationProtocol;
                         await TransferAsync(tls, send, path, progress, ct => RejoinHostAsync(ticket, protocol, ct),
-                            protocol == CheckpointProtocol || protocol == RestartProtocol, token, isHost: true,
-                            persistent: protocol == RestartProtocol ? pairing : null, pin: pin);
+                            protocol == ProfileProtocol || protocol == CheckpointProtocol || protocol == RestartProtocol, token, isHost: true,
+                            persistent: protocol == RestartProtocol ? pairing : null, pin: pin, modProfile: modProfile);
                     }
                     finally { CryptographicOperations.ZeroMemory(ticket); }
                     return;
@@ -326,8 +343,11 @@ public static partial class FarmLan
 
     public static async Task<bool> ConnectAsync(string address, string code, byte[]? qrPin, string path,
         Func<string, CancellationToken, Task<bool>> approvePin, Func<CancellationToken, Task<bool>> prepareUpload,
-        IProgress<int>? progress, CancellationToken token, FarmPairing? pairing = null, bool external = false)
+        IProgress<int>? progress, CancellationToken token, FarmPairing? pairing = null, bool external = false,
+        bool modProfile = false)
     {
+        if (modProfile && (pairing != null || external))
+            throw new ArgumentException("Mod 方案仅支持局域网单次配对。");
         var trusted = pairing?.Exists == true;
         if (!trusted && !ValidCode(code)) throw new InvalidDataException("请输入电脑上的 8 位配对码。");
         if (!external && (!IPAddress.TryParse(address, out var ip) || ip.ToString() != address ||
@@ -344,7 +364,9 @@ public static partial class FarmLan
         if (qrPin != null && !CryptographicOperations.FixedTimeEquals(qrPin, pin))
             throw new AuthenticationException("二维码已失效或电脑不匹配，请重新扫码。");
         using var tls = ClientStream(client, pin);
-        await tls.AuthenticateAsClientAsync(ClientOptions(pairing != null), auth.Token);
+        await tls.AuthenticateAsClientAsync(ClientOptions(pairing != null, modProfile), auth.Token);
+        if (modProfile && tls.NegotiatedApplicationProtocol != ProfileProtocol)
+            throw new AuthenticationException("请先在电脑打开 Mod 方案同步。");
         // Human verification has its own window. A CTS that already fired during
         // the prompt cannot be reset with CancelAfter.
         auth.CancelAfter(Timeout.InfiniteTimeSpan);
@@ -397,8 +419,8 @@ public static partial class FarmLan
             var protocol = tls.NegotiatedApplicationProtocol;
             await TransferAsync(tls, uploading, path, progress,
                 ct => RejoinPhoneAsync(address, external, pin, ticket, protocol, ct),
-                protocol == CheckpointProtocol || protocol == RestartProtocol, token,
-                persistent: protocol == RestartProtocol ? pairing : null, pin: pin);
+                protocol == ProfileProtocol || protocol == CheckpointProtocol || protocol == RestartProtocol, token,
+                persistent: protocol == RestartProtocol ? pairing : null, pin: pin, modProfile: modProfile);
         }
         finally { CryptographicOperations.ZeroMemory(ticket); }
         return uploading;
@@ -442,8 +464,10 @@ public static partial class FarmLan
         meter.Complete();
     }
 
-    private static void CheckSize(long length)
+    private static void CheckSize(long length, bool modProfile = false)
     {
+        if (modProfile && (length <= 0 || length > 16L * 1024 * 1024))
+            throw new InvalidDataException("Mod 方案为空或超过 16 MiB。");
         if (length <= 0 || length > MaxArchive) throw new InvalidDataException("存档 ZIP 为空或超过传输上限。");
     }
 
