@@ -1,5 +1,7 @@
 using global::Android.App;
 using global::Android.Content.PM;
+using global::Android.Graphics;
+using global::Android.Graphics.Drawables;
 using global::Android.Views;
 using global::Android.Widget;
 using Camera = global::Android.Hardware.Camera;
@@ -21,6 +23,8 @@ internal sealed class AndroidFarmScanner(LauncherActivity activity) : Java.Lang.
     private Dialog? dialog;
     private Camera? camera;
     private int width, height;
+    private FrameLayout? preview;
+    private int rotation;
 
     internal static async Task<string?> ScanAsync(CancellationToken token)
     {
@@ -55,17 +59,102 @@ internal sealed class AndroidFarmScanner(LauncherActivity activity) : Java.Lang.
     private void Show()
     {
         if (activity.IsFinishing || activity.IsDestroyed) { Finish(null); return; }
-        var surface = new SurfaceView(activity);
+        var theme = MobileLaunchTheme.Current(activity);
+        var metrics = activity.Resources!.DisplayMetrics!;
+        int Dp(int n) => (int)Math.Round(n * metrics.Density);
+        var wide = metrics.WidthPixels >= metrics.HeightPixels;
+        var card = new LinearLayout(activity)
+        {
+            Orientation = wide ? Orientation.Horizontal : Orientation.Vertical
+        };
+        var shape = new GradientDrawable();
+        shape.SetColor(theme.Surface);
+        shape.SetStroke(Dp(1), new Color(theme.Border));
+        shape.SetCornerRadius(Dp(16));
+        card.Background = shape;
+        card.SetPadding(Dp(14), Dp(14), Dp(14), Dp(14));
+
+        preview = new FrameLayout(activity);
+        preview.SetBackgroundColor(Color.Black);
+        var surface = new SurfaceView(activity) { ContentDescription = "二维码相机预览" };
         surface.Holder!.AddCallback(this);
-        using var builder = new AlertDialog.Builder(activity);
-        builder.SetTitle("扫描电脑 SVL 的存档同步二维码");
-        builder.SetView(surface);
-        builder.SetNegativeButton("取消", (_, _) => Finish(null));
-        dialog = builder.Create();
-        dialog!.DismissEvent += (_, _) => Finish(null);
+        preview.AddView(surface, new FrameLayout.LayoutParams(-1, -1, GravityFlags.Center));
+        preview.AddView(new ScanGuide(activity, theme.Accent), new FrameLayout.LayoutParams(-1, -1, GravityFlags.Center));
+        preview.LayoutChange += (_, _) => FitPreview();
+        card.AddView(preview, wide ? new LinearLayout.LayoutParams(0, -1, 3) : new LinearLayout.LayoutParams(-1, 0, 3));
+
+        var panel = new LinearLayout(activity) { Orientation = Orientation.Vertical };
+        panel.SetPadding(wide ? Dp(18) : 0, wide ? 0 : Dp(12), 0, 0);
+        var scroll = new ScrollView(activity) { FillViewport = true };
+        var text = new LinearLayout(activity) { Orientation = Orientation.Vertical };
+        text.SetGravity(GravityFlags.CenterVertical);
+        void Label(string value, int size, int color)
+        {
+            var label = new TextView(activity) { Text = value, TextSize = size };
+            label.SetTextColor(new Color(color));
+            label.SetPadding(0, 0, 0, Dp(8));
+            text.AddView(label, -1, -2);
+        }
+        Label("扫描配对码", 21, theme.Text);
+        Label("将电脑上 SVL 显示的二维码对准方框，保持片刻。", 15, theme.Text);
+        Label("无法识别时，可返回输入配对码。", 13, theme.Muted);
+        scroll.AddView(text, -1, -2);
+        panel.AddView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        var cancel = new Button(activity) { Text = "取消扫码", TextSize = 16 };
+        cancel.SetTextColor(new Color(theme.Text));
+        cancel.BackgroundTintList = global::Android.Content.Res.ColorStateList.ValueOf(new Color(theme.Background));
+        cancel.Click += (_, _) => Finish(null);
+        panel.AddView(cancel, -1, Dp(52));
+        card.AddView(panel, wide ? new LinearLayout.LayoutParams(0, -1, 2) : new LinearLayout.LayoutParams(-1, 0, 2));
+        dialog = new Dialog(activity);
+        dialog.RequestWindowFeature((int)WindowFeatures.NoTitle);
+        dialog.Window?.SetBackgroundDrawable(new ColorDrawable(Color.Transparent));
+        dialog.SetContentView(card);
+        dialog.DismissEvent += (_, _) => Finish(null);
         dialog.Show();
-        dialog.Window?.SetLayout((int)(activity.Resources!.DisplayMetrics!.WidthPixels * 0.75),
-            (int)(activity.Resources.DisplayMetrics.HeightPixels * 0.92));
+        dialog.Window?.SetLayout(Math.Min(Dp(wide ? 740 : 420), metrics.WidthPixels - Dp(28)),
+            Math.Min(Dp(wide ? 400 : 660), metrics.HeightPixels - Dp(32)));
+    }
+
+    private void FitPreview()
+    {
+        if (preview is not { Width: > 0, Height: > 0 } box || width == 0 || height == 0) return;
+        var (w, h) = rotation % 180 == 0 ? (width, height) : (height, width);
+        double scale = Math.Min((double)box.Width / w, (double)box.Height / h);
+        int side = (int)(Math.Min(w, h) * scale * 0.86);
+        Resize(box.GetChildAt(0)!, (int)Math.Round(w * scale), (int)Math.Round(h * scale));
+        Resize(box.GetChildAt(1)!, side, side);
+        static void Resize(View view, int w, int h)
+        {
+            var p = view.LayoutParameters!;
+            if (p.Width == w && p.Height == h) return;
+            p.Width = w;
+            p.Height = h;
+            view.LayoutParameters = p;
+        }
+    }
+
+    private sealed class ScanGuide(LauncherActivity owner, int accent) : View(owner)
+    {
+        private readonly Paint pen = new(PaintFlags.AntiAlias);
+        protected override void OnDraw(Canvas canvas)
+        {
+            float edge = Math.Min(Width, Height);
+            float stroke = Math.Max(2, edge / 65);
+            float start = stroke, end = edge * 0.16f;
+            for (int i = 0; i < 4; i++)
+            {
+                pen.Color = Color.White;
+                pen.StrokeWidth = stroke * 1.6f;
+                canvas.DrawLine(0, start, end, start, pen);
+                canvas.DrawLine(start, 0, start, end, pen);
+                pen.Color = new Color(accent);
+                pen.StrokeWidth = stroke;
+                canvas.DrawLine(0, start, end, start, pen);
+                canvas.DrawLine(start, 0, start, end, pen);
+                canvas.Rotate(90, edge / 2, edge / 2);
+            }
+        }
     }
 
     public void SurfaceCreated(ISurfaceHolder holder)
@@ -73,7 +162,13 @@ internal sealed class AndroidFarmScanner(LauncherActivity activity) : Java.Lang.
         if (active != this || camera != null) return;
         try
         {
-            camera = Camera.Open() ?? throw new IOException();
+            using var info = new Camera.CameraInfo();
+            var id = Enumerable.Range(0, Camera.NumberOfCameras).First(i =>
+            {
+                Camera.GetCameraInfo(i, info);
+                return info.Facing == global::Android.Hardware.CameraFacing.Back;
+            });
+            camera = Camera.Open(id) ?? throw new IOException();
             using var parameters = camera.GetParameters()!;
             var size = parameters.SupportedPreviewSizes?.Where(x => x.Width <= 1280)
                 .OrderByDescending(x => x.Width).FirstOrDefault() ?? parameters.PreviewSize!;
@@ -83,8 +178,10 @@ internal sealed class AndroidFarmScanner(LauncherActivity activity) : Java.Lang.
             if (parameters.SupportedFocusModes?.Contains("continuous-picture") == true)
                 parameters.FocusMode = "continuous-picture";
             camera.SetParameters(parameters);
-            if (activity.WindowManager?.DefaultDisplay?.Rotation == SurfaceOrientation.Rotation270)
-                camera.SetDisplayOrientation(180);
+            int display = (int)(activity.WindowManager?.DefaultDisplay?.Rotation ?? SurfaceOrientation.Rotation0) * 90;
+            rotation = (info.Orientation - display + 360) % 360;
+            camera.SetDisplayOrientation(rotation);
+            FitPreview();
             camera.SetPreviewDisplay(holder);
             camera.StartPreview();
             camera.SetOneShotPreviewCallback(this);
@@ -103,7 +200,9 @@ internal sealed class AndroidFarmScanner(LauncherActivity activity) : Java.Lang.
             var text = await Task.Run(() =>
             {
                 if (data == null || data.Length < width * height) return null;
-                var pixels = new PlanarYUVLuminanceSource(data, width, height, 0, 0, width, height, false);
+                // Include a quiet margin around the guide, excluding unrelated codes at the edges.
+                int side = Math.Min(width, height);
+                var pixels = new PlanarYUVLuminanceSource(data, width, height, (width - side) / 2, (height - side) / 2, side, side, false);
                 return new QRCodeReader().decode(new BinaryBitmap(new HybridBinarizer(pixels)))?.Text;
             });
             if (active != this) return;
@@ -124,6 +223,7 @@ internal sealed class AndroidFarmScanner(LauncherActivity activity) : Java.Lang.
         camera?.Release();
         camera?.Dispose();
         camera = null;
+        preview = null;
         dialog?.Dismiss();
         dialog = null;
     }
