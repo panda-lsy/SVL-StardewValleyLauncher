@@ -73,6 +73,9 @@ public sealed class ExternalProcessService : IExternalProcessService, IProcessSt
     }
 
     public Process? TryStartProcess(string fileName, string arguments, string? workingDirectory = null)
+        => TryStartProcess(fileName, arguments, workingDirectory, null);
+
+    public Process? TryStartProcess(string fileName, string arguments, string? workingDirectory, Action<string>? observeOutput)
     {
         var process = new Process();
         try
@@ -95,6 +98,11 @@ public sealed class ExternalProcessService : IExternalProcessService, IProcessSt
             };
             if (smapi)
             {
+                // SDL2 on Windows normally installs its own TSF UI-less sinks. Use the
+                // native IME UI only for the SMAPI child, retaining explicit overrides.
+                if (OperatingSystem.IsWindows())
+                    process.StartInfo.Environment.TryAdd("SDL_IME_SHOW_UI", "1");
+
                 // SMAPI's managed LogManager sets both Console streams to UTF-16LE.
                 // A BOM here would become part of the first command. Native wrappers
                 // without the managed payload retain the existing UTF-8 contract.
@@ -131,6 +139,11 @@ public sealed class ExternalProcessService : IExternalProcessService, IProcessSt
         void Forward(string? line, bool error)
         {
             if (string.IsNullOrWhiteSpace(line)) return;
+            if (!error && observeOutput != null)
+            {
+                try { observeOutput(line); }
+                catch (Exception ex) { Debug.WriteLine(ex.GetType().Name); }
+            }
             try { _smapiLog?.Invoke(line, error); }
             catch (Exception ex) { Debug.WriteLine(ex.Message); }
         }

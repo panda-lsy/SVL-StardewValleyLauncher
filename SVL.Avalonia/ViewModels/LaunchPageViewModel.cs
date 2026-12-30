@@ -601,6 +601,16 @@ public partial class LaunchPageViewModel : ObservableObject
         var launchArguments = BuildLaunchArguments(settings, out var connectionNotice);
         var hasArguments = !string.IsNullOrWhiteSpace(launchArguments);
 
+        string? profileMods = null;
+        var trace = new DesktopStartupTrace(selectedPath,
+            Path.GetFileNameWithoutExtension(launchTarget).Equals("StardewModdingAPI", StringComparison.OrdinalIgnoreCase),
+            (profile != null, EnableSafeLaunch) switch
+            {
+                (true, true) => StartupMode.SafeProfile,
+                (true, false) => StartupMode.Profile,
+                (false, true) => StartupMode.Safe,
+                _ => StartupMode.Normal
+            });
         Process? gameProcess = null;
         PcSaveLibrary? farms = null;
         var processLifecycleTransferred = false;
@@ -627,6 +637,7 @@ public partial class LaunchPageViewModel : ObservableObject
                 var mods = new ModProfiles(_profileRoot!, HomeProfileStorage).TryResolve(run)
                     ?? throw new IOException("启动记录已失效，请重试。");
                 if (mods.Contains('"')) throw new IOException("方案路径包含无效字符。");
+                profileMods = mods;
                 launchArguments = $"--mods-path \"{mods}\" {launchArguments}".TrimEnd();
                 hasArguments = true;
             }
@@ -634,10 +645,9 @@ public partial class LaunchPageViewModel : ObservableObject
             var launched = false;
             if (File.Exists(launchTarget) && _externalProcessService is IProcessStartService processStarter)
             {
-                gameProcess = processStarter.TryStartProcess(
-                    launchTarget,
-                    launchArguments,
-                    Path.GetDirectoryName(launchTarget));
+                gameProcess = processStarter is ExternalProcessService desktop
+                    ? trace.Start(desktop, launchTarget, launchArguments, Path.GetDirectoryName(launchTarget), profileMods)
+                    : processStarter.TryStartProcess(launchTarget, launchArguments, Path.GetDirectoryName(launchTarget));
                 launched = gameProcess != null;
             }
             else
@@ -671,10 +681,11 @@ public partial class LaunchPageViewModel : ObservableObject
             // 启动器不应等待游戏退出，否则“启动中”会持续整个游戏生命周期。
             if (gameProcess != null && OperatingSystem.IsWindows())
             {
+                bool windowSeen;
                 var titleTemplate = ResolveGameWindowTitle(settings.GameWindowTitle);
                 if (!string.IsNullOrWhiteSpace(titleTemplate))
                 {
-                    await WindowTitleService.SetWindowTitleAsync(
+                    windowSeen = await WindowTitleService.SetWindowTitleAsync(
                         gameProcess,
                         titleTemplate,
                         InstanceName,
@@ -684,8 +695,10 @@ public partial class LaunchPageViewModel : ObservableObject
                 {
                     // 与旧 WPF 启动流程一致：隐藏/最小化前先等待游戏窗口出现，
                     // 避免游戏尚在启动时把启动器提前藏起来。
-                    await WindowTitleService.WaitForGameWindowAsync(gameProcess);
+                    windowSeen = await WindowTitleService.WaitForGameWindowAsync(gameProcess) != IntPtr.Zero;
                 }
+                if (windowSeen && _externalProcessService is ExternalProcessService)
+                    trace.Mark(StartupPoint.Window);
             }
 
             if (gameProcess != null)
@@ -698,7 +711,7 @@ public partial class LaunchPageViewModel : ObservableObject
                 GameStartedRequested?.Invoke(visibility);
 
                 // Keep the farm lease until the game exits, including when SVL stays visible.
-                _ = MonitorProcessAsync(gameProcess, visibility, farms);
+                _ = MonitorProcessAsync(gameProcess, visibility, farms, trace);
                 processLifecycleTransferred = true;
             }
         }
@@ -723,11 +736,16 @@ public partial class LaunchPageViewModel : ObservableObject
         }
     }
 
-    private async Task MonitorProcessAsync(Process process, LauncherVisibilityBehavior visibility, PcSaveLibrary farms)
+    private async Task MonitorProcessAsync(Process process, LauncherVisibilityBehavior visibility, PcSaveLibrary farms, DesktopStartupTrace trace)
     {
         try
         {
             await process.WaitForExitAsync().ConfigureAwait(false);
+            if (_externalProcessService is ExternalProcessService)
+            {
+                try { trace.Exited(process.ExitCode); }
+                catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex.GetType().Name); }
+            }
             farms.Dispose();
             GameExitedRequested?.Invoke(visibility);
         }

@@ -44,10 +44,12 @@ public sealed class DebugConsoleService
         }
     }
 
+    internal static string StripSmapiColors(string line) =>
+        line.Contains('\x1b') ? Regex.Replace(line, @"\x1b\[[0-9;]*m", "") : line;
+
     public void AppendSmapi(string line, bool stderr)
     {
-        if (line.Contains('\x1b'))
-            line = Regex.Replace(line, @"\x1b\[[0-9;]*m", "");
+        line = StripSmapiColors(line);
         if (string.IsNullOrWhiteSpace(line)) return;
         var level = stderr || line.Contains(" ERR ", StringComparison.OrdinalIgnoreCase)
             ? DebugLogLevel.Error : InferLevel(line);
